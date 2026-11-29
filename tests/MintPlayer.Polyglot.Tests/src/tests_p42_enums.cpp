@@ -6,6 +6,8 @@
 
 #include "test_support.hpp"
 
+#include <cctype>
+
 void run_p42_enums() {
     const std::string flags =
         "enum Flags { A = 1, B = 2, C = 4 }\n"
@@ -24,8 +26,11 @@ void run_p42_enums() {
         EmitResult ts = compileStd(flags, findTarget("typescript"));
         check(ts.ok && has(ts.code, "a | b") && has(ts.code, "~a"),
               "P42 D22: TS spells an enum's `|` and `~` as its native integer operators");
-        check(ts.ok && !has(ts.code, "Flags."),
-              "P42 D22: TS no longer routes an enum operator through the user-operator table (`Flags.bor(...)`)");
+        // Every `Flags.` left is a case read (`Flags.B` in hasB); a routed operator would be a lowercase member.
+        bool onlyCases = ts.ok;
+        for (std::size_t at = ts.code.find("Flags."); at != std::string::npos; at = ts.code.find("Flags.", at + 1))
+            if (at + 6 >= ts.code.size() || !std::isupper(static_cast<unsigned char>(ts.code[at + 6]))) onlyCases = false;
+        check(onlyCases, "P42 D22: TS no longer routes an enum operator through the user-operator table (`Flags.bor(...)`)");
         EmitResult cs = compileStd(flags, findTarget("csharp"));
         check(cs.ok && has(cs.code, "(int)(e)") && has(cs.code, "(Flags)(n)") && has(cs.code, "(Flags)(k)"),
               "P42 D22: C# spells `(i32)e`, `(Flags)n` and the call spelling `Flags(k)` as casts");

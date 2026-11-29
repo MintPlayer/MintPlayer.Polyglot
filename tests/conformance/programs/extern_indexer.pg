@@ -47,10 +47,17 @@ extern class Bytes {
   }
 }
 
-var calls = 0
+class Counter {
+  var calls: i32
+  constructor() {
+    this.calls = 0
+  }
+}
+
+let counter: Counter = Counter()
 
 fn idx(): i32 {
-  calls = calls + 1
+  counter.calls = counter.calls + 1
   return 2
 }
 
@@ -66,7 +73,7 @@ fn main() {
   print(b[1])           // 2
   print(b[2])           // 6
   print(b[3])           // 255
-  print(calls)          // 2: each compound evaluated its index once
+  print(counter.calls)  // 2: each compound evaluated its index once
   var sum = 0
   var i = 0
   while i < b.count {
@@ -79,5 +86,5 @@ fn main() {
   c[idx()] += 10
   c[idx()] += 1
   print(c[2])           // 11
-  print(calls)          // 4: the user indexer evaluated each index once too
+  print(counter.calls)  // 4: the user indexer evaluated each index once too
 }

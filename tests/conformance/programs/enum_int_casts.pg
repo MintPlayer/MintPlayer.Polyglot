@@ -40,12 +40,12 @@ fn main() {
   print(Color.isDefined(four))            // true
   print(Color.isDefined(99))              // false
   print(Color.isDefined(0))               // false
-  let small: u8 = 2
+  let small = (u8)2
   print(Color.isDefined(small))           // true: a narrower integer widens into i32
 
   let big: i64 = 4
   print((Color)big == Color.Blue)         // true: an i64 narrows through i32
-  let wide: u32 = 2
+  let wide = (u32)2
   print((Color)wide == Color.Green)       // true
   let e = Color.Blue
   let b = (u8)e
