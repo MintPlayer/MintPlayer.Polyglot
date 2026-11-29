@@ -294,6 +294,15 @@ const char* const kCp1361 =
     "fn cp1361(): Encoding => _pg_cp1361" "\n"
 ;
 
+const char* const kCp10000 =
+    "// std.encoding.cp10000: Western European (Mac), the tables .NET 10.0 uses (generated)." "\n"
+    "import { Encoding } from \"std.encoding\"" "\n"
+    "" "\n"
+    "let _pg_cp10000: Encoding = Encoding._pg_fromTable(10000, \"AAAAf4gBAQIAAgAOAAgACgAIAAMAAgACAAMAAgACAAIAAwACAQIAAwACAQIAAgADAAIAAgADAAgAAwACAcZ8AOF9AB0BBgD0fQDZfQBQAGMACwDwgQEA3YEBABkA7oYBALWGAQAiAIqFAQDbhQEA5IYBAYGHAQAeAJiFAQAcAAUAn3kA1HkAg4YBAB4A1oEBAIGBAQAiAHMAPQAUANqFAQCRggEA6oIBAIUBALeFAQAeANR9AI1+AD4ABAAiAPgBAf56AQ4BCwHFfACkkwEAl5MBAPABAJZ7AM4BAOcBAYzrBgHD6wYA1X0AxH0ABgAiAN19AA4AEwASAAcACAIHAAwB1OAHANvgBwAOAQUArgEAqAYAKgDbCADQCALFCADICAAFACkAAAA=\")" "\n"
+    "" "\n"
+    "fn cp10000(): Encoding => _pg_cp10000" "\n"
+;
+
 const char* const kCp28591 =
     "// std.encoding.cp28591: Western European (ISO), the tables .NET 10.0 uses (generated)." "\n"
     "import { Encoding } from \"std.encoding\"" "\n"
@@ -394,7 +403,7 @@ const char* const kCp28605 =
 ;
 
 const char* const kCodepages =
-    "// std.encoding.codepages: the 41-page dispatcher (generated). It imports every page; a browser build that" "\n"
+    "// std.encoding.codepages: the 42-page dispatcher (generated). It imports every page; a browser build that" "\n"
     "// loads pages on demand imports one std.encoding.cpNNN module instead." "\n"
     "import { Encoding } from \"std.encoding\"" "\n"
     "import { cp437 } from \"std.encoding.cp437\"" "\n"
@@ -427,6 +436,7 @@ const char* const kCodepages =
     "import { cp1257 } from \"std.encoding.cp1257\"" "\n"
     "import { cp1258 } from \"std.encoding.cp1258\"" "\n"
     "import { cp1361 } from \"std.encoding.cp1361\"" "\n"
+    "import { cp10000 } from \"std.encoding.cp10000\"" "\n"
     "import { cp28591 } from \"std.encoding.cp28591\"" "\n"
     "import { cp28592 } from \"std.encoding.cp28592\"" "\n"
     "import { cp28593 } from \"std.encoding.cp28593\"" "\n"
@@ -530,6 +540,9 @@ const char* const kCodepages =
     "  if cp == 1361 {" "\n"
     "    return cp1361()" "\n"
     "  }" "\n"
+    "  if cp == 10000 {" "\n"
+    "    return cp10000()" "\n"
+    "  }" "\n"
     "  if cp == 28591 {" "\n"
     "    return cp28591()" "\n"
     "  }" "\n"
@@ -602,6 +615,7 @@ const GeneratedStdModule kGeneratedStdModules[] = {
     {"std.encoding.cp1257", kCp1257},
     {"std.encoding.cp1258", kCp1258},
     {"std.encoding.cp1361", kCp1361},
+    {"std.encoding.cp10000", kCp10000},
     {"std.encoding.cp28591", kCp28591},
     {"std.encoding.cp28592", kCp28592},
     {"std.encoding.cp28593", kCp28593},

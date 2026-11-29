@@ -43,7 +43,7 @@ defects that a library this size would hit:
   and PHP within their published caveats): a byte buffer with native block copies, little/big-endian reads and
   writes, float bit casts, hex text.
 - G2. Text encodings that give **.NET's** results byte for byte on every target, decode and encode, for UTF-8,
-  UTF-16LE, ASCII and the **41 code pages** ACadSharp maps that .NET supports; plus a per-character
+  UTF-16LE, ASCII and the **42 code pages** ACadSharp maps that .NET supports; plus a per-character
   `canEncode`, so a writer can emit AutoCAD's `\U+XXXX` instead of a best-fit substitute.
 - G3. One attribute declaration is the single source of truth for a DXF group-code map: the compiler turns it
   into a constant table of names, attribute values, getters and setters, per class or per inheritance level.
@@ -190,9 +190,13 @@ generated tables:
   76 KB for cp950 (the largest). MSVC 14.44 rejects a single literal over 16,380 bytes (C2026), so each page
   module's source is emitted as adjacent escaped-literal pieces of at most 16,000 chars; C1091 does not fire. A
   76 KB `.pg` string literal passes the lexer, the four emitters and the four runtimes.
-- **41 pages** (D20): Windows 874, 932, 936, 949, 950, 1250–1258; DOS 437, 720, 737, 775, 850, 852, 855, 857,
-  860, 861, 863, 864, 865, 866, 869; ISO-8859-1 to -9, -13 and -15; Johab (1361). That is every page in
-  ACadSharp's `$DWGCODEPAGE` map that .NET supports. ISO-8859-10 is the one .NET lacks (B10).
+- **42 pages** (D20): Windows 874, 932, 936, 949, 950, 1250–1258; DOS 437, 720, 737, 775, 850, 852, 855, 857,
+  860, 861, 863, 864, 865, 866, 869; ISO-8859-1 to -9, -13 and -15; Mac Roman (10000); Johab (1361). That is
+  every page in ACadSharp's `$DWGCODEPAGE` map that .NET supports. ISO-8859-10 is the one .NET lacks (B10).
+  Mac Roman is the DWG header's code-page index 23 (`CadUtils._pageCodes` → `CodePage.Macintosh`, 10000); it
+  was added after the slice 3 review. ACadSharp's DXF name map sends `"mac-roman"` to `CodePage.Xmacromanian`
+  (10010, x-mac-romanian), which we read as an ACadSharp bug. A port's own name map sends it to 10000, so
+  10010 is not shipped.
 - **Each page is its own module** (`std.encoding.cp932`, …), importing only `std.encoding` and never another
   page (D7). Under D21 each module is emitted as its own file on TS, so a browser loads a drawing's code page on
   demand with a dynamic `import()`, and a 1252 drawing never downloads the CJK tables.
@@ -207,7 +211,7 @@ generated tables:
 
 ```pg
 import { Encoding } from "std.encoding"
-import { codePage } from "std.encoding.codepages"   // the 41-page dispatcher (D7; imports every page)
+import { codePage } from "std.encoding.codepages"   // the 42-page dispatcher (D7; imports every page)
 
 let utf8 = Encoding.utf8()
 let s = utf8.decode(bytes)                     // also decodeRange(bytes, offset, count) for fixed-width fields
@@ -221,7 +225,7 @@ ACadSharp's hand-written `TextEncoding.Windows1252` (used on the fixed-1252 DWG 
 `codePage(1252)!.withReplacementFallback()`: S9 compared all 256 decodes and 63,488 BMP encodes and found no
 difference, so the port needs no table of its own (B9 closed).
 
-The dispatcher statically imports all 41 pages, so a browser build that wants on-demand loading skips it and
+The dispatcher statically imports all 42 pages, so a browser build that wants on-demand loading skips it and
 imports one page module per drawing. The `$DWGCODEPAGE` name map (`ansi_1252` → 1252, fallback 1252) is
 library data, not std.
 
@@ -643,7 +647,7 @@ encoding semantics, and loses the two-word `Long` row.
 
 - **Conformance programs** (`tests/conformance/programs/*.pg` + `.expected`, the four-target differential
   runner): every width at its extremes through reader and writer, bit casts for ±0/±∞/subnormals, hex
-  round-trips with padding, all 41 pages plus UTF-8/UTF-16LE/ASCII and `canEncode` (with .NET-generated
+  round-trips with padding, all 42 pages plus UTF-8/UTF-16LE/ASCII and `canEncode` (with .NET-generated
   goldens), `Meta.members` round-trips, case matching and group order, the `super` chain three deep, the
   constructor pattern, every sequence operation including sort stability **and comparer call counts**, `Set`
   order after removals, `Queue` across compaction, `i53` edges and Map keys, enum casts and flag operations, an

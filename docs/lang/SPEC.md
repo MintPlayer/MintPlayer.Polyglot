@@ -1120,11 +1120,11 @@ encoder at all. All four targets run one `.pg` algorithm over tables generated f
 | `e.skipBom(data)` | the length of a leading byte-order mark this encoding recognizes (3 for UTF-8 `EF BB BF`, 2 for UTF-16LE `FF FE`), else 0 |
 | `e.withReplacementFallback()` | a copy whose encoder writes `?` where the original writes a best-fit substitute |
 
-**Code pages.** Each of 41 pages is its own module with one accessor: `import { cp1252 } from
+**Code pages.** Each of 42 pages is its own module with one accessor: `import { cp1252 } from
 "std.encoding.cp1252"`, then `cp1252()`. They are Windows 874, 932, 936, 949, 950 and 1250–1258; DOS 437, 720,
 737, 775, 850, 852, 855, 857, 860, 861, 863, 864, 865, 866 and 869; ISO-8859-1 to -9, -13 and -15 (28591–28599,
-28603, 28605); and Johab (1361). A page module imports `std.encoding` and nothing else. `import { codePage } from
-"std.encoding.codepages"` gives `codePage(cp: i32): Encoding?` over the 41 pages. It returns `null` for any other
+28603, 28605); Mac Roman (10000); and Johab (1361). A page module imports `std.encoding` and nothing else.
+`import { codePage } from "std.encoding.codepages"` gives `codePage(cp: i32): Encoding?` over the 42 pages. It returns `null` for any other
 number, 65001, 1200 and 20127 included (use the factories for those). The dispatcher imports every page, so a
 program that wants one page should import that page instead.
 

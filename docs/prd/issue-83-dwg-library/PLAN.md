@@ -287,7 +287,7 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
   `spikes/encodings/Program.cs` dump grown up; .NET 10 is the LTS CI pins, and .NET 11 gives identical tables,
   D23). Outputs, all committed:
   - `src/MintPlayer.Polyglot.Core/src/std_encoding_tables.cpp`: one `.pg` source string per page module
-    (`std.encoding.cp874` … `std.encoding.cp1361`, the 41 pages of D20), a header line naming the .NET
+    (`std.encoding.cp874` … `std.encoding.cp28605`, the 42 pages of D20), a header line naming the .NET
     version. Format (S8): per page one base64 string literal holding the decode table as delta-coded runs
     (zigzag varint step, varint run length; real lead rows only), then the exact-encode exceptions (where
     .NET's replacement-fallback encode is not the first-wins inverse of decode: 374 on cp932, 6 on cp950),
@@ -306,7 +306,7 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
 - **Page modules** (D7): `std.encoding.cpNNN` each import `std.encoding` only, never another page, and export one
   accessor (`cp932(): Encoding`). Under D21 each is its own file on TS, so `import()` of one page loads one
   table.
-- `std.encoding.codepages`: `codePage(cp: i32): Encoding?` over the 41 pages; `null` for anything else
+- `std.encoding.codepages`: `codePage(cp: i32): Encoding?` over the 42 pages; `null` for anything else
   (28600 included).
 - Registration: the std registry learns the generated modules (one table, no new mechanism); reachability
   must keep an unimported page out of the output (T2.11).
@@ -328,7 +328,7 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
     character on every page today. Each page carries this as two flag bits, one per encoder, so a .NET that
     writes a single `?` is picked up by regenerating, with no code change. ASCII writes `?` per UTF-16 unit.
   - **`canEncode` is in the page sweeps.** T2.13's per-page hash is the `can=` field of every T2.4/T2.6 sweep
-    line, and `encoding_can_encode.pg` keeps the vectors, so 41 pages are not swept twice.
+    line, and `encoding_can_encode.pg` keeps the vectors, so 42 pages are not swept twice.
   - **Two codec primitives per target.** `std.encoding` binds only `__pgCodec.fromCodePoints(List<i32>)` and
     `__pgCodec.units(string)` (a `pgCodec` prelude on each manifest); everything else is `.pg`. TS builds the
     string in 4,096-code-point chunks, because an argument list has a length limit.
@@ -351,6 +351,12 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
        (a parameter, `let`, loop, catch or pattern binder, lambda parameter or setter value) is never a module
        reference. A unit check in `tests_p42_stdfiles.cpp` pins both the user-module case and the std.encoding
        case on three targets.
+  - **Mac Roman is the 42nd page (slice 3 review, Mercator).** ACadSharp's DWG header code-page index 23 maps
+    to `CodePage.Macintosh` (10000), and .NET's `CodePagesEncodingProvider` serves it. It is a single-byte page
+    with no lead bytes, no exact-encode exceptions and no best-fit extras, 396 base64 chars. It gets its own
+    group in the generator (`Pages.Mac`) and its own sweep, `encoding_sbcs_mac.pg`. ACadSharp's DXF name map
+    sends `"mac-roman"` to `CodePage.Xmacromanian` (10010). We read that as an ACadSharp bug: a port's own name
+    map sends it to 10000, and 10010 is not shipped.
 
 ## Slice 4 — R3: `Meta.members` / `Meta.memberGroups` (D8, D9)
 
@@ -540,7 +546,7 @@ generator, because the four targets share one `.pg` table set and would agree wi
 | T2.6 | `encoding_cp932.pg`, `encoding_cp936.pg`, `encoding_cp949.pg`, `encoding_cp950.pg`, `encoding_cp1361.pg` (5 programs) | per DBCS page: the hash of decoding every lead × trail pair, the hash of best-fit encoding every BMP scalar; explicit vectors: an invalid pair with an ASCII trail consumes both bytes and yields the page substitute (U+30FB on 932, `?` elsewhere); a lone lead byte at the end; 932 half-width katakana; an EUDC pair → PUA; `¥` → `0x5C` on 932; a Johab Hangul syllable on 1361 | .NET |
 | T2.7 | `encoding_bestfit_vs_strict.pg` | an astral char → `??` (best-fit), a lone surrogate → `?`, the same strings through `withReplacementFallback()` | .NET |
 | T2.8 | `encoding_decode_range.pg` | `decodeRange` with offsets; a DBCS pair split by the range end; out-of-range arguments throw one `Error` text | .NET + hand |
-| T2.9 | `encoding_codepage_lookup.pg` | `codePage` for each of the 41 pages returns an encoding that round-trips a sample; 28600, 0 and 65001 → `null` | hand |
+| T2.9 | `encoding_codepage_lookup.pg` | `codePage` for each of the 42 pages returns an encoding that round-trips a sample; 28600, 0 and 65001 → `null` | hand |
 | T2.10 | generator `-Verify` in CI | the committed tables and goldens equal a fresh .NET 10 dump, in the Linux CI leg (S12) | .NET |
 | T2.11 | unit `tests_p42_encoding.cpp` | a program importing only `std.encoding` emits no page table; importing `std.encoding.cp932` emits exactly one page, as its own `__polyglot_std_encoding_cp932` file on TS | — |
 | T2.12 | unit, same file | every generated module name resolves through the std registry; the generated `.cpp` header names the .NET version | — |
@@ -692,7 +698,7 @@ decision left open (`spikes/slice0/README.md`).
 | D17 | Scale guard: generator + runner + two parallel `ci.yml` legs (`scale / typescript`, `scale / csharp`); the 800-module cold build fails above **60 s** per target, t(800)/t(400) ≤ 2.3; **blocking from this PR on**; acceptance ≤ 30 s per target, a shortfall goes back to the maintainer; S10 is the baseline. A third of the fixture's modules use attributed members with enum-flag arguments, a `memberGroups` call and `std.binary`/`std.encoding` imports | #83, Q8, #84 |
 | D18 | MSBuild stays all-or-nothing (P28); LSP incremental analysis is a separate issue | #83 |
 | D19 | New std modules bind on all four targets (the anti-silent-drop contract), so PHP is correct but slow; the DWG library targets C# and TS; PHP's u64 caveat stands | #83 |
-| D20 | Code pages: **41** — Windows 874, 932, 936, 949, 950, 1250–1258; DOS 437, 720, 737, 775, 850, 852, 855, 857, 860, 861, 863, 864, 865, 866, 869; ISO-8859-1 to -9, -13, -15; Johab 1361 — plus UTF-8, UTF-16LE, ASCII. ISO-8859-10 (28600) has no .NET table; the library falls back to 1252, as ACadSharp does | #83, Q7 |
+| D20 | Code pages: **42** — Windows 874, 932, 936, 949, 950, 1250–1258; DOS 437, 720, 737, 775, 850, 852, 855, 857, 860, 861, 863, 864, 865, 866, 869; ISO-8859-1 to -9, -13, -15; Mac Roman 10000 (added in the slice 3 review: the DWG header's index 23); Johab 1361 — plus UTF-8, UTF-16LE, ASCII. ISO-8859-10 (28600) has no .NET table; the library falls back to 1252, as ACadSharp does | #83, Q7 |
 | D21 | On `preludePerFile` targets (TS, Python, PHP), each non-core std module with emitted declarations is written once per output directory as `__polyglot_std_<module>` beside the entry and imported like a user module; extern-only modules emit no file; the core prelude stays per file; C# unchanged; P41 D4 dedupe and the outputs record cover it. A std file holds its whole module (no per-root pruning), so any root produces the same bytes; a page reached only by a second root is written once and shares the first root's `Encoding` class; the basename and page accessors are a stable contract (SPEC §11) | Q2, #84 |
 | D22 | Enums are `i32` underneath: `(i32)e` and an unchecked `(E)n` are real casts; `E.isDefined(n)`; `\| & ^ ~` on two values of the same enum yield it and fold as constants (valid in attribute arguments); `e.hasFlag(f)`; no `flags` keyword. A cast to a non-scalar, non-enum type and a type name as a value become errors; TS spells enum `\|` natively. A match no arm fits throws `non-exhaustive match` on every target (today three different exceptions, and Python takes the last arm); a `_` arm on a fully covered match stays legal | Q3, #84 |
 | D23 | The generator reads .NET 10 (the LTS CI pins); .NET 11.0.0's tables are identical (checked 2026-11-29); `-Verify` catches drift on a future runtime | Q7 follow-up |

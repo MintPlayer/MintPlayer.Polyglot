@@ -93,8 +93,8 @@ void run_p42_encoding() {
             if (!r.ok) unresolved += " " + path;
             if (isPage && !has(g->source, "the tables .NET " + net + " uses (generated)")) unnamed += " " + path;
         }
-        check(pages == 41 && unresolved.empty(),
-              "P42 T2.12: all 41 pages and the dispatcher compile through the std registry (failed:" + unresolved + ")");
+        check(pages == 42 && unresolved.empty(),
+              "P42 T2.12: all 42 pages and the dispatcher compile through the std registry (failed:" + unresolved + ")");
         check(unnamed.empty(), "P42 T2.12: every page module's header names the .NET version (missing:" + unnamed + ")");
     }
 
@@ -121,6 +121,6 @@ void run_p42_encoding() {
             if (std::find(imps.begin(), imps.end(), want) == imps.end()) missing += " " + p;
         }
         check(dispatcher && imps.size() == pagePaths.size() + 1 && missing.empty(),
-              "P42 T2.14: std.encoding.codepages imports all 41 pages and Encoding (missing:" + missing + ")");
+              "P42 T2.14: std.encoding.codepages imports all 42 pages and Encoding (missing:" + missing + ")");
     }
 }

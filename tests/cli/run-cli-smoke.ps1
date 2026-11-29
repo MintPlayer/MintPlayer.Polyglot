@@ -1492,8 +1492,8 @@ try {
             } | ForEach-Object Name)
         $readerTs = Get-Content -Raw -LiteralPath (Join-Path $gen "reader.ts") -ErrorAction SilentlyContinue
         $readerClean = [bool]$readerTs -and $readerTs -notmatch '__polyglot_std_encoding_cp' -and $readerTs -match 'from "\./__polyglot_std_encoding"'
-        Check ($r.Rc -eq 0 -and $ra.Rc -eq 0 -and $pageFiles.Count -eq 41 -and $differs.Count -eq 0 -and $notOnce.Count -eq 0 -and $readerClean) `
-            "P42 T9.5: one directory, two roots: $($pageFiles.Count)/41 page file(s), each recorded once and equal to pages.pg built alone; reader.ts imports std.encoding and no page (exit $($r.Rc)/$($ra.Rc)$(if ($differs.Count) { '; differs: ' + ($differs -join ', ') })$(if ($notOnce.Count) { '; not recorded once: ' + ($notOnce -join ', ') }))"
+        Check ($r.Rc -eq 0 -and $ra.Rc -eq 0 -and $pageFiles.Count -eq 42 -and $differs.Count -eq 0 -and $notOnce.Count -eq 0 -and $readerClean) `
+            "P42 T9.5: one directory, two roots: $($pageFiles.Count)/42 page file(s), each recorded once and equal to pages.pg built alone; reader.ts imports std.encoding and no page (exit $($r.Rc)/$($ra.Rc)$(if ($differs.Count) { '; differs: ' + ($differs -join ', ') })$(if ($notOnce.Count) { '; not recorded once: ' + ($notOnce -join ', ') }))"
 
         # The host part runs the emitted TS the way the conformance runner does: node strips the types, and the
         # relative specifiers get their `.ts` extension (an ESM import names the file).

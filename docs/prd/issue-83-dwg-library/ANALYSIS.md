@@ -64,7 +64,7 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 | B8 | Best-fit matters only when a pre-R2007 file is **written** with characters outside its code page; R2007+ DWG is UTF-16LE and DXF R2007+ is UTF-8 (general format knowledge, not re-verified) |
 | B9 | **Closed (H9):** ACadSharp's hand-written `TextEncoding.Windows1252` (A13) is .NET's cp1252 with a replacement fallback; no table of its own |
 | B10 | ISO-8859-10 (28600) is the one page in ACadSharp's `$DWGCODEPAGE` map that .NET lacks: `GetEncoding(28600)` throws `NotSupportedException` on .NET 10 and 11. ACadSharp catches it and returns its own `TextEncoding.Windows1252()` (`CadUtils.cs:226-232`) |
-| B11 | **.NET 11.0.0's tables are identical to .NET 10's** (checked 2026-11-29): the dumps of the 14 pages (28 files) and the UTF edge cases hash the same. The 27 further pages tested (the 15 DOS pages, ISO-8859-1 to -9, -13, -15, Johab 1361) exist on both runtimes with best-fit, giving D20's 41 pages; 28600 fails on both (B10) |
+| B11 | **.NET 11.0.0's tables are identical to .NET 10's** (checked 2026-11-29): the dumps of the 14 pages (28 files) and the UTF edge cases hash the same. The 27 further pages tested (the 15 DOS pages, ISO-8859-1 to -9, -13, -15, Johab 1361) exist on both runtimes with best-fit, giving D20's 41 pages; 28600 fails on both (B10). The slice 3 review added Mac Roman (10000, the DWG header's index 23), served by .NET 10's provider, for 42 |
 
 ## C. Leg 1: binary data and 64-bit integers
 

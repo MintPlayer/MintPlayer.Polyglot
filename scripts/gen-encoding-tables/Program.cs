@@ -4,7 +4,7 @@
 //   dotnet run --project scripts/gen-encoding-tables -c Release -- <repoRoot> [--verify]
 //
 // Writes (with --verify: regenerates in memory and fails on any difference):
-//   src/MintPlayer.Polyglot.Core/src/std_encoding_tables.cpp  the 41 page modules + std.encoding.codepages
+//   src/MintPlayer.Polyglot.Core/src/std_encoding_tables.cpp  the 42 page modules + std.encoding.codepages
 //   tests/conformance/programs/encoding_*.expected             the goldens, computed by NATIVE .NET
 //
 // Before it writes anything, it runs a C# model of the .pg algorithm (STD_ENCODING in compiler.cpp) over the
@@ -86,14 +86,15 @@ if (verify)
 }
 return 0;
 
-// The 41 pages of D20, and the groups the conformance programs sweep.
+// The 42 pages of D20, and the groups the conformance programs sweep.
 static class Pages
 {
     public static readonly int[] Windows = { 874, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258 };
     public static readonly int[] Dos = { 437, 720, 737, 775, 850, 852, 855, 857, 860, 861, 863, 864, 865, 866, 869 };
     public static readonly int[] Iso = { 28591, 28592, 28593, 28594, 28595, 28596, 28597, 28598, 28599, 28603, 28605 };
+    public static readonly int[] Mac = { 10000 }; // Mac Roman: ACadSharp's DWG header index 23
     public static readonly int[] Dbcs = { 932, 936, 949, 950, 1361 };
-    public static readonly int[] All = Windows.Concat(Dos).Concat(Iso).Concat(Dbcs).OrderBy(p => p).ToArray();
+    public static readonly int[] All = Windows.Concat(Dos).Concat(Iso).Concat(Mac).Concat(Dbcs).OrderBy(p => p).ToArray();
 }
 
 sealed class PageTable
@@ -806,6 +807,7 @@ static class Goldens
         yield return ("encoding_sbcs_windows", Pages.Windows.Select(p => Sweep(t[p], false)).ToList());
         yield return ("encoding_sbcs_dos", Pages.Dos.Select(p => Sweep(t[p], false)).ToList());
         yield return ("encoding_sbcs_iso", Pages.Iso.Select(p => Sweep(t[p], false)).ToList());
+        yield return ("encoding_sbcs_mac", Pages.Mac.Select(p => Sweep(t[p], false)).ToList());
 
         // T2.5
         var c1252 = t[1252];
@@ -989,7 +991,7 @@ static class Cpp
         }
         var disp = new List<string>
         {
-            "// std.encoding.codepages: the 41-page dispatcher (generated). It imports every page; a browser build that",
+            "// std.encoding.codepages: the 42-page dispatcher (generated). It imports every page; a browser build that",
             "// loads pages on demand imports one std.encoding.cpNNN module instead.",
             "import { Encoding } from \"std.encoding\"",
         };

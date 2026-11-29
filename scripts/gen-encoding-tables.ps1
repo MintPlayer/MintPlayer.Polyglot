@@ -4,7 +4,7 @@
 #   pwsh scripts/gen-encoding-tables.ps1 -Verify    # regenerate in memory; exit 1 on any difference (CI)
 #
 # The generator (scripts/gen-encoding-tables/) dumps System.Text.Encoding's own decode and encode behaviour for
-# the 41 pages of D20, packs it, checks a C# model of the .pg algorithm against .NET on every page, and only then
+# the 42 pages of D20, packs it, checks a C# model of the .pg algorithm against .NET on every page, and only then
 # writes. The tables are .NET 10's (the LTS CI pins); .NET 11 produces identical tables (ANALYSIS.md B11).
 [CmdletBinding()]
 param([switch]$Verify)
