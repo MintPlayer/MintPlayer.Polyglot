@@ -62,8 +62,9 @@ void run_p42_binary() {
                                    "fn val(b: Bytes, i: i32) { b[i] = (u8)(i & 255) }\n",
                                    findTarget("typescript"));
         const std::string o = allCode(other);
-        check(other.ok && has(o, "__pgByteAt(b, i + 1)") && has(o, "__pgByteSet(b, i + 1, ") && has(o, "(b[i] = ") &&
-                  has(o, "function __pgByteAt("),
+        // `i + 1` is an i32 add, so TS wraps it (`| 0`): the index is a computed expression either way.
+        check(other.ok && has(o, "__pgByteAt(b, (i + 1 | 0))") && has(o, "__pgByteSet(b, (i + 1 | 0), ") &&
+                  has(o, "(b[i] = ") && has(o, "function __pgByteAt("),
               "P42 T1.10: a computed index takes the TS helper; a computed value alone keeps the inline set");
         check(has(c, "__pgF32ToBits(x)") && has(c, "__pgF64FromBits(b)") &&
                   has(c, "const __pgBitsView = new DataView(new ArrayBuffer(8))"),
