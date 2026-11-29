@@ -278,7 +278,8 @@
           "log", "map", "max", "min", "next", "number_format", "ord", "pow",
           "prev", "printf", "range", "reduce", "reset", "round", "settype",
           "sin", "sleep", "sort", "split", "sprintf", "sqrt", "str_split", "strlen",
-          "strval", "substr", "tan", "time", "trim"
+          "strval", "substr", "tan", "time", "trim",
+          "array_fill", "class_exists", "copy"
         ]
       }
     },

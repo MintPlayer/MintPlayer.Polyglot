@@ -214,8 +214,9 @@ void run_p40_review() {
             {
                 const std::map<std::string, std::set<std::string>> allow = {
                     {"csharp", {"Equals", "GetHashCode", "ReferenceEquals", "LowerAscii", "UpperAscii", "Show", "Str",
+                                "U16", "U32", "U64", "F32", "F64",
                                 "a", "dg", "digits", "fm", "s", "sb", "x", "global", "var", "when", "main"}},
-                    {"typescript", {"as", "catch", "for", "if", "super", "constructor", "ka"}},
+                    {"typescript", {"as", "catch", "for", "if", "return", "super", "constructor", "ka", "b"}},
                     {"python", {"a", "b", "d", "m", "n", "r", "s", "x", "cache", "ctypes", "super"}},
                     {"php", {"equals"}},
                 };

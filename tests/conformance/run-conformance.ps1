@@ -295,7 +295,9 @@ function Invoke-ProgramWorker {
         $dll = Join-Path $dir "$stem.dll"
         $r = Invoke-OracleCompile -Sources $csSources -OutDll $dll
         if (-not $r.Ok) {
-            $lines.Add("[FAIL] $name : generated C# did not compile")
+            # Name the first compiler errors: a bare "did not compile" left CI logs with nothing to act on.
+            $errs = @(($r.Output -split "`r?`n") | Where-Object { $_ -match 'error CS\d+' } | Select-Object -First 6)
+            $lines.Add("[FAIL] $name : generated C# did not compile" + $(if ($errs.Count) { "`n    " + ($errs -join "`n    ") } else { '' }))
             return (& $result $false)
         }
 
