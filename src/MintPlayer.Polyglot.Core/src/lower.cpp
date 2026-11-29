@@ -380,10 +380,50 @@ public:
             // parameter's (sema-checked, literal) default is filled in here — `$1` of `indexOf(n, from = 0)`.
             if (entry.params) appendDefaults(*entry.params, args->size(), b->args);
         }
-        for (const auto& arm : arms)
-            if (arm.target == target_) { b->tmpl = arm.code; b->preludeKeys = arm.preludeKeys; }
+        pickArm(*b, arms);
         return b;
     }
+
+    // P42: may this LOWERED operand be spelled twice in a template? A local or temp, `this`, a literal, or a
+    // plain field chain over those reads the same value twice and costs nothing to re-read. A call, a getter,
+    // a `?.` read, a bound member or anything computed is not.
+    static bool irRereadable(const ir::Expr& e) {
+        switch (e.kind) {
+            case ir::ExprKind::Var: case ir::ExprKind::This: case ir::ExprKind::Int: case ir::ExprKind::Float:
+            case ir::ExprKind::Bool: case ir::ExprKind::Char: case ir::ExprKind::Str: case ir::ExprKind::Null:
+                return true;
+            case ir::ExprKind::Member: {
+                const auto& m = static_cast<const ir::Member&>(e);
+                if (m.isProperty || m.nullSafe) return false;
+                return m.object ? irRereadable(*m.object) : m.staticField;
+            }
+            default:
+                return false;
+        }
+    }
+
+    // The ACTIVE target's arm onto a bound node: its `simple` template when it has one and every placeholder
+    // that template names more than once is rereadable (so no operand is evaluated twice), else its template.
+    static void pickArm(ir::Bound& b, const std::vector<TargetBinding>& arms, const std::string& target) {
+        for (const auto& arm : arms) {
+            if (arm.target != target) continue;
+            b.tmpl = arm.code;
+            b.preludeKeys = arm.preludeKeys;
+            if (arm.simpleCode.empty()) continue;
+            const std::string& s = arm.simpleCode;
+            bool ok = true;
+            auto count = [&](const std::string& ph) {
+                std::size_t n = 0;
+                for (std::size_t at = s.find(ph); at != std::string::npos; at = s.find(ph, at + ph.size())) ++n;
+                return n;
+            };
+            if (count("$this") > 1 && (!b.receiver || !irRereadable(*b.receiver))) ok = false;
+            for (std::size_t i = 0; ok && i < 10; ++i)
+                if (count("$" + std::to_string(i)) > 1 && (i >= b.args.size() || !irRereadable(*b.args[i]))) ok = false;
+            if (ok) b.tmpl = s;
+        }
+    }
+    void pickArm(ir::Bound& b, const std::vector<TargetBinding>& arms) const { pickArm(b, arms, target_); }
 
     ir::Module run(const CompilationUnit& unit) {
         ir::Module m;
@@ -1759,8 +1799,7 @@ private:
         }
         for (const Expr* p : hoisted) evalOnce_.erase(p);
         b->args.push_back(std::move(value));
-        for (const auto& arm : *set->arms)
-            if (arm.target == target_) { b->tmpl = arm.code; b->preludeKeys = arm.preludeKeys; }
+        pickArm(*b, *set->arms);
         return std::make_unique<ir::ExprStmt>(s.pos, std::move(b));
     }
 

@@ -645,18 +645,25 @@ std::unique_ptr<LoadedBackend> buildBackend(const std::string& artifactJson, std
                 }
                 b.preludeKeys.push_back(r.asString());
             }
+            if (const json::Value& simple = v["simple"]; simple.kind != json::Value::Kind::Null) {
+                if (simple.kind != json::Value::Kind::String) {
+                    error = "plugin '" + name + "': std binding '" + kv.first + "': 'simple' must be a template string";
+                    return nullptr;
+                }
+                b.simpleTmpl = simple.asString();
+            }
             for (const auto& m : v.members)
-                if (m.first != "template" && m.first != "requires") {
+                if (m.first != "template" && m.first != "requires" && m.first != "simple") {
                     error = "plugin '" + name + "': std binding '" + kv.first + "': unknown key '" + m.first + "'";
                     return nullptr;
                 }
             // A type spelling is rendered through the Type rule, not emitted as an expression, so nothing
             // would record its requirements — refuse rather than silently drop them.
             const std::string typeSuffix = ".type";
-            if (!b.preludeKeys.empty() && kv.first.size() > typeSuffix.size() &&
+            if ((!b.preludeKeys.empty() || !b.simpleTmpl.empty()) && kv.first.size() > typeSuffix.size() &&
                 kv.first.compare(kv.first.size() - typeSuffix.size(), typeSuffix.size(), typeSuffix) == 0) {
-                error = "plugin '" + name + "': std binding '" + kv.first +
-                        "': 'requires' is not supported on a type spelling";
+                error = "plugin '" + name + "': std binding '" + kv.first + "': '" +
+                        (b.preludeKeys.empty() ? "simple" : "requires") + "' is not supported on a type spelling";
                 return nullptr;
             }
             overlays[kv.first] = std::move(b);

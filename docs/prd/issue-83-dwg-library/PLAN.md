@@ -64,7 +64,7 @@ S1–S6 and S9 run on the local Debug exe or plain interpreters. S7 is Node plus
 | S4 | An extern class may declare `constructor(n)` and `operator fn get/set`, but **`b[i]` ignores the bound templates**: TS/Python/PHP emit `b.get(i)`/`b.set(i, v)`, and TS reaches `Uint8Array.prototype.set` (a silent no-op for `b[0] = 2`) | Slice 1 (extern indexer lowering); D2 keeps `b[i]` |
 | S5 | The hand-desugared `memberGroups` for `Line`, `Layer`/`TableEntry` (`IsEmpty`) and `DimensionLinear`, with a generic reader and writer, prints identically on all four | Slice 4: setters are block lambdas (`throw` is a statement); a nullable-payload case is tested before it is read |
 | S6 | Python `super(C, C).p.fset(self, v)` works one and two levels up; zero-argument `super()` in a lambda fails, the two-argument form works. PHP `parent::` works in closures and arrow functions | Slice 5: no `super:propertySet` gate; Python always spells `super(C, …)` |
-| S7 | Handles: range-checked `i53` ≈ unchecked `number`; `bigint` ~2× (Node), ~2.5× (Chrome Worker). Checked `readU8`: +35–41 % (Node), ~1.4–3× (Chrome); helper ≈ inline compare | Slice 7 stays; the check is a range compare. Slice 2: the TS bounds check is a helper call; multi-byte reads use `DataView` |
+| S7 | Handles: range-checked `i53` ≈ unchecked `number`; `bigint` ~2× (Node), ~2.5× (Chrome Worker). Checked `readU8`: +35–41 % (Node), ~1.4–3× (Chrome). Raw `b[i]` loop: helper ≈ inline compare in Node (61.9 vs 49.7 ms), but in the Chrome Worker the inline compare is free (20.4 vs 20.1 ms plain) and the helper ~6× (118.1 ms). S7b (slice 2 review, the emitted shapes verbatim, `s7b-worker.txt`): raw loop inline 41–51 ms vs helper 101 ms; reader inline 59–78 vs helper 88–105; write loop inline 73–99, statement-form inline 86–104, helper 72–89 (within noise) | Slice 7 stays; the check is a range compare. Slice 2: the TS bounds check is **inline** over simple operands (the binding's `simple` form) and a helper call otherwise; multi-byte reads use `DataView` |
 | S8 | 41 pages = 369 KB of base64 (cp950, the largest, 76 KB). MSVC 14.44 rejects a literal over 16,380 bytes; adjacent pieces ≤ 16,000 chars compile everywhere with no C1091; a 76 KB `.pg` literal runs on all four targets | Slice 3: delta-coded decode runs + exact-encode exceptions + best-fit extras per page, emitted as adjacent `R"PG(…)PG"` pieces |
 | S9 | The hand table = .NET cp1252 decode + replacement-fallback encode (0 differences); best-fit differs on 441 scalars. DXF uses `Encoding.GetEncoding` (best-fit), the fixed-1252 DWG paths the hand table | No library table: `codePage(1252)!.withReplacementFallback()` (B9 closed) |
 
@@ -208,9 +208,15 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
   targetOffset, sourceOffset, count)` (C# `Buffer.BlockCopy`, TS `target.set(this.subarray(…), targetOffset)`,
   Python slice assignment, PHP a loop in the binding), a copying `slice(start, end)`, `fill(value)`,
   `Bytes.fromList`/`toList`. Out-of-range index or range throws the same `Error` text on every target (the
-  `std.strings` rule, SPEC §8). TS checks through a **helper call** (`__pgByteAt(b, i)`, `__pgByteSet(b, i, v)`:
-  S7 measured it as fast as an inline compare, and it evaluates each operand once without template
-  temporaries); Python's helper checks negative indices (which `bytearray` would wrap), PHP's the range
+  `std.strings` rule, SPEC §8). TS checks **inline** where every repeated operand is simple (a local, `this`, a
+  literal, a plain field chain): get `((i >>> 0) < b.length ? b[i]! : __pgByteOob())`, set
+  `(b[i] = v, (i >>> 0) < b.length || __pgByteOob())` — the store comes first so `v` is evaluated before the check,
+  as in C#, and a typed array drops an out-of-range store, so nothing is written. Any other operand takes the
+  helper call (`__pgByteAt(b, i)`, `__pgByteSet(b, i, v)`), which evaluates it once. The choice is a new binding
+  form, `"simple"` (StdBinding::simpleTmpl), picked in lowering. *Settled in the slice 2 review:* the first cut
+  used the helper everywhere on "S7 measured it as fast as an inline compare", which held in Node only; in a
+  Chrome Worker (where Mercator runs the reader) S7's raw loop paid ~6× for the helper and S7b's emitted helper
+  ~2× (`spikes/slice0/s7/s7b-worker.txt`). Python's helper checks negative indices (which `bytearray` would wrap), PHP's the range
   (`\ArrayObject` reads a missing key as `null` with a warning), and C#'s turns `IndexOutOfRangeException`
   into the std `Error`. No views.
 - `BinaryReader`'s multi-byte reads (`readU16` … `readF64`) bind per width to the native reader where one exists
@@ -614,7 +620,7 @@ decision left open (`spikes/slice0/README.md`).
 | ID | Decision | Source |
 |---|---|---|
 | D1 | **One PR** for all eight requests (rule 8), slices committed in order. R7 may drop out under D15's own exit (drops the feature, not a split); R8 stays. (S7: R7 stays.) | #83 |
-| D2 | A dedicated `Bytes` extern type (C# `byte[]`, TS `Uint8Array`, Python `bytearray`, PHP `\ArrayObject`): `Bytes(n)` zero-filled, `length`, `b[i]` as `u8`, native `copyTo(target, targetOffset, sourceOffset, count)`, copying `slice(start, end)`, `fill`; no views; numeric `T[]` never lowers to typed arrays. The TS bounds check takes the shape S7 (b) measures fastest: **a helper call** (as fast as an inline compare, one evaluation per operand); `b[i]` reaches the bound templates through slice 1's extern-indexer fix (S4) | #83, #84, S4, S7 |
+| D2 | A dedicated `Bytes` extern type (C# `byte[]`, TS `Uint8Array`, Python `bytearray`, PHP `\ArrayObject`): `Bytes(n)` zero-filled, `length`, `b[i]` as `u8`, native `copyTo(target, targetOffset, sourceOffset, count)`, copying `slice(start, end)`, `fill`; no views; numeric `T[]` never lowers to typed arrays. The TS bounds check takes the shape S7 (b) and S7b measure fastest in a Chrome Worker: **an inline compare** over simple operands (the binding's `simple` form), the helper call where an operand is not simple (one evaluation per operand); `b[i]` reaches the bound templates through slice 1's extern-indexer fix (S4) | #83, #84, S4, S7 |
 | D3 | `BinaryReader`/`BinaryWriter` written once in `.pg` over bound `Bytes` primitives, with a settable `position` and a growable, back-patching writer; the DWG bit reader stays library code | #83 |
 | D4 | Signed bit casts (`f64` ↔ `i64`, `f32` ↔ `i32`), as the issue proposes; NaN payloads unspecified (a §9 row) | #83 |
 | D5 | Hex text: `toHex(minWidth: i32 = 0)` (uppercase, two's complement at the width, zero-padded to `minWidth`, never truncated), `parseHex`/`tryParseHex` with one strict grammar | #83 |

@@ -46,11 +46,25 @@ void run_p42_binary() {
               "P42 T1.10: C# bit casts are BitConverter's");
     }
     {
+        // Over simple operands (locals, `this`, literals, plain fields) TS inlines the bounds compare — the binding's
+        // `simple` template; S7b measured the helper call at ~2x the inline compare in a Chrome Worker's raw loop.
         EmitResult ts = compile(kBytesSrc, findTarget("typescript"));
         const std::string c = allCode(ts);
-        check(ts.ok && has(c, "b: Uint8Array") && has(c, "__pgByteSet(b, i, ") && has(c, "__pgByteAt(b, i)") &&
-                  has(c, "__pgBytesNew(n)") && has(c, "function __pgByteAt("),
-              "P42 T1.10: TS Bytes is Uint8Array behind the checked helpers");
+        check(ts.ok && has(c, "b: Uint8Array") && has(c, "(b[i] = ") &&
+                  has(c, ", (i >>> 0) < b.length || __pgByteOob())") &&
+                  has(c, "((i >>> 0) < b.length ? b[i]! : __pgByteOob())") && has(c, "__pgBytesNew(n)") &&
+                  has(c, "function __pgByteOob(): never"),
+              "P42 T1.10: TS Bytes is Uint8Array; get/set over simple operands inline the bounds compare");
+        // An operand that is not simple would be evaluated twice by the inline form, so it takes the helper.
+        EmitResult other = compile("import { Bytes } from \"std.binary\"\n"
+                                   "fn next(b: Bytes, i: i32): u8 => b[i + 1]\n"
+                                   "fn put(b: Bytes, i: i32) { b[i + 1] = 1u8 }\n"
+                                   "fn val(b: Bytes, i: i32) { b[i] = (u8)(i & 255) }\n",
+                                   findTarget("typescript"));
+        const std::string o = allCode(other);
+        check(other.ok && has(o, "__pgByteAt(b, i + 1)") && has(o, "__pgByteSet(b, i + 1, ") && has(o, "(b[i] = ") &&
+                  has(o, "function __pgByteAt("),
+              "P42 T1.10: a computed index takes the TS helper; a computed value alone keeps the inline set");
         check(has(c, "__pgF32ToBits(x)") && has(c, "__pgF64FromBits(b)") &&
                   has(c, "const __pgBitsView = new DataView(new ArrayBuffer(8))"),
               "P42 T1.10: TS bit casts go through one scratch DataView");
@@ -116,6 +130,16 @@ void run_p42_binary() {
         check(!uses.ok && named, "P42 T1.11: using Bytes.fill on that target is refused, naming the key");
         EmitResult other = compile("import { Bytes } from \"std.binary\"\nfn f(b: Bytes): i32 => b.length\n", lagging);
         check(other.ok, "P42 T1.11: a program that does not use the missing key still compiles");
+    }
+    // A binding's `simple` form is a template string; anything else fails the load, naming the key.
+    {
+        std::string ts = replaceAll(manifestOf("typescript"), "\"name\": \"typescript\"", "\"name\": \"p42ts2\"");
+        const std::string simple = "\"simple\": \"(($0 >>> 0) < $this.length ? $this[$0]! : __pgByteOob())\"";
+        const bool present = has(ts, simple);
+        ts = replaceAll(ts, simple, "\"simple\": 5");
+        std::string err;
+        check(present && !loadBackend(ts, err) && has(err, "'Bytes.get': 'simple' must be a template string"),
+              "P42: a non-string 'simple' binding form fails the load, naming the key");
     }
 
     // ---- T1.12: std.binary costs nothing where it is not used ----

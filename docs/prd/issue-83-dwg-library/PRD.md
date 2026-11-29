@@ -100,9 +100,11 @@ The block operations (`copyTo`, `slice`, `fill`) bind natively on every target: 
 fixed buffers and copied between them, so a per-byte `.pg` loop would be the hot path. No views (`Span`);
 copies are fine. Every index or range out of bounds throws the same `Error` text on every target (the
 `std.strings` rule, SPEC §8), so the TS binding checks bounds. The DWG bit reader reads the whole file byte by
-byte through `b[i]`, on phones too, so the shape of that check was chosen from S7: **a helper call**
-(`__pgByteAt(b, i)`), which measured as fast as an inline compare (a checked `readU8` costs +35–41 % in Node and
-~1.4–3× in a Chrome Worker against an unchecked one) and evaluates each operand once. `BinaryReader`'s
+byte through `b[i]`, on phones too, so the shape of that check was chosen from S7 and S7b: **an inline
+compare** (`((i >>> 0) < b.length ? b[i]! : __pgByteOob())`) wherever the operands are simple, which in a
+Chrome Worker costs about half what the helper call does (raw loop 41–51 ms against 101 ms; S7's own raw loop:
+inline free, helper ~6×), and the helper call (`__pgByteAt(b, i)`) where an operand is computed, so it is
+evaluated once. The binding spells both, with the inline one as its `"simple"` form. `BinaryReader`'s
 multi-byte reads take the per-width native path (TS `DataView`), one native check per value. Unchecked would be
 a silent miscompile: `b[L]` reads `undefined` and a write past the end is dropped.
 

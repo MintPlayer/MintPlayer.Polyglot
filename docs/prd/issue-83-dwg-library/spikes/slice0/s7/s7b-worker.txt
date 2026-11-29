@@ -1,0 +1,34 @@
+S7b in a Chrome 158 dedicated Worker (playwright_node, page-b.html served from 127.0.0.1), two consecutive runs.
+The shapes are the emitted TS verbatim (see s7b.js); medians of >= 7 timed runs after two warm-ups.
+
+=== run 1
+env: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36  (dedicated Worker)
+buffer: 16777216 bytes
+raw loop, plain b[i]                              18.0 ms median  (min 15.5, max 23.9, x17)
+raw loop, emitted simple (inline compare)         41.2 ms median  (min 34.8, max 136.9, x7)
+raw loop, emitted helper __pgByteAt              101.0 ms median  (min 96.2, max 133.9, x7)
+reader.readU8, plain                              28.7 ms median  (min 23.6, max 34.2, x11)
+reader.readU8, emitted simple                     78.3 ms median  (min 69.3, max 99.1, x7)
+reader.readU8, emitted helper                     87.8 ms median  (min 74.2, max 122.6, x7)
+write loop, plain w[i] = v                        12.7 ms median  (min 11.6, max 17.9, x23)
+write loop, emitted simple (store, compare)       73.4 ms median  (min 36.6, max 78.0, x7)
+write loop, statement inline compare              85.7 ms median  (min 36.7, max 86.7, x7)
+write loop, emitted helper __pgByteSet            72.1 ms median  (min 48.8, max 85.0, x7)
+simple get b[L] throws "Index was outside the bounds of the array."; simple get b[-1] throws "Index was outside the bounds of the array."; simple set w[L] throws "Index was outside the bounds of the array."; simple set w[-1] throws "Index was outside the bounds of the array."; after the OOB sets: w[-1] = undefined, own "-1" key: false
+sink 990672
+
+=== run 2
+env: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36  (dedicated Worker)
+buffer: 16777216 bytes
+raw loop, plain b[i]                              17.7 ms median  (min 13.9, max 24.1, x18)
+raw loop, emitted simple (inline compare)         51.2 ms median  (min 36.3, max 59.2, x7)
+raw loop, emitted helper __pgByteAt              101.2 ms median  (min 96.0, max 124.8, x7)
+reader.readU8, plain                              22.8 ms median  (min 20.9, max 26.4, x14)
+reader.readU8, emitted simple                     58.7 ms median  (min 40.6, max 79.5, x7)
+reader.readU8, emitted helper                    105.1 ms median  (min 91.7, max 149.8, x7)
+write loop, plain w[i] = v                        14.6 ms median  (min 12.2, max 17.7, x21)
+write loop, emitted simple (store, compare)       98.8 ms median  (min 59.2, max 101.7, x7)
+write loop, statement inline compare             103.9 ms median  (min 100.1, max 108.7, x7)
+write loop, emitted helper __pgByteSet            89.2 ms median  (min 64.5, max 111.5, x7)
+simple get b[L] throws "Index was outside the bounds of the array."; simple get b[-1] throws "Index was outside the bounds of the array."; simple set w[L] throws "Index was outside the bounds of the array."; simple set w[-1] throws "Index was outside the bounds of the array."; after the OOB sets: w[-1] = undefined, own "-1" key: false
+sink 345835

@@ -294,6 +294,22 @@ a declared prelude, or the plugin fails to load; a plain string binding requires
 nothing would record it). Name the helper in the template exactly as the prelude defines it — on C#
 that is a member of the file-local `__PgRt` class.
 
+**A binding with an inline fast form** (P42) adds `"simple"`: a second template the compiler uses where
+every placeholder it names more than once is an operand that reads the same value twice at no cost (a
+local or parameter, `this`, a literal, or a plain field chain over those; never a call, a getter, a `?.`
+read or a computed expression). Every other use takes `template`, so an operand is never evaluated twice:
+
+```json
+"Bytes.get": { "template": "__pgByteAt($this, $0)",
+               "simple": "(($0 >>> 0) < $this.length ? $this[$0]! : __pgByteOob())",
+               "requires": ["pgBytes"] }
+```
+
+A placeholder the `simple` form names once may be any operand; keep its evaluation where the target's own
+order puts it (the TS `Bytes.set` form stores first, `($this[$0] = $1, ($0 >>> 0) < $this.length || …)`,
+so the value runs before the check as in C#). `requires` covers both forms. A `<Type>.type` spelling
+cannot carry `simple`; a non-string `simple` fails the load.
+
 ### 3.4 `identifiers` (inside `spec`) — keywords, reserved names, globals
 
 ```json

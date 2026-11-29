@@ -78,6 +78,11 @@ inline constexpr int kPluginSchemaVersion = 2;
 struct StdBinding {
     std::string tmpl;
     std::vector<std::string> preludeKeys;
+    // P42: the object form's optional `"simple"` template — the spelling used where every placeholder it names
+    // more than once is an operand that reads the same twice at no cost (a local, `this`, a literal, a plain field
+    // chain). It lets a hot member inline a check (TS `Bytes.get`: `(($0 >>> 0) < $this.length ? $this[$0]! : …)`)
+    // without evaluating an operand twice; any other use takes `tmpl`. Empty = no such form.
+    std::string simpleTmpl;
 };
 
 // One target option a plugin declares in its manifest `options` block (P40 B1). A consumer sets it under

@@ -262,6 +262,9 @@ struct TargetBinding {
     // `{ "template": …, "requires": [...] }`. Lowering copies them onto the ir::Bound/ir::Extern, and
     // emitting that node records them, so a helper is emitted exactly where its caller is.
     std::vector<std::string> preludeKeys;
+    // P42: a std binding's `"simple"` template (StdBinding::simpleTmpl) — lowering picks it over `code` when
+    // every placeholder it repeats is rereadable. Empty for source arms and plain-string bindings.
+    std::string simpleCode;
 };
 
 
