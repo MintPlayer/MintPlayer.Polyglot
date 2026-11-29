@@ -125,7 +125,9 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 | F5 | The std core and lib prelude are re-lexed and re-parsed on every `compile()` | `compiler.cpp:1000-1030,1138` |
 | F6 | LSP: full-text sync; every `didChange` re-analyzes every open document's whole closure, no debounce | `main.cpp:2016,2399-2406` |
 | F7 | MSBuild: one stamp output (P28, deliberate), so touching one `.pg` re-transpiles the whole set in one CLI call; the CLI has no cache | `MintPlayer.Polyglot.MSBuild.targets:~205-241` |
-| F8 | **Measured** (Debug CLI, TS, one root, depth-5 hierarchy, 5 imports/module, ~121 lines/module; `spikes/scale/`): 10 modules 5.6 s; **100 modules (12.1k lines) 30.9 s cold, 25.8 s no-change rebuild; 400 modules (48.6k lines) > 180 s** (killed). 4× the modules cost > 5.8× the time. Release CLI not measured (the local one is stale) | `spikes/scale/results.txt` |
+| F8 | **Measured** (Debug CLI, TS, one root, depth-5 hierarchy, 5 imports/module, ~121 lines/module; `spikes/scale/`): 10 modules 5.6 s; **100 modules (12.1k lines) 30.9 s cold, 25.8 s no-change rebuild; 400 modules (48.6k lines) > 180 s** (killed). 4× the modules cost > 5.8× the time. **Release CLI on a CI runner (S10, after the investigation):** one top,
+C# / TS: 100 modules 0.41 / 0.49 s, 400 modules 3.4 / 3.6 s, 800 modules 9.3 / 25.8 s; 50 tops at 800 modules
+50 / 353 s. The ten-module Debug figure was Debug-build cost: the Release CLI builds ten modules in 40 ms (S11) | `spikes/scale/results.txt`, `spikes/scale/runner-results.txt` |
 | F9 | Existing scale test: one generated ~1000-line module (`tests/conformance/gen-scale.ps1`) | |
 | F10 | On `preludePerFile` targets (TS, Python, PHP) every emitted file carries its own copy of the prelude and of every std declaration it reaches: in a two-module probe both `a.ts` and `b.ts` contain `_pg_i32_parse` and the ~50-line prelude (PHP guards duplicates with `function_exists`). Harmless for helpers and tag-dispatched unions; for P42's std **classes** it would mean bundle bloat and one class identity per file | Debug-exe probe, decision round; PRD §3.9, D21 |
 

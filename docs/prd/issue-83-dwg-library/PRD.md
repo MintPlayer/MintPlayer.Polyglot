@@ -4,7 +4,8 @@
 > Mercator side and settled in a grilling round (Q1–Q8), which added D21–D23 (`PLAN.md` decision log). The
 > Mercator review on PR #84 sharpened S7, the scale fixture and D21, and exposed the match divergence D22 now
 > fixes. Slice 0 spikes S1–S9 ran 2026-11-29 (`spikes/slice0/README.md`); their outcomes are folded in below
-> and in `PLAN.md`. S10–S12 (Release CLI on a runner) not yet run; nothing built.
+> and in `PLAN.md`. S10–S12 (Release CLI on a runner) ran the same day (`PLAN.md` slice 0). Slices 1 and 1b
+> are built; the rest is being built in `PLAN.md` order.
 > **Issue:** [#83](https://github.com/MintPlayer/MintPlayer.Polyglot/issues/83).
 > **Evidence:** `ANALYSIS.md` (six-agent investigation against `c58fbbf`; ACadSharp re-measured at
 > `4ef6c6a`; spikes in `spikes/`).
@@ -420,7 +421,10 @@ fixes, in order of measured weight (`ANALYSIS.md` F1–F5):
    and **fails above 60 s**, and runs N = 400 to assert t(800)/t(400) ≤ 2.3 (linear is 2.0). **Blocking from
    P42's own PR on.** Acceptance: the PR's runs show ≤ 30 s per target (2× headroom for runner noise); a
    shortfall goes back to the maintainer (more scale work here, or a looser number), never a silent loosening.
-   Spike S10 measures the Release baseline on a CI runner first.
+   Spike S10 measured the Release baseline on a CI runner (`PLAN.md` slice 0): 800 modules, one top, take
+   9.3 s (C#) and 25.8 s (TS), but t(800)/t(400) is 2.7 and 7.2, and 50 tops take 50 s and 353 s. The profile
+   ranks fix 1 first on TS and adds one CLI fix: recording each emitted file re-canonicalizes every file
+   recorded before it (O(files²) `weakly_canonical` calls, half of C#'s time at N = 400).
 
 MSBuild stays all-or-nothing (P28's correctness argument stands; Nx skips the unchanged case); the CLI gets fast
 instead. LSP incremental analysis becomes a separate issue (D18).

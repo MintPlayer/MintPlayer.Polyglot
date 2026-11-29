@@ -1,8 +1,8 @@
 # P42 spikes — what ran during the investigation
 
 Throwaway scripts from the 2026-11-29 investigation, kept so the numbers in `../ANALYSIS.md` can be
-reproduced. None of them is part of the build or the gate. The spikes still to run (S1–S12) are in
-`../PLAN.md` slice 0.
+reproduced. None of them is part of the build or the gate. The slice 0 spikes (S1–S12) and their results are
+in `../PLAN.md` slice 0; S1–S9 have their own notes in `slice0/`.
 
 Toolchain at the time: Node 24.15, .NET 10.0.15, Python 3.13.3, PHP 8.5.8 (no `mbstring`), the
 already-built `x64\Debug` CLI from `c58fbbf`.
@@ -32,15 +32,25 @@ already-built `x64\Debug` CLI from `c58fbbf`.
 - `pydiff.py`: the same against Python's `codecs`, both directions. Results in `py.results.txt` (up to 6,481
   encode differences on 950). Run with `python -I pydiff.py`.
 - PHP was not diffed: `mbstring` is missing locally, and `iconv` depends on the platform's libc.
+- `s12-hashes.txt` (S12): the SHA-256 of each dump file with CRLF removed. `ubuntu-22.04`, `windows-latest` and
+  the local Windows machine (all .NET 10.0.15) produce exactly these 28 hashes.
 
-## `scale/` — the Debug CLI at 100 and 400 modules (ANALYSIS F8)
+## `scale/` — scale and startup (ANALYSIS F8; PLAN slice 0 S10, S11)
 
-- `gen.ps1 -N <n> -Out <dir>`: a deterministic synthetic project (seeded `System.Random`). N modules, class
-  hierarchies five deep, each module importing its base's module plus four earlier ones, ~120 lines each,
-  TypeScript only.
-- `run.sh <n>`: generates, then times one cold `polyglot build` and one no-change rebuild, each under a
-  180 s `timeout`. `EXE` overrides the CLI path.
-- `results.txt`: N = 100 (12,142 lines) 30.9 s cold, 25.8 s rebuild; N = 400 (48,622 lines) killed at
-  180 s both times (`rc=124`).
-- **Caveat:** a Debug build on a developer machine. The absolute budget comes from a Release CLI on a CI
-  runner (S10), and `tests/scale/` (slice 8) replaces these scripts.
+- `gen.ps1 -N <n> -Out <dir> [-Tops <t>]`: a deterministic synthetic project (seeded `System.Random`). N
+  modules, class hierarchies five deep, each module importing its base's module plus four earlier ones, ~120
+  lines each. `-Tops 1` (default) is one `root.pg` over the whole graph; `-Tops T` spreads the chain tails over
+  T top files whose closures overlap (ANALYSIS F3).
+- `run.sh <n> [target] [tops]`: generates, then times one cold `polyglot build --only <target>` and one
+  no-change rebuild. Appends one line per build to `res.txt` (wall ms, peak RSS, emitted files). `EXE` overrides
+  the CLI path, `TIMEOUT` the per-build limit.
+- `startup.sh` (S11): `--version`, a one-module build and a ten-module build, seven runs each, into
+  `startup.txt`.
+- `results.txt`: the first run, on the **Debug** CLI on a developer machine: N = 100 (12,142 lines) 30.9 s
+  cold, 25.8 s rebuild; N = 400 (48,622 lines) killed at 180 s both times (`rc=124`).
+- `runner-job.yml`: the throwaway workflow that ran S10–S12 on the scratch branch `spike/p42-s10-s12` (run
+  46308974876). It builds the Release CLI the way `ci.yml` does, plus a `-g -fno-omit-frame-pointer` copy
+  for `perf`.
+- `runner-results.txt`, `runner-startup.txt`, `runner-profile.txt`: that run's numbers (Release CLI,
+  `ubuntu-22.04`). The summary and what follows from it are in PLAN slice 0.
+- `tests/scale/` (slice 8) replaces these scripts with the gate's generator and runner.

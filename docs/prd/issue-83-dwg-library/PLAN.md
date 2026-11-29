@@ -6,9 +6,10 @@
 > review on PR #84 (comment 7259994541: S7, the scale fixture, D21's second-root case, the match divergence). Log
 > at the bottom. **Slice 0 spikes S1–S9 ran 2026-11-29** (`spikes/slice0/README.md`): two more silent
 > miscompiles (S3a, S4), one new Core capability (lambda-return inference, S1), R7 stays (S7), no
-> `super:propertySet` gate (S6), no library-owned 1252 table (S9). S10–S12 (Release CLI on a runner) not yet
-> run. **Slices 1 and 1b built 2026-11-29**, verified by CI only (see each slice for what it settled beyond the
-plan).
+> `super:propertySet` gate (S6), no library-owned 1252 table (S9). **S10–S12 ran on a GitHub runner
+> 2026-11-29** (run 46308974876): the Release baseline and the fix order for slice 8, startup is not a cost,
+> and the code-page dump is identical on Linux and Windows. **Slices 1 and 1b built 2026-11-29**, verified by CI
+> only (see each slice for what it settled beyond the plan).
 
 **Build discipline (the maintainer's standing rule).** Do **not** build or run tests locally. Implement every
 slice, commit per slice, push, and read CI (`gh pr checks` / `gh run view --log-failed`). The most a slice may
@@ -66,6 +67,37 @@ S1–S6 and S9 run on the local Debug exe or plain interpreters. S7 is Node plus
 | S7 | Handles: range-checked `i53` ≈ unchecked `number`; `bigint` ~2× (Node), ~2.5× (Chrome Worker). Checked `readU8`: +35–41 % (Node), ~1.4–3× (Chrome); helper ≈ inline compare | Slice 7 stays; the check is a range compare. Slice 2: the TS bounds check is a helper call; multi-byte reads use `DataView` |
 | S8 | 41 pages = 369 KB of base64 (cp950, the largest, 76 KB). MSVC 14.44 rejects a literal over 16,380 bytes; adjacent pieces ≤ 16,000 chars compile everywhere with no C1091; a 76 KB `.pg` literal runs on all four targets | Slice 3: delta-coded decode runs + exact-encode exceptions + best-fit extras per page, emitted as adjacent `R"PG(…)PG"` pieces |
 | S9 | The hand table = .NET cp1252 decode + replacement-fallback encode (0 differences); best-fit differs on 441 scalars. DXF uses `Encoding.GetEncoding` (best-fit), the fixed-1252 DWG paths the hand table | No library table: `codePage(1252)!.withReplacementFallback()` (B9 closed) |
+
+**Results, S10–S12 (2026-11-29, one throwaway job on the scratch branch `spike/p42-s10-s12`, run 46308974876;
+the job, the scripts and the raw numbers are in `spikes/scale/` and `spikes/encodings/s12-hashes.txt`):**
+
+S10 — Release CLI (`ci.yml`'s cmake build), `ubuntu-22.04` runner, the `spikes/scale/gen.ps1` project (depth-5
+hierarchies, 5 imports per module, ~121 lines per module), wall time of one `polyglot build --only <target>`:
+
+| N (lines) | C#, 1 top | TS, 1 top | C#, 50 tops | TS, 50 tops |
+|---|---|---|---|---|
+| 100 (12.1k) | 0.41 s | 0.49 s | 3.1 s | 4.1 s |
+| 200 (24.3k) | 1.12 s | 1.90 s | 6.1 s | 14.2 s |
+| 400 (48.6k) | 3.40 s | 3.60 s | 21.7 s | 54.7 s |
+| 800 (97.3k) | 9.30 s | 25.8 s | 49.9 s | 352.6 s |
+
+- A no-change rebuild costs what the cold build costs (within 3 %): the CLI has no cache (F7). Peak RSS at 800
+  modules, one top: 301 MB (C#), 312 MB (TS).
+- Against D17: the 800-module one-top build is under the 60 s line and the 30 s acceptance on both targets
+  today, but t(800)/t(400) is **2.7 (C#) and 7.2 (TS)** against the 2.3 limit, and the 50-top shape costs 50 s
+  (C#) and **353 s (TS)**.
+- `perf` at N = 400, one top (`spikes/scale/runner-profile.txt`): on TS, `crossModuleReferences` is **33 %**
+  inclusive (it rebuilds the closure-wide index for every emitted file: O(files × decls)); on C#, `readlink`
+  and `fstatat` are **51 %** (18 % + 5 % on TS). The profile cannot name that syscall storm's caller (glibc has no
+  frame pointers). Reading the code does: `SectionOut::add` (`main.cpp:353`) runs `outputKey` (`weakly_canonical`)
+  on every output recorded so far for each file it adds, which is O(files²) path canonicalizations, ~80k at N = 400.
+  The front end (`runFrontEnd`) is 5 % (TS) and 11 % (C#).
+
+| ID | Outcome | Folded into |
+|---|---|---|
+| S10 | Superlinear on both targets (above). In order of weight: the per-file `crossModuleReferences` index (TS), the O(files²) `outputKey` loop in `SectionOut::add` (both), the 50-top front-end repeat | Slice 8: fix order below; the `SectionOut` key set is a new item. D17's numbers stand; S10 is their baseline |
+| S11 | `--version` 3 ms; a one-module build 15 ms (TS and C#); a ten-module build 40 ms (TS), 37 ms (C#); RSS 3 / 8 / 11.5 MB. The Debug CLI's 5.6 s for ten modules was Debug-build cost, not a fixed one | Slice 8: no startup work. The parse cache (item 4) is for many tops and the LSP, not for startup |
+| S12 | The 28 dump files (14 pages × decode/encode), CRLF-normalized, hash **identically** on `ubuntu-22.04`, `windows-latest` and the local Windows machine, all on .NET 10.0.15 | Slice 3: the generator's `-Verify` (T2.10) runs in the Linux CI leg |
 
 ## Slice 1 — bug fixes, the constructor rule, enums ↔ integers (D10, D12, D22)
 
@@ -214,7 +246,8 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
     KB of base64 for all 41 pages, 0.5–3.2 KB per single-byte page, 43–76 KB per DBCS page;
   - per page, the exact-encodability data `canEncode` needs (from .NET's replacement-fallback encoder);
   - the `.expected` goldens for the encoding conformance programs (T2.x), computed by **native .NET**;
-  - `-Verify`: regenerate in memory and fail on any difference (S12 decides where it runs in CI).
+  - `-Verify`: regenerate in memory and fail on any difference. It runs in the Linux CI leg: S12 found the
+    dump identical on Linux and Windows.
 - `std.encoding` (embedded `.pg`, in `compiler.cpp`'s std registry next to the others): `Encoding` with
   `decode`, `decodeRange`, `encode`, `canEncode(codePoint)`, `skipBom`, `withReplacementFallback`;
   `Encoding.utf8()`, `Encoding.utf16le()`, `Encoding.ascii()`; the single-byte and DBCS algorithms over a page's
@@ -316,6 +349,13 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
 
 ## Slice 8 — R8: scale fixes + the guard (D16, D17, D18)
 
+Order from S10's profile: the per-root facts first (TS's dominant cost), then the output-key set (C#'s), then
+the rest. The guard legs measure the result in CI; if a profile is needed again, it uses
+`perf --call-graph dwarf` so that syscalls show their callers.
+
+- **Output keys (S10):** `SectionOut::add` (`main.cpp:353`) keeps a set of the recorded outputs' keys instead
+  of recomputing `outputKey` (a `weakly_canonical`) for every recorded output on each add. The same quadratic
+  pattern in the shared-prelude group lookup (`main.cpp:638`) gets the same treatment.
 - **Per-root facts:** the `crossModuleReferences` name index and owner/declaredIn maps are built once per root
   beside the other whole-closure facts; the per-file call takes the prebuilt index (`compiler.cpp:1816-1818`,
   `reachability.cpp:433-470`).
@@ -410,7 +450,7 @@ generator, because the four targets share one `.pg` table set and would agree wi
 | T2.7 | `encoding_bestfit_vs_strict.pg` | an astral char → `??` (best-fit), a lone surrogate → `?`, the same strings through `withReplacementFallback()` | .NET |
 | T2.8 | `encoding_decode_range.pg` | `decodeRange` with offsets; a DBCS pair split by the range end; out-of-range arguments throw one `Error` text | .NET + hand |
 | T2.9 | `encoding_codepage_lookup.pg` | `codePage` for each of the 41 pages returns an encoding that round-trips a sample; 28600, 0 and 65001 → `null` | hand |
-| T2.10 | generator `-Verify` in CI | the committed tables and goldens equal a fresh .NET 10 dump (S12 picks the leg) | .NET |
+| T2.10 | generator `-Verify` in CI | the committed tables and goldens equal a fresh .NET 10 dump, in the Linux CI leg (S12) | .NET |
 | T2.11 | unit `tests_p42_encoding.cpp` | a program importing only `std.encoding` emits no page table; importing `std.encoding.cp932` emits exactly one page, as its own `__polyglot_std_encoding_cp932` file on TS | — |
 | T2.12 | unit, same file | every generated module name resolves through the std registry; the generated `.cpp` header names the .NET version | — |
 | T2.13 | `encoding_can_encode.pg` | per page, a hash of the `canEncode` result over every BMP code point, plus vectors: a best-fit-only char (`Ā` on 1252) is `false`; an astral code point is `false` on every code page and `true` on UTF-8/UTF-16LE; a lone surrogate is `false` everywhere; `?` itself is `true` | .NET (replacement-fallback encoder) |

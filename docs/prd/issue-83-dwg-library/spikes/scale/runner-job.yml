@@ -1,0 +1,212 @@
+name: P42 spikes S10-S12 (throwaway)
+# THROWAWAY: lives only on the scratch branch spike/p42-s10-s12, never merged.
+# docs/prd/issue-83-dwg-library/PLAN.md slice 0:
+#   S10  Release-CLI scale: N = 100/200/400/800, one top and 50 tops, cold + no-change rebuild, C# and TS;
+#        a perf profile at N = 400.
+#   S11  Startup cost: --version vs a one-module vs a ten-module build (+ a perf profile of the ten-module build).
+#   S12  Is the .NET 10 encoding dump identical on Linux and Windows?
+on:
+  push:
+    branches: [spike/p42-s10-s12]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq cmake g++ time
+      - name: Build the Release CLI (as ci.yml, CLI target only)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPOLYGLOT_VERSION=0.0.0-dev
+          cmake --build build -j"$(nproc)" --target polyglot
+      - name: Build the profiling CLI (Release + -g -fno-omit-frame-pointer)
+        run: |
+          cmake -S . -B build-prof -DCMAKE_BUILD_TYPE=Release -DPOLYGLOT_VERSION=0.0.0-dev "-DCMAKE_CXX_FLAGS=-g -fno-omit-frame-pointer"
+          cmake --build build-prof -j"$(nproc)" --target polyglot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli
+          path: |
+            build/polyglot
+            build/plugins/**
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-prof
+          path: |
+            build-prof/polyglot
+            build-prof/plugins/**
+          retention-days: 3
+          if-no-files-found: error
+
+  scale:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [100, 200, 400, 800]
+        target: [typescript, csharp]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: cli, path: build }
+      - name: Prepare
+        run: |
+          chmod +x build/polyglot
+          command -v /usr/bin/time || (sudo apt-get update -qq && sudo apt-get install -y -qq time)
+          nproc; free -m
+      - name: One top, then 50 tops
+        env:
+          EXE: ${{ github.workspace }}/build/polyglot
+          TIMEOUT: '1200'
+        run: |
+          s=docs/prd/issue-83-dwg-library/spikes/scale
+          bash $s/run.sh ${{ matrix.n }} ${{ matrix.target }} 1
+          cat $s/res.txt
+          bash $s/run.sh ${{ matrix.n }} ${{ matrix.target }} 50
+          cat $s/res.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          for f in $s/b*.log; do echo "== $f"; head -c 1500 "$f"; echo; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scale-${{ matrix.n }}-${{ matrix.target }}
+          path: |
+            docs/prd/issue-83-dwg-library/spikes/scale/res.txt
+            docs/prd/issue-83-dwg-library/spikes/scale/b*.log
+          retention-days: 7
+
+  startup:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: cli, path: build }
+      - name: S11 timings
+        env:
+          EXE: ${{ github.workspace }}/build/polyglot
+        run: |
+          chmod +x build/polyglot
+          command -v /usr/bin/time || (sudo apt-get update -qq && sudo apt-get install -y -qq time)
+          s=docs/prd/issue-83-dwg-library/spikes/scale
+          bash $s/startup.sh
+          cat $s/startup.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: startup
+          path: docs/prd/issue-83-dwg-library/spikes/scale/startup.txt
+          retention-days: 7
+
+  profile:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: cli-prof, path: build-prof }
+      - name: Install perf
+        id: install
+        continue-on-error: true
+        run: |
+          chmod +x build-prof/polyglot
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y -qq linux-tools-azure
+          sudo sysctl -w kernel.perf_event_paranoid=-1
+          sudo sysctl -w kernel.kptr_restrict=0
+          perf --version
+      - name: Generate the N = 400 project and the ten-module project
+        run: |
+          s=docs/prd/issue-83-dwg-library/spikes/scale
+          pwsh -NoProfile -File $s/gen.ps1 -N 400 -Out "$RUNNER_TEMP/p400" -Tops 1
+          pwsh -NoProfile -File $s/gen.ps1 -N 10 -Out "$RUNNER_TEMP/p10" -Tops 1
+      - name: perf record + report
+        id: perf
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mkdir -p prof
+          exe="$GITHUB_WORKSPACE/build-prof/polyglot"
+          for t in typescript csharp; do
+            for p in p400 p10; do
+              (cd "$RUNNER_TEMP/$p" && rm -rf out && perf record -F 999 -g -o "$GITHUB_WORKSPACE/prof/$p-$t.data" "$exe" build src/*.pg --out out --root . --only "$t" > "$GITHUB_WORKSPACE/prof/$p-$t.build.log" 2>&1)
+              perf report -i "prof/$p-$t.data" --stdio --no-children --sort symbol --percent-limit 0.5 2>/dev/null | head -250 > "prof/$p-$t.self.txt"
+              perf report -i "prof/$p-$t.data" --stdio --children --sort symbol --percent-limit 2 -g none 2>/dev/null | head -250 > "prof/$p-$t.children.txt"
+              rm -f "prof/$p-$t.data"
+            done
+          done
+          head -60 prof/p400-typescript.self.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Fallback - callgrind on the ten-module build
+        if: steps.install.outcome != 'success' || steps.perf.outcome != 'success'
+        run: |
+          sudo apt-get install -y -qq valgrind
+          mkdir -p prof
+          exe="$GITHUB_WORKSPACE/build-prof/polyglot"
+          for t in typescript csharp; do
+            (cd "$RUNNER_TEMP/p10" && rm -rf out && valgrind --tool=callgrind --callgrind-out-file="$GITHUB_WORKSPACE/prof/cg-p10-$t.out" "$exe" build src/*.pg --out out --root . --only "$t" > /dev/null 2>&1)
+            callgrind_annotate --inclusive=yes "prof/cg-p10-$t.out" 2>/dev/null | head -120 > "prof/cg-p10-$t.inclusive.txt"
+            callgrind_annotate "prof/cg-p10-$t.out" 2>/dev/null | head -120 > "prof/cg-p10-$t.self.txt"
+            rm -f "prof/cg-p10-$t.out"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: profile
+          path: prof/
+          retention-days: 7
+
+  encodings:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Dump .NET's code pages and hash them (CRLF normalized)
+        run: |
+          dotnet --list-runtimes > runtimes.txt
+          dotnet run -c Release --project docs/prd/issue-83-dwg-library/spikes/encodings -- "$RUNNER_TEMP/dump" > run.txt 2>&1
+          echo "rc=$?" >> run.txt
+          (cd "$RUNNER_TEMP/dump" && for f in *.tsv; do printf '%s  %s\n' "$(tr -d '\r' < "$f" | sha256sum | cut -d' ' -f1)" "$f"; done) | sort -k2 > hashes.txt
+          cat runtimes.txt hashes.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enc-${{ matrix.os }}
+          path: |
+            runtimes.txt
+            run.txt
+            hashes.txt
+          retention-days: 7
+
+  compare-encodings:
+    needs: encodings
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: enc-ubuntu-22.04, path: linux }
+      - uses: actions/download-artifact@v4
+        with: { name: enc-windows-latest, path: windows }
+      - name: Compare
+        run: |
+          { echo '### S12: Linux vs Windows (.NET 10 code-page dump, CRLF normalized)'; echo '```'
+            diff linux/hashes.txt windows/hashes.txt && echo IDENTICAL
+            diff <(tr -d '\r' < linux/run.txt) <(tr -d '\r' < windows/run.txt) | head -40
+            echo '--- linux runtimes'; cat linux/runtimes.txt; echo '--- windows runtimes'; cat windows/runtimes.txt
+            echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
