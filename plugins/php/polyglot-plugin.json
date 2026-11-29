@@ -1022,6 +1022,16 @@
                 }
               ]
             }
+          ],
+          [
+            { "and": [ { "eq": [ "node.typeIsUnsigned", "true" ] }, { "eq": [ "node.op", "~" ] } ] },
+            {
+              "fn": "wrap",
+              "args": [
+                { "get": "node.type" },
+                { "tmpl": [ "~", { "emitChild": "node.operand", "side": "unary" } ] }
+              ]
+            }
           ]
         ],
         "else": {

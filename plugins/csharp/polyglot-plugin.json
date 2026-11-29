@@ -777,13 +777,19 @@
       }
     },
     "Unary": {
-      "tmpl": [
+      "fn": "wrap",
+      "args": [
+        { "get": "node.type" },
         {
-          "get": "node.op"
-        },
-        {
-          "emitChild": "node.operand",
-          "side": "unary"
+          "tmpl": [
+            {
+              "get": "node.op"
+            },
+            {
+              "emitChild": "node.operand",
+              "side": "unary"
+            }
+          ]
         }
       ]
     },

@@ -857,6 +857,16 @@
                 }
               ]
             }
+          ],
+          [
+            { "and": [ { "eq": [ "node.typeIsUnsigned", "true" ] }, { "eq": [ "node.op", "~" ] } ] },
+            {
+              "fn": "wrap",
+              "args": [
+                { "get": "node.type" },
+                { "tmpl": [ "~", { "emitChild": "node.operand", "side": "unary" } ] }
+              ]
+            }
           ]
         ],
         "else": {
@@ -4488,6 +4498,29 @@
                       "side": "r"
                     },
                     ")"
+                  ]
+                }
+              ]
+            }
+          ],
+          [
+            {
+              "and": [
+                { "eq": [ "node.type", "u32" ] },
+                { "or": [ { "eq": [ "node.op", "|" ] }, { "eq": [ "node.op", "&" ] }, { "eq": [ "node.op", "^" ] } ] }
+              ]
+            },
+            {
+              "fn": "wrap",
+              "args": [
+                { "get": "node.type" },
+                {
+                  "tmpl": [
+                    { "emitChild": "node.lhs", "side": "l" },
+                    " ",
+                    { "fn": "opSpelling", "args": [ { "get": "node.op" } ] },
+                    " ",
+                    { "emitChild": "node.rhs", "side": "r" }
                   ]
                 }
               ]

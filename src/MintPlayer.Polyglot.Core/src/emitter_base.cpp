@@ -126,6 +126,10 @@ std::string IrExprCtx::get(const std::string& path) const {
         return isIntTypeName(e_.type) && e_.type.name != "i64" && e_.type.name != "u64" ? "true" : "false";
     if (path == "node.typeIsFloat") return isFloatTypeName(e_.type) ? "true" : "false";
     if (path == "node.typeIsInt64") return isInt64Name(e_.type) ? "true" : "false";
+    if (path == "node.typeIsUnsigned") // u8..u64: where a native `~` or bitwise result leaves the type's range
+        return e_.type.kind == TypeRef::Kind::Named && (e_.type.name == "u8" || e_.type.name == "u16" ||
+                                                        e_.type.name == "u32" || e_.type.name == "u64")
+                   ? "true" : "false";
     if (e_.kind == ir::ExprKind::Cast) { // the operand's (source) type classes, for conversion rules
         const TypeRef& from = static_cast<const ir::Cast&>(e_).operand->type;
         if (path == "node.castSame")

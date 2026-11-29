@@ -1,0 +1,32 @@
+// P42 (issue #83): an unsigned bitwise result stays inside its type's range on every target — SPEC §3.C
+// "masked at op boundaries". JS bitwise operators yield a signed int32, so `|`/`&`/`^` on u32 and `~` on any
+// unsigned width need the mask on TS; Python and PHP ints are unbounded, so `~` on an unsigned needs it there
+// too; C# widens a sub-32 `~`/`-` to int and casts it back. (Found by hex_text: u32.parseHex("DEADBEEF")
+// assembles with `(v << 4) | digit`, which printed -559038737 on TS.)
+
+fn main() {
+  var a = 4042322160u32           // 0xF0F0F0F0
+  var b = 267390960u32            // 0x0FF00FF0
+  print(a | b)                    // 4293984240  (0xFFF0FFF0)
+  print(a & b)                    // 15728880    (0x00F000F0)
+  print(a ^ b)                    // 4278255360  (0xFF00FF00)
+  print(~a)                       // 252645135   (0x0F0F0F0F)
+  var h = 2147483648u32
+  h |= 1u32
+  print(h)                        // 2147483649
+  h ^= 4294967295u32
+  print(h)                        // 2147483646
+
+  var c = 5u8
+  print(~c)                       // 250
+  var d = 5u16
+  print(~d)                       // 65530
+  var e = 5u64
+  print((~e).toHex())             // FFFFFFFFFFFFFFFA  (hex: PHP prints a u64 >= 2^63 as its negative int)
+
+  var f = 5i8
+  print(~f)                       // -6
+  print(-f)                       // -5
+  var g = -32768i16
+  print(-g)                       // -32768  (32768 wraps into i16)
+}
