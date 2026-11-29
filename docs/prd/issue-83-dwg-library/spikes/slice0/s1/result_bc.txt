@@ -1,0 +1,44 @@
+== csharp: build exit 1
+polyglot build s1b.pg
+s1b.pg:13:15: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:14:22: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1b.pg:15:15: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:16:8: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1b.pg:17:15: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:17:27: error: unknown type 'U'
+s1b.pg:19:19: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:19:46: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+== typescript: build exit 1
+polyglot build s1b.pg
+s1b.pg:13:15: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:14:22: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1b.pg:15:15: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:16:8: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1b.pg:17:15: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:17:27: error: unknown type 'U'
+s1b.pg:19:19: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:19:46: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+== python: build exit 1
+polyglot build s1b.pg
+s1b.pg:13:15: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:14:22: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1b.pg:15:15: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:16:8: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1b.pg:17:15: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:17:27: error: unknown type 'U'
+s1b.pg:19:19: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:19:46: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+== php: build exit 1
+polyglot build s1b.pg
+s1b.pg:13:15: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:14:22: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1b.pg:15:15: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:16:8: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1b.pg:17:15: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:17:27: error: unknown type 'U'
+s1b.pg:19:19: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+s1b.pg:19:46: error: explicit type arguments are not supported on this call (they are inferred from the arguments; only construction and Meta take them)
+== typescript: build exit 1
+polyglot build s1c.pg
+s1c.pg:14:22: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1c.pg:16:8: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`

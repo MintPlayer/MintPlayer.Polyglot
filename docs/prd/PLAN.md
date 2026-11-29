@@ -3640,7 +3640,7 @@ needs no temp. Design in `PRD.md`, evidence in `ANALYSIS.md`, slices, spikes S1�
   out a matrix of leg jobs (unit/watch/registry, cli-smoke/refusals/lsp, nuget, conformance if it fits) from one
   artifact, `timeout-minutes: 5` everywhere. The nuget and smoke legs run in no workflow today; they join here.
 
-## P42 — Library-scale port support: bytes, encodings, member metadata, `super`, sequences, `i53`, 800-module builds — 📝 investigated, designed + decided (2026-11-29; issue #83, PRD `docs/prd/issue-83-dwg-library/`, 6-agent investigation, D1–D23 locked, spikes S1–S12 not yet run)
+## P42 — Library-scale port support: bytes, encodings, member metadata, `super`, sequences, `i53`, 800-module builds — 📝 investigated, designed + decided (2026-11-29; issue #83, PRD `docs/prd/issue-83-dwg-library/`, 6-agent investigation, D1–D23 locked, spikes S1–S9 run, S10–S12 not yet run)
 
 Mercator (MintPlayer.Spark) wants to write a DWG/DXF library the size of ACadSharp (852 files, 112k lines) in `.pg`,
 with the TS output in a browser Web Worker and the C# output on the server. Issue #83 asks for eight features. The
@@ -3666,14 +3666,16 @@ bundle size weigh most) and settled in a grilling round that added D21–D23.
   with a checked downcast; enums through the `i32` case. `memberGroups<T, A, V, C>` delivers every level base first
   with its whole class-marker value; ACadSharp's folding rules stay library logic.
 - **R4 `super`:** PHP does spell `parent::m()`; the gap was an IR shape. A `SuperRef` receiver with manifest
-  templates; writes through `super` are gated on Python if S6 fails.
+  templates; S6 showed writes through `super` faithful on all four targets, so there is no gate (Python spells
+  the two-argument `super(C, …)`).
 - **R5:** one constructor per class, as an error; default parameters + named `static fn` factories cover all 112
   ACadSharp multi-constructor classes.
 - **R6:** `std.sequences` written once in `.pg` (eager, a stable merge sort, identical comparer call counts), `Set`
   over `Map`, `Queue` over `List`.
 - **R7:** exact `u64` stays (ACadSharp's CRC64 needs it); the two-word `Long` is rejected; a checked `i53` (TS
-  `number`) if S7, run on Mercator's handle pattern, shows the gain. Dense handle keys stay V8 small integers and
-  look up ~5× faster than `bigint` (the first reading, ~1.3×, used keys spread over 53 bits).
+  `number`). S7 ran Mercator's handle pattern: a range-checked `number` costs nothing measurable over an
+  unchecked one, and `bigint` costs ~2× (Node) to ~2.5× (Chrome Worker), so R7 stays. Dense handle keys stay V8
+  small integers and look up ~5× faster than `bigint` (the first reading, ~1.3×, used keys spread over 53 bits).
 - **R8:** 400 modules already take more than 3 minutes on the Debug CLI because every emitted file rebuilds a
   whole-closure index. Hoist the per-root facts, read each module once, cache parses per process, and guard it with
   two blocking `ci.yml` legs (TS, C#): the 800-module cold build fails above 60 s per target.
@@ -3683,3 +3685,10 @@ bundle size weigh most) and settled in a grilling round that added D21–D23.
 - **D22 enums:** C#'s model — `i32` underneath, unchecked `(E)n`, same-enum `| & ^ ~` that fold as constants,
   `hasFlag`, `isDefined`. Because `(E)n` makes an undeclared value reachable, a match no arm fits now throws
   `non-exhaustive match` on every target (C# and PHP threw other exceptions; Python silently took the last arm).
+- **Slice 0 (S1–S9, 2026-11-29; `spikes/slice0/`):** two more silent miscompiles, both fixed in slice 1: an
+  extension named like a member of its receiver (`count(pred)` next to `List.count`) is dropped on all four
+  targets, and `b[i]` on an extern class ignores its bound templates (on TS, `Uint8Array.prototype.set` makes
+  `b[0] = 2` a no-op). A new capability for slice 6: bind a type parameter from a lambda's return type (`map<U>`).
+  The sequences go on `List<T>` and `T[]`; the TS byte bounds check is a helper call; the 41 tables pack to 369 KB
+  and are embedded as ≤ 16,000-char literal pieces (MSVC 14.44's limit); ACadSharp's hand cp1252 table is .NET's
+  cp1252 with a replacement fallback, so the port needs none of its own.

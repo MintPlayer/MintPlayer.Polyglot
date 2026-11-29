@@ -1,0 +1,26 @@
+== typescript: build exit 0
+   run exit 0
+5 42
+330 0
+100 AcDbEntity
+60 0
+48 1
+100 AcDbLine
+10 1,2,0
+11 4,6,0
+39 0.25
+7 2.5 9 1.5
+2
+Walls 4 false
+5 0
+100 AcDbEntity
+48 1
+100 AcDbDimension
+10 0,0,0
+1 <>
+100 AcDbAlignedDimension
+13 0,0,0
+14 10,0,0
+100 AcDbRotatedDimension
+50 90
+DxfValue case does not fit member 'thickness'

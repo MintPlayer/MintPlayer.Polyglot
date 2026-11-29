@@ -1,0 +1,20 @@
+== csharp: build exit 0
+   run exit 0
+75688
+AIABgwEAAQAB
+AgKhpSQCoU4=
+== typescript: build exit 0
+   run exit 0
+75688
+AIABgwEAAQAB
+AgKhpSQCoU4=
+== python: build exit 0
+   run exit 0
+75688
+AIABgwEAAQAB
+AgKhpSQCoU4=
+== php: build exit 0
+   run exit 0
+75688
+AIABgwEAAQAB
+AgKhpSQCoU4=

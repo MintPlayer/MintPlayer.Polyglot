@@ -1,0 +1,17 @@
+// S1: an extension that declares its OWN type parameter; U is inferred from the lambda.
+import { List } from "std.collections"
+import "std.strings"
+
+extension fn List<T>.mapTo<U>(f: (T) => U): List<U> {
+  var r: List<U> = []
+  for x in this { r.add(f(x)) }
+  return r
+}
+
+fn main() {
+  var xs: List<i32> = [1, 2, 3]
+  let ys: List<string> = xs.mapTo((x) => "${x}!")
+  for y in ys { print(y) }            // 1! 2! 3!
+  let zs: List<i64> = xs.mapTo((x) => (i64)x * 10)
+  print(zs[2])                        // 30 (i64: TS must not print 30n)
+}

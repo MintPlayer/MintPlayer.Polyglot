@@ -1,0 +1,8 @@
+30
+B.p(A.p=30)
+C.m>B.m>A.m
+zero-arg super in lambda: RuntimeError super(): no arguments
+5
+A.p=5
+m
+Python 3.13.3

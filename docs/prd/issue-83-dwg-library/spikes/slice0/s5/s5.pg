@@ -1,0 +1,338 @@
+// S5: what Meta.memberGroups<T, DxfCodeValue, DxfValue, DxfSubClass>() would desugar to (PRD §3.3, D8/D9),
+// written by hand for ACadSharp Line, Circle, Layer (TableEntry is an IsEmpty level) and DimensionLinear
+// (Dimension -> DimensionAligned -> DimensionLinear). Then the library side: a DXF writer over the groups and
+// a reader whose group-code-100 marker selects a level's map, IsEmpty levels folding into the next level.
+import { List, Map } from "std.collections"
+
+class XYZ {
+  var x: f64
+  var y: f64
+  var z: f64
+  constructor(x: f64, y: f64, z: f64) {
+    this.x = x
+    this.y = y
+    this.z = z
+  }
+}
+
+// ---- attribute values, as the desugaring constructs them
+class DxfCodeValue {
+  let codes: i32[]
+  constructor(codes: i32[]) { this.codes = codes }
+}
+class DxfSubClass {
+  let className: string
+  let isEmpty: bool
+  constructor(className: string, isEmpty: bool) {
+    this.className = className
+    this.isEmpty = isEmpty
+  }
+}
+
+// ---- the library's one value union (D8, option F)
+union DxfValue {
+  F64(f: f64),
+  I32(n: i32),
+  Bool(b: bool),
+  Str(s: string),
+  U64(h: u64),
+  Xyz(p: XYZ),
+  Obj(o: CadObject?)
+}
+
+// ---- std.meta, written in .pg (D21 emits it once)
+class MetaMember<T, A, V> {
+  let name: string
+  let attr: A
+  let get: (T) => V
+  let set: ((T, V) => unit)?
+  constructor(name: string, attr: A, get: (T) => V, set: ((T, V) => unit)?) {
+    this.name = name
+    this.attr = attr
+    this.get = get
+    this.set = set
+  }
+}
+class MetaGroup<T, A, V, C> {
+  let typeName: string
+  let classAttr: C?
+  let members: List<MetaMember<T, A, V>>
+  constructor(typeName: string, classAttr: C?, members: List<MetaMember<T, A, V>>) {
+    this.typeName = typeName
+    this.classAttr = classAttr
+    this.members = members
+  }
+}
+
+// ---- the domain (a slice of ACadSharp)
+abstract class CadObject {
+  var handle: u64 = (u64)0
+  var owner: CadObject? = null
+}
+abstract class Entity : CadObject {
+  var isInvisible: bool = false
+  var lineTypeScale: f64 = 1.0
+}
+class Line : Entity {
+  var startPoint: XYZ = XYZ(0.0, 0.0, 0.0)
+  var endPoint: XYZ = XYZ(0.0, 0.0, 0.0)
+  var thickness: f64 = 0.0
+}
+class Circle : Entity {
+  var center: XYZ = XYZ(0.0, 0.0, 0.0)
+  var radius: f64 = 1.0
+}
+abstract class TableEntry : CadObject {
+  var flags: i32 = 0
+  var name: string = ""
+}
+class Layer : TableEntry {
+  var isOn: bool = true
+  var plotFlag: bool = true
+}
+abstract class Dimension : Entity {
+  var definitionPoint: XYZ = XYZ(0.0, 0.0, 0.0)
+  var text: string = ""
+}
+open class DimensionAligned : Dimension {
+  var firstPoint: XYZ = XYZ(0.0, 0.0, 0.0)
+  var secondPoint: XYZ = XYZ(0.0, 0.0, 0.0)
+}
+class DimensionLinear : DimensionAligned {
+  var rotation: f64 = 0.0
+}
+
+// ---- the setters' one wrong-case throw (what the desugaring would call)
+fn caseError(member: string): Error => Error("DxfValue case does not fit member '" + member + "'")
+// `throw` is a statement (not a match arm), so: a nullable match, then a statement-level throw.
+fn asF64(v: DxfValue, m: string): f64 {
+  let r: f64? = match v { F64(f) => f, _ => null }
+  if r == null { throw caseError(m) }
+  return r!
+}
+fn asBool(v: DxfValue, m: string): bool {
+  let r: bool? = match v { Bool(b) => b, _ => null }
+  if r == null { throw caseError(m) }
+  return r!
+}
+fn asI32(v: DxfValue, m: string): i32 {
+  let r: i32? = match v { I32(n) => n, _ => null }
+  if r == null { throw caseError(m) }
+  return r!
+}
+fn asStr(v: DxfValue, m: string): string {
+  let r: string? = match v { Str(s) => s, _ => null }
+  if r == null { throw caseError(m) }
+  return r!
+}
+fn asU64(v: DxfValue, m: string): u64 {
+  let r: u64? = match v { U64(h) => h, _ => null }
+  if r == null { throw caseError(m) }
+  return r!
+}
+fn asXyz(v: DxfValue, m: string): XYZ {
+  let r: XYZ? = match v { Xyz(p) => p, _ => null }
+  if r == null { throw caseError(m) }
+  return r!
+}
+// A nullable payload cannot use the null sentinel: test the case first.
+fn asObj(v: DxfValue, m: string): CadObject? {
+  let ok = match v { Obj(o) => true, _ => false }
+  if !ok { throw caseError(m) }
+  return match v { Obj(o) => o, _ => null }
+}
+
+// ---- hand-desugared Meta.memberGroups<Line, DxfCodeValue, DxfValue, DxfSubClass>()
+fn lineGroups(): List<MetaGroup<Line, DxfCodeValue, DxfValue, DxfSubClass>> {
+  var g: List<MetaGroup<Line, DxfCodeValue, DxfValue, DxfSubClass>> = []
+  g.add(MetaGroup<Line, DxfCodeValue, DxfValue, DxfSubClass>("CadObject", null, [
+    MetaMember<Line, DxfCodeValue, DxfValue>("handle", DxfCodeValue([5]),
+      (o: Line) => U64(o.handle), (o: Line, v: DxfValue) => { o.handle = asU64(v, "handle") }),
+    MetaMember<Line, DxfCodeValue, DxfValue>("owner", DxfCodeValue([330]),
+      (o: Line) => Obj(o.owner), null)
+  ]))
+  g.add(MetaGroup<Line, DxfCodeValue, DxfValue, DxfSubClass>("Entity", DxfSubClass("AcDbEntity", false), [
+    MetaMember<Line, DxfCodeValue, DxfValue>("isInvisible", DxfCodeValue([60]),
+      (o: Line) => Bool(o.isInvisible), (o: Line, v: DxfValue) => { o.isInvisible = asBool(v, "isInvisible") }),
+    MetaMember<Line, DxfCodeValue, DxfValue>("lineTypeScale", DxfCodeValue([48]),
+      (o: Line) => F64(o.lineTypeScale), (o: Line, v: DxfValue) => { o.lineTypeScale = asF64(v, "lineTypeScale") })
+  ]))
+  g.add(MetaGroup<Line, DxfCodeValue, DxfValue, DxfSubClass>("Line", DxfSubClass("AcDbLine", false), [
+    MetaMember<Line, DxfCodeValue, DxfValue>("startPoint", DxfCodeValue([10, 20, 30]),
+      (o: Line) => Xyz(o.startPoint), (o: Line, v: DxfValue) => { o.startPoint = asXyz(v, "startPoint") }),
+    MetaMember<Line, DxfCodeValue, DxfValue>("endPoint", DxfCodeValue([11, 21, 31]),
+      (o: Line) => Xyz(o.endPoint), (o: Line, v: DxfValue) => { o.endPoint = asXyz(v, "endPoint") }),
+    MetaMember<Line, DxfCodeValue, DxfValue>("thickness", DxfCodeValue([39]),
+      (o: Line) => F64(o.thickness), (o: Line, v: DxfValue) => { o.thickness = asF64(v, "thickness") })
+  ]))
+  return g
+}
+
+fn layerGroups(): List<MetaGroup<Layer, DxfCodeValue, DxfValue, DxfSubClass>> {
+  var g: List<MetaGroup<Layer, DxfCodeValue, DxfValue, DxfSubClass>> = []
+  g.add(MetaGroup<Layer, DxfCodeValue, DxfValue, DxfSubClass>("CadObject", null, [
+    MetaMember<Layer, DxfCodeValue, DxfValue>("handle", DxfCodeValue([5]),
+      (o: Layer) => U64(o.handle), (o: Layer, v: DxfValue) => { o.handle = asU64(v, "handle") })
+  ]))
+  // [DxfSubClass(TableRecord, true)]: an IsEmpty level; the library folds it into the next level.
+  g.add(MetaGroup<Layer, DxfCodeValue, DxfValue, DxfSubClass>("TableEntry", DxfSubClass("AcDbSymbolTableRecord", true), [
+    MetaMember<Layer, DxfCodeValue, DxfValue>("flags", DxfCodeValue([70]),
+      (o: Layer) => I32(o.flags), (o: Layer, v: DxfValue) => { o.flags = asI32(v, "flags") }),
+    MetaMember<Layer, DxfCodeValue, DxfValue>("name", DxfCodeValue([2]),
+      (o: Layer) => Str(o.name), (o: Layer, v: DxfValue) => { o.name = asStr(v, "name") })
+  ]))
+  g.add(MetaGroup<Layer, DxfCodeValue, DxfValue, DxfSubClass>("Layer", DxfSubClass("AcDbLayerTableRecord", false), [
+    MetaMember<Layer, DxfCodeValue, DxfValue>("plotFlag", DxfCodeValue([290]),
+      (o: Layer) => Bool(o.plotFlag), (o: Layer, v: DxfValue) => { o.plotFlag = asBool(v, "plotFlag") })
+  ]))
+  return g
+}
+
+fn dimGroups(): List<MetaGroup<DimensionLinear, DxfCodeValue, DxfValue, DxfSubClass>> {
+  var g: List<MetaGroup<DimensionLinear, DxfCodeValue, DxfValue, DxfSubClass>> = []
+  g.add(MetaGroup<DimensionLinear, DxfCodeValue, DxfValue, DxfSubClass>("CadObject", null, [
+    MetaMember<DimensionLinear, DxfCodeValue, DxfValue>("handle", DxfCodeValue([5]),
+      (o: DimensionLinear) => U64(o.handle), (o: DimensionLinear, v: DxfValue) => { o.handle = asU64(v, "handle") })
+  ]))
+  g.add(MetaGroup<DimensionLinear, DxfCodeValue, DxfValue, DxfSubClass>("Entity", DxfSubClass("AcDbEntity", false), [
+    MetaMember<DimensionLinear, DxfCodeValue, DxfValue>("lineTypeScale", DxfCodeValue([48]),
+      (o: DimensionLinear) => F64(o.lineTypeScale), (o: DimensionLinear, v: DxfValue) => { o.lineTypeScale = asF64(v, "lineTypeScale") })
+  ]))
+  g.add(MetaGroup<DimensionLinear, DxfCodeValue, DxfValue, DxfSubClass>("Dimension", DxfSubClass("AcDbDimension", false), [
+    MetaMember<DimensionLinear, DxfCodeValue, DxfValue>("definitionPoint", DxfCodeValue([10, 20, 30]),
+      (o: DimensionLinear) => Xyz(o.definitionPoint), (o: DimensionLinear, v: DxfValue) => { o.definitionPoint = asXyz(v, "definitionPoint") }),
+    MetaMember<DimensionLinear, DxfCodeValue, DxfValue>("text", DxfCodeValue([1]),
+      (o: DimensionLinear) => Str(o.text), (o: DimensionLinear, v: DxfValue) => { o.text = asStr(v, "text") })
+  ]))
+  g.add(MetaGroup<DimensionLinear, DxfCodeValue, DxfValue, DxfSubClass>("DimensionAligned", DxfSubClass("AcDbAlignedDimension", false), [
+    MetaMember<DimensionLinear, DxfCodeValue, DxfValue>("firstPoint", DxfCodeValue([13, 23, 33]),
+      (o: DimensionLinear) => Xyz(o.firstPoint), (o: DimensionLinear, v: DxfValue) => { o.firstPoint = asXyz(v, "firstPoint") }),
+    MetaMember<DimensionLinear, DxfCodeValue, DxfValue>("secondPoint", DxfCodeValue([14, 24, 34]),
+      (o: DimensionLinear) => Xyz(o.secondPoint), (o: DimensionLinear, v: DxfValue) => { o.secondPoint = asXyz(v, "secondPoint") })
+  ]))
+  g.add(MetaGroup<DimensionLinear, DxfCodeValue, DxfValue, DxfSubClass>("DimensionLinear", DxfSubClass("AcDbRotatedDimension", false), [
+    MetaMember<DimensionLinear, DxfCodeValue, DxfValue>("rotation", DxfCodeValue([50]),
+      (o: DimensionLinear) => F64(o.rotation), (o: DimensionLinear, v: DxfValue) => { o.rotation = asF64(v, "rotation") })
+  ]))
+  return g
+}
+
+// ---- library rules over the groups (generic: written once for every class)
+
+// A level's map, keyed by the subclass marker: the root level (no marker) goes under "", an IsEmpty level
+// folds its members into the next more-derived level's map.
+class LevelMap<T> {
+  let marker: string
+  var byCode: Map<i32, MetaMember<T, DxfCodeValue, DxfValue>>
+  constructor(marker: string) {
+    this.marker = marker
+    this.byCode = Map<i32, MetaMember<T, DxfCodeValue, DxfValue>>()
+  }
+}
+
+fn buildMaps<T>(groups: List<MetaGroup<T, DxfCodeValue, DxfValue, DxfSubClass>>): Map<string, LevelMap<T>> {
+  var maps = Map<string, LevelMap<T>>()
+  var pending: List<MetaMember<T, DxfCodeValue, DxfValue>> = []
+  for grp in groups {
+    let ca = grp.classAttr
+    if ca == null {
+      var root = LevelMap<T>("")
+      for m in grp.members { root.byCode.set(m.attr.codes[0], m) }
+      maps.set("", root)
+    } else if ca.isEmpty {
+      for m in grp.members { pending.add(m) }
+    } else {
+      var lm = LevelMap<T>(ca.className)
+      for m in pending { lm.byCode.set(m.attr.codes[0], m) }
+      pending.clear()
+      for m in grp.members { lm.byCode.set(m.attr.codes[0], m) }
+      maps.set(ca.className, lm)
+    }
+  }
+  return maps
+}
+
+fn fmtValue(v: DxfValue): string => match v {
+  F64(f) => "${f}",
+  I32(n) => "${n}",
+  Bool(b) => if b { "1" } else { "0" },
+  Str(s) => s,
+  U64(h) => "${h}",
+  Xyz(p) => "${p.x},${p.y},${p.z}",
+  Obj(o) => if o == null { "0" } else { "${o!.handle}" }
+}
+
+// The writer: walk the groups base first, emit "100 marker" per marked level, then "code value".
+fn writeDxf<T>(obj: T, groups: List<MetaGroup<T, DxfCodeValue, DxfValue, DxfSubClass>>): List<string> {
+  var out: List<string> = []
+  for grp in groups {
+    let ca = grp.classAttr
+    if ca != null { out.add("100 " + ca.className) }
+    for m in grp.members {
+      out.add("${m.attr.codes[0]} " + fmtValue(m.get(obj)))
+    }
+  }
+  return out
+}
+
+// The reader: (code, value) pairs; a 100 selects the level map, other codes are looked up in it.
+fn readInto<T>(obj: T, maps: Map<string, LevelMap<T>>, codes: List<i32>, values: List<DxfValue>) {
+  var current = maps.get("")
+  var i = 0
+  while i < codes.count {
+    let c = codes[i]
+    let v = values[i]
+    if c == 100 {
+      current = maps.get(asStr(v, "marker"))
+    } else if current != null {
+      let m = current!.byCode.get(c)
+      if m != null {
+        let s = m!.set
+        if s != null { s(obj, v) }
+      }
+    }
+    i = i + 1
+  }
+}
+
+fn main() {
+  var line = Line()
+  line.handle = (u64)42
+  line.startPoint = XYZ(1.0, 2.0, 0.0)
+  line.endPoint = XYZ(4.0, 6.0, 0.0)
+  line.thickness = 0.25
+  let lg = lineGroups()
+  for s in writeDxf(line, lg) { print(s) }
+
+  // read a fresh Line back through the maps
+  var back = Line()
+  let lmaps = buildMaps(lg)
+  var codes: List<i32> = [5, 100, 48, 100, 10, 39]
+  var values: List<DxfValue> = [U64((u64)7), Str("AcDbEntity"), F64(2.5), Str("AcDbLine"), Xyz(XYZ(9.0, 8.0, 7.0)), F64(1.5)]
+  readInto(back, lmaps, codes, values)
+  print("${back.handle} ${back.lineTypeScale} ${back.startPoint.x} ${back.thickness}")  // 7 2.5 9 1.5
+
+  // Layer: TableEntry (IsEmpty) folds into the AcDbLayerTableRecord map
+  var layer = Layer()
+  let laymaps = buildMaps(layerGroups())
+  print(laymaps.count)                                   // 2 ("" and AcDbLayerTableRecord)
+  var lc: List<i32> = [100, 2, 70, 290]
+  var lv: List<DxfValue> = [Str("AcDbLayerTableRecord"), Str("Walls"), I32(4), Bool(false)]
+  readInto(layer, laymaps, lc, lv)
+  print(layer.name + " ${layer.flags} ${layer.plotFlag}")  // Walls 4 false
+
+  // DimensionLinear: three marked levels below Entity
+  var dim = DimensionLinear()
+  dim.rotation = 90.0
+  dim.firstPoint = XYZ(0.0, 0.0, 0.0)
+  dim.secondPoint = XYZ(10.0, 0.0, 0.0)
+  dim.text = "<>"
+  for s in writeDxf(dim, dimGroups()) { print(s) }
+
+  // a wrong case throws one error text
+  try {
+    readInto(back, lmaps, [100, 39], [Str("AcDbLine"), Str("oops")])
+  } catch (e: Error) {
+    print(e.message)
+  }
+}

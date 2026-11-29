@@ -1,0 +1,12 @@
+// S3c: is "call a property with arguments" silently dropped for a user class too?
+class Box {
+  let size: i32 { get => 7 }
+  var n: i32
+  constructor() { this.n = 3 }
+}
+
+fn main() {
+  let b = Box()
+  print(b.size(1, 2))   // should be an error
+  print(b.n(5))         // should be an error
+}

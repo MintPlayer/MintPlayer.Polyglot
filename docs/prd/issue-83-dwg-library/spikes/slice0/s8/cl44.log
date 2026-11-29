@@ -1,0 +1,5 @@
+cpp_a.cpp
+<spikes>\s8\gen\cpp_a.cpp(3): error C2026: string too big, trailing characters truncated
+== cpp_a (14.44) exit 2
+cpp_b.cpp
+== cpp_b (14.44) exit 0

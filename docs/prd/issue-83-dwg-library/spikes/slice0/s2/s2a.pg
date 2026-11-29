@@ -1,0 +1,15 @@
+// S2a: does a List<T> receiver (and a T[] receiver) bind an extension declared on Iterable<T>?
+import { List } from "std.collections"
+
+extension fn Iterable<T>.countIt(): i32 {
+  var n = 0
+  for x in this { n = n + 1 }
+  return n
+}
+
+fn main() {
+  var xs: List<i32> = [1, 2, 3]
+  print(xs.countIt())     // 3
+  var arr: i32[] = [7, 8]
+  print(arr.countIt())    // 2
+}

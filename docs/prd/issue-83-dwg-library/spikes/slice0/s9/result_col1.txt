@@ -1,0 +1,7 @@
+parsed chars 256 bytes 256
+comparing the encoder against enc column 1 (1 = best-fit default, 2 = ? replacement)
+decode differences (byte: ACadSharp vs .NET): 0
+encode differences over the BMP (scalar: ACadSharp byte vs .NET bytes): 441
+  of which scalars < U+0100: 0
+  .NET best-fit maps it, ACadSharp writes ?: 441  e.g. U+0100->41, U+0101->61, U+0102->41, U+0103->61, U+0104->41, U+0105->61, U+0106->43, U+0107->63
+  other differences >= U+0100: 0

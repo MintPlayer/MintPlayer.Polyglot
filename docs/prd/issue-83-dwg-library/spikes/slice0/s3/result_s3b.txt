@@ -1,0 +1,44 @@
+== csharp: build exit 0
+   run exit 0
+true
+false
+true
+1
+5
+-1
+4
+1
+boom
+== typescript: build exit 0
+   run exit 0
+true
+false
+true
+1
+5
+-1
+4
+1
+boom
+== python: build exit 0
+   run exit 0
+true
+false
+true
+1
+5
+-1
+4
+1
+boom
+== php: build exit 0
+   run exit 0
+true
+false
+true
+1
+5
+-1
+4
+1
+boom

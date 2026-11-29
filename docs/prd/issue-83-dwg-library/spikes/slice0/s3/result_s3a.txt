@@ -1,0 +1,28 @@
+== csharp: build exit 0
+   run exit 0
+3
+3
+== typescript: build exit 0
+   run exit 0
+3
+3
+== python: build exit 0
+   run exit 0
+3
+3
+== php: build exit 0
+   run exit 0
+3
+3
+== csharp: build exit 1
+polyglot build s3b.pg
+s3b.pg:33:25: error: expected ':'
+== typescript: build exit 1
+polyglot build s3b.pg
+s3b.pg:33:25: error: expected ':'
+== python: build exit 1
+polyglot build s3b.pg
+s3b.pg:33:25: error: expected ':'
+== php: build exit 1
+polyglot build s3b.pg
+s3b.pg:33:25: error: expected ':'

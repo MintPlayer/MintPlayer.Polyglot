@@ -1,0 +1,24 @@
+== csharp: build exit 1
+polyglot build s1.pg
+s1.pg:13:38: error: type 'i32' has no method 'toString'
+s1.pg:14:22: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1.pg:16:8: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1.pg:17:22: error: unknown type 'U'
+== typescript: build exit 1
+polyglot build s1.pg
+s1.pg:13:38: error: type 'i32' has no method 'toString'
+s1.pg:14:22: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1.pg:16:8: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1.pg:17:22: error: unknown type 'U'
+== python: build exit 1
+polyglot build s1.pg
+s1.pg:13:38: error: type 'i32' has no method 'toString'
+s1.pg:14:22: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1.pg:16:8: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1.pg:17:22: error: unknown type 'U'
+== php: build exit 1
+polyglot build s1.pg
+s1.pg:13:38: error: type 'i32' has no method 'toString'
+s1.pg:14:22: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1.pg:16:8: error: print cannot print a value of type 'U' — its type parameter was never bound (the generic's type arguments are not known here); spell them, e.g. `Box<i32>(…)` or an annotated `let`
+s1.pg:17:22: error: unknown type 'U'

@@ -1,0 +1,9 @@
+// S2b: an extension declared on T[].
+extension fn T[].firstOr(d: T): T => if this.count > 0 { this[0] } else { d }
+
+fn main() {
+  var arr: i32[] = [7, 8]
+  print(arr.firstOr(0))   // 7
+  var e: string[] = []
+  print(e.firstOr("none"))  // none
+}

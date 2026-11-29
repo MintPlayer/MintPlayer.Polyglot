@@ -4,7 +4,10 @@
 > **Status (2026-11-29):** investigated (six agents), designed and **decided**: D1–D20 answered on #83
 > (comment 7259326399), settled in a grilling round (Q1–Q8) that added D21–D23, then refined by the Mercator
 > review on PR #84 (comment 7259994541: S7, the scale fixture, D21's second-root case, the match divergence). Log
-> at the bottom. Slice 0 spikes S1–S12 not yet run. Nothing built.
+> at the bottom. **Slice 0 spikes S1–S9 ran 2026-11-29** (`spikes/slice0/README.md`): two more silent
+> miscompiles (S3a, S4), one new Core capability (lambda-return inference, S1), R7 stays (S7), no
+> `super:propertySet` gate (S6), no library-owned 1252 table (S9). S10–S12 (Release CLI on a runner) not yet
+> run. Nothing built.
 
 **Build discipline (the maintainer's standing rule).** Do **not** build or run tests locally. Implement every
 slice, commit per slice, push, and read CI (`gh pr checks` / `gh run view --log-failed`). The most a slice may
@@ -49,6 +52,20 @@ its golden comes from. None of them runs locally.
 S1–S6 and S9 run on the local Debug exe or plain interpreters. S7 is Node plus one browser run. S8 needs one
 `cl` compile of a generated test file (not the solution). S10–S12 share one GitHub job.
 
+**Results, S1–S9 (2026-11-29; detail, numbers and sources in `spikes/slice0/`):**
+
+| ID | Outcome | Folded into |
+|---|---|---|
+| S1 | Own type parameters on extensions work; `U` is **not** inferred from a lambda's return type (extension or free function); explicit call type arguments are refused | Slice 6: bind a type parameter from a lambda body's type (new Core capability) |
+| S2 | `Iterable<T>` extensions bind neither `List<T>` nor `T[]`; `T[]` extensions work | Slice 6: v1 receivers are `List<T>` and `T[]` |
+| S3 | (a) **Miscompile**: an extension `count(pred)` beside the bound `List.count` emits `xs.length`/`xs.Count` and drops the argument (sema resolves extensions first, lowering resolves the bound member first). (b) `Set`/`Queue` user classes run on all four; no manifest uses a global `Set` | Slice 1 (collision refused); D14 keeps `Set`/`Queue` |
+| S4 | An extern class may declare `constructor(n)` and `operator fn get/set`, but **`b[i]` ignores the bound templates**: TS/Python/PHP emit `b.get(i)`/`b.set(i, v)`, and TS reaches `Uint8Array.prototype.set` (a silent no-op for `b[0] = 2`) | Slice 1 (extern indexer lowering); D2 keeps `b[i]` |
+| S5 | The hand-desugared `memberGroups` for `Line`, `Layer`/`TableEntry` (`IsEmpty`) and `DimensionLinear`, with a generic reader and writer, prints identically on all four | Slice 4: setters are block lambdas (`throw` is a statement); a nullable-payload case is tested before it is read |
+| S6 | Python `super(C, C).p.fset(self, v)` works one and two levels up; zero-argument `super()` in a lambda fails, the two-argument form works. PHP `parent::` works in closures and arrow functions | Slice 5: no `super:propertySet` gate; Python always spells `super(C, …)` |
+| S7 | Handles: range-checked `i53` ≈ unchecked `number`; `bigint` ~2× (Node), ~2.5× (Chrome Worker). Checked `readU8`: +35–41 % (Node), ~1.4–3× (Chrome); helper ≈ inline compare | Slice 7 stays; the check is a range compare. Slice 2: the TS bounds check is a helper call; multi-byte reads use `DataView` |
+| S8 | 41 pages = 369 KB of base64 (cp950, the largest, 76 KB). MSVC 14.44 rejects a literal over 16,380 bytes; adjacent pieces ≤ 16,000 chars compile everywhere with no C1091; a 76 KB `.pg` literal runs on all four targets | Slice 3: delta-coded decode runs + exact-encode exceptions + best-fit extras per page, emitted as adjacent `R"PG(…)PG"` pieces |
+| S9 | The hand table = .NET cp1252 decode + replacement-fallback encode (0 differences); best-fit differs on 441 scalars. DXF uses `Encoding.GetEncoding` (best-fit), the fixed-1252 DWG paths the hand table | No library table: `codePage(1252)!.withReplacementFallback()` (B9 closed) |
+
 ## Slice 1 — bug fixes, the constructor rule, enums ↔ integers (D10, D12, D22)
 
 - **One constructor per class (D12).** Sema rejects a second `constructor` in a class or record, at the
@@ -77,7 +94,17 @@ S1–S6 and S9 run on the local Debug exe or plain interpreters. S7 is Node plus
     `default =>` arm that throws (`php:1951`); Python's fold gets a throwing seed instead of rendering the last
     arm unconditionally (`python:3073-3105`; a throw needs an expression helper, as the prelude's other raises
     do). A `_` arm on a match that already covers every case stays legal.
-- Tests: T5.1–T5.6, T3.10, T10.1–T10.7 (§T).
+- **Extension vs member name collision (S3a).** Sema refuses an extension whose name is a member (field,
+  property, method or bound extern member) of its receiver type: *"extension `List.count` collides with the
+  member `count` of `List<T>`; give the extension another name"*. Today sema resolves the extension first
+  (`sema.cpp:4728`) and lowering the bound member first (`lower.cpp:1196-1199`), so the call silently emits the
+  property and drops its arguments; refusing at the declaration means the two passes cannot disagree.
+- **Indexers on extern classes (S4).** `Index` reads, plain `IndexAssign` writes and the compound-assignment
+  read/write pair (`lower.cpp:1276-1289`, `1355-1390`) use the receiver's bound `get`/`set` templates when its
+  type has them (`findBinding`, as method calls already do), before the user-indexer path. Today TS/Python/PHP
+  emit `b.get(i)`/`b.set(i, v)`, which on TS reaches `Uint8Array.prototype.set`. No target names; the bound
+  template decides the spelling.
+- Tests: T5.1–T5.6, T3.10, T10.1–T10.9 (§T).
 
 ## Slice 1b — std modules as shared output files (D21)
 
@@ -107,12 +134,18 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
 ## Slice 2 — R1: `Bytes`, `std.binary`, bit casts, hex text, file bytes (D2–D5)
 
 - New embedded module `std.binary`: `extern class Bytes` with a constructor `Bytes(n)` (zero-filled), `length`,
-  the indexer `b[i]` as `u8` (S4 decides the spelling), `copyTo(target, targetOffset, sourceOffset, count)`
-  (C# `Buffer.BlockCopy`, TS `target.set(this.subarray(…), targetOffset)`, Python slice assignment, PHP a loop
-  in the binding), a copying `slice(start, end)`, `fill(value)`, `Bytes.fromList`/`toList`. Out-of-range index
-  or range throws the same `Error` text on every target (the `std.strings` rule, SPEC §8), so the TS binding
-  checks bounds, in the shape S7 (b) measured fastest (an inline compare unless a helper proves as fast). No
-  views.
+  the indexer `b[i]` as `u8` (native subscript, through slice 1's extern-indexer lowering), `copyTo(target,
+  targetOffset, sourceOffset, count)` (C# `Buffer.BlockCopy`, TS `target.set(this.subarray(…), targetOffset)`,
+  Python slice assignment, PHP a loop in the binding), a copying `slice(start, end)`, `fill(value)`,
+  `Bytes.fromList`/`toList`. Out-of-range index or range throws the same `Error` text on every target (the
+  `std.strings` rule, SPEC §8). TS checks through a **helper call** (`__pgByteAt(b, i)`, `__pgByteSet(b, i, v)`:
+  S7 measured it as fast as an inline compare, and it evaluates each operand once without template
+  temporaries); Python's helper checks negative indices (which `bytearray` would wrap), PHP's the range
+  (`\ArrayObject` reads a missing key as `null` with a warning), and C#'s turns `IndexOutOfRangeException`
+  into the std `Error`. No views.
+- `BinaryReader`'s multi-byte reads (`readU16` … `readF64`) bind per width to the native reader where one exists
+  (TS `DataView.getUint32(pos, le)` and friends), so a value costs one native bounds check instead of one
+  checked `b[i]` per byte; `readU8` and `readBytes` stay on `b[i]`/`copyTo`.
 - `BinaryReader`/`BinaryWriter` in `.pg`: LE + BE for `u8 i8 u16 i16 u32 i32 u64 i64 f32 f64`, `readBytes`,
   a settable `position` (setting it outside `[0, length]` throws on the reader; on the writer past the end it
   grows with zero fill on the next write), `length`, `remaining`; the growable writer doubles and back-patches
@@ -133,8 +166,14 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
   `spikes/encodings/Program.cs` dump grown up; .NET 10 is the LTS CI pins, and .NET 11 gives identical tables,
   D23). Outputs, all committed:
   - `src/MintPlayer.Polyglot.Core/src/std_encoding_tables.cpp`: one `.pg` source string per page module
-    (`std.encoding.cp874` … `std.encoding.cp1361`, the 41 pages of D20), the format S8 picks, a header line
-    naming the .NET version;
+    (`std.encoding.cp874` … `std.encoding.cp1361`, the 41 pages of D20), a header line naming the .NET
+    version. Format (S8): per page one base64 string literal holding the decode table as delta-coded runs
+    (zigzag varint step, varint run length; real lead rows only), then the exact-encode exceptions (where
+    .NET's replacement-fallback encode is not the first-wins inverse of decode: 374 on cp932, 6 on cp950),
+    then the best-fit extras (35–731 per page). The encoder's inverse is built at first use. Each page
+    module's source is emitted as **adjacent `R"PG(…)PG"` pieces of at most 16,000 chars** (MSVC 14.44's
+    C2026 limit is 16,380 per literal; C1091 does not fire at 379 KB per TU on 14.44 or 14.52). Sizes: 369
+    KB of base64 for all 41 pages, 0.5–3.2 KB per single-byte page, 43–76 KB per DBCS page;
   - per page, the exact-encodability data `canEncode` needs (from .NET's replacement-fallback encoder);
   - the `.expected` goldens for the encoding conformance programs (T2.x), computed by **native .NET**;
   - `-Verify`: regenerate in memory and fail on any difference (S12 decides where it runs in CI).
@@ -168,7 +207,10 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
      `interfaces:runtimeIdentity`.
 - Then the call is **rewritten in sema** into an ordinary list literal of `MetaMember(...)` (or `MetaGroup(...)`)
   constructions with lambdas; a `let` or getter-only member gets `null` for `set`, and a setter given the wrong
-  case throws one `Error` text.
+  case throws one `Error` text. S5 ran the hand-written equivalent on all four targets; two constraints follow:
+  `throw` is a statement, so a setter is a **block lambda** (match into a nullable local, then a statement-level
+  throw); and a case with a **nullable payload** (`Obj(o: CadObject?)`) cannot use the null sentinel, so the
+  setter tests the case before it reads the payload.
 - `memberGroups`: one group per class from the root base down to `T`, base first, every level kept (empty and
   marker-less ones included); `classAttr` is the level class's whole `C` value or `null`; extern bases skipped;
   a generic base refused.
@@ -181,36 +223,47 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
 - AST → IR: `super.m(args)` and `super.p` produce a `SuperRef` receiver (carrying the current class) on
   `MethodCall` / `Member`; `super.p = v` on the assignment target.
 - Manifests: `superCall`, `superMember`, `superMemberSet` templates per target (C# `base.`, TS `super.`,
-  Python `super(C, self).` / the S6 setter form, PHP `parent::`). The Core picks the template; it compares no
-  target name.
+  Python `super(C, self).m()` / `super(C, self).p` / `super(C, C).p.fset(self, v)`, PHP `parent::`). Python
+  always spells the **two-argument** form: zero-argument `super()` raises `RuntimeError` inside a lambda (S6).
+  The Core picks the template; it compares no target name.
 - Sema: refuse bare `super`, `super` in a static member, `super` to an abstract member, a member missing from
-  the base chain, and `super.field` on a stored field. If S6 rules the Python setter out, add
-  `super:propertySet` to the closed capability vocabulary (`backend.cpp`, `capability.cpp`) and declare it
-  unsupported in the Python manifest; PHP's existing property-setter gate already covers it.
+  the base chain, and `super.field` on a stored field. No `super:propertySet` gate: S6 ran the Python setter
+  form with the property overridden one level up and defined two levels up, and PHP's `parent::set_p()` in a
+  3-level chain, a closure and an arrow function.
 - `tests/refusals/fixtures/super_method.pg` moves to `tests/conformance/programs/super_method.pg` with a
   real program.
 - Tests: T4.1–T4.11.
 
 ## Slice 6 — R6: `std.sequences`, `Set`, `Queue` (D13, D14)
 
-- `std.sequences` (embedded `.pg`): the v1 extensions on `List<T>` (and the receivers S2 allows), eager,
+- **Lambda-return inference (S1).** Sema binds a call's type parameter from a lambda argument's body type when
+  no other argument binds it: for `xs.map((x) => "${x}!")`, `T` comes from the receiver, the lambda's parameter
+  is instantiated to `T` (the existing #56b bidirectional step), its body is checked, and `U` is bound to the
+  body's type; then the return type substitutes as today. It applies to extensions and free generic functions
+  alike. Today `U` stays unbound (*"its type parameter was never bound"*), and explicit call type arguments are
+  refused, so `map<U>` is unusable without an annotated target. This is the principled fix the 2026-06-29
+  TypeArg-inference precedent describes, not a `map`-specific rule.
+- `std.sequences` (embedded `.pg`): the v1 extensions on **`List<T>` and `T[]`** (S2: an `Iterable<T>`
+  extension binds neither, since the extern classes are unrelated; Iterable receivers stay out of v1), eager,
   results in a new `List`, including `mapNotNull<U>(f: (T) => U?)`; `sortWith` is a stable top-down merge sort
   written once, so the comparer call sequence is identical on every target; `min`/`max` on an empty list throw
   one `Error` text.
 - `std.collections`: `Set<T: IMapKey>` over `Map<T, bool>`; `Queue<T>` over `List<T>` with a head index and
-  compaction when the head passes half the list. Names per S3: `Set` if TS can spell it without shadowing the
-  global, else `HashSet`/`OrderedSet`. D21 emits the module once.
+  compaction when the head passes half the list. Named `Set` and `Queue` (S3: user classes with these names run
+  on all four targets, and no manifest emits a global `Set`/`Map`). D21 emits the module once.
 - PHP: the extension names go through the existing builtin-collision renaming (`count`, `sort` → `_pg`);
   T6.9 pins it.
 - Tests: T6.1–T6.13.
 
-## Slice 7 — R7: `i53` (D15; dropped if S7 shows a marginal gain)
+## Slice 7 — R7: `i53` (D15; kept: S7 measured `bigint` at ~2× in Node and ~2.5× in a Chrome Worker)
 
 - Core: a numeric kind with width 53 and a `checked` flag. Widening: `i8`..`i32`, `u8`..`u32` → `i53`
   implicit; `i53` → `i64` implicit; every narrowing explicit. `i53` is an `IMapKey`. Bitwise operators and
   shifts on `i53` are refused with *"cast to `i64` or `u64` for bit operations"*.
 - Manifests: `scalarType` (`long` / `number` / `int` / `int`) and a `checkInt53` template per target; every
-  `+ - * ++ --` result and every narrowing cast into `i53` goes through it. `/` truncates toward zero and `%`
+  `+ - * ++ --` result and every narrowing cast into `i53` goes through it. On TS the check is a range compare
+  (`x > 9007199254740991 || x < -9007199254740991` → throw), not `Number.isSafeInteger`: the operands are
+  already integers, and S7 measured the range compare as free and `isSafeInteger` at +20 % in Chrome. `/` truncates toward zero and `%`
   takes the dividend's sign, as for the other integers.
 - Scalar extern block: `i53.parse`, `tryParse`, `parseHex`, `tryParseHex`, `toHex(minWidth)`, `toString`.
 - Tests: T7.1–T7.8.
@@ -294,7 +347,7 @@ generator, because the four targets share one `.pg` table set and would agree wi
 | T1.7 | `float_bits.pg` | `toBits` printed with `toHex` for 0.0, −0.0, 1.0, −1.0, 0.1, ±∞, `f64` max, min subnormal; `f32` likewise; `fromBits(toBits(x)) == x` for each; a NaN payload asserted only through `isNaN` |
 | T1.8 | `hex_text.pg` | `toHex()` on every width incl. negatives (two's complement at the width: `(i8)-1` → `FF`, `(i64)-1` → 16 × `F`), 0 → `0`; `toHex(4)` on 255 → `00FF`, `toHex(2)` on 0xABC → `ABC` (never truncates); `parseHex` upper/lower case, each width's max; `tryParseHex` → `null` for overflow, empty, `0x` prefix, sign, whitespace, a non-hex digit; `parseHex` throws one text |
 | T1.9 | `file_bytes.pg` | `writeBytes` then `readBytes` of all 256 byte values in the runner's work dir (the `file_io.pg` precedent) |
-| T1.10 | unit `tests_p42_binary.cpp` | per-target emitted spelling of `Bytes(n)`, `b[i]` read/write (S4's answer), `copyTo`, the bit casts: four goldens |
+| T1.10 | unit `tests_p42_binary.cpp` | per-target emitted spelling of `Bytes(n)`, `b[i]` read/write (native subscript on C#, the checked helper on TS/Python/PHP), `copyTo`, the `DataView` multi-byte reads, the bit casts: four goldens |
 | T1.11 | unit, same file | a manifest copy missing one `Bytes.*` or bit-cast key fails load naming the key (anti-silent-drop) |
 | T1.12 | unit, same file | `std.binary` emits nothing when not imported (reachability) |
 
@@ -379,9 +432,9 @@ leg time decide whether a sweep samples or covers every pair.
 | T6.7 | `set_basic.pg` | `add` returns `true`/`false`; insertion order survives remove + re-add (re-added goes last); `has`, `count`, `clear`, `toList`; `string` and `i64` keys |
 | T6.8 | `queue_basic.pg` | FIFO across the compaction threshold (10,000 interleaved operations); `dequeue`/`peek` on empty → `null` |
 | T6.9 | `seq_names_collide.pg` | a user function named `count` and one named `map` beside the std extensions (PHP renaming, Python builtins) |
-| T6.10 | `extension_own_typeparam.pg` | a user extension `fn List<T>.pairWith<U>(…)` (S1) |
+| T6.10 | `extension_own_typeparam.pg` | a user extension `fn List<T>.pairWith<U>(…)` (S1); `U` inferred from a lambda's return type, for an extension and for a free generic function (`spikes/slice0/s1/s1.pg`, `s1c.pg`), with `string`, `i64` and a class as `U` |
 | T6.11 | refusal `set_key_f64.pg` | `Set<f64>` fails the `IMapKey` bound |
-| T6.12 | unit `tests_p42_sequences.cpp` | the TS emitted name of `Set`/`Queue` does not shadow the global `Set` (S3); `std.sequences` emits nothing when unused |
+| T6.12 | unit `tests_p42_sequences.cpp` | std `Set`/`Queue` live in their own std file (D21), so no other generated TS file loses the global `Set` (S3: no manifest uses it today, and user classes named `Set`/`Queue` run on all four); `std.sequences` emits nothing when unused; a `T[]` receiver gets the same operations as `List<T>` (S2) |
 | T6.13 | `seq_map_not_null.pg` | `mapNotNull(x => x as Line)` over a mixed `List<Entity>`: non-`Line` items dropped, order kept, the lambda called once per item (logged) |
 
 ### R7 — `i53` (slice 7)
@@ -418,7 +471,7 @@ leg time decide whether a sweep samples or covers every pair.
 | T9.4 | CLI smoke (`tests/cli/run-cli-smoke.ps1`) | a pgconfig with two output directories: TS std files beside the entry; Python gets one copy per directory; the outputs record lists every std file; `polyglot build --check` reports clean after a build |
 | T9.5 | CLI smoke, same script | the browser-build shape: in one output directory, root 1 takes an `Encoding` parameter and imports no page; root 2 imports only `std.encoding.codepages`. Each page file is written **once**, byte-identical to a build of root 2 alone. A Node host script loads `./__polyglot_std_encoding_cp932` with `import()`, passes its `Encoding` to root 1's exported function, which decodes a sample, and checks `instanceof` against the `Encoding` class root 1 imports |
 
-### D22 — enums (slice 1)
+### D22 — enums, and the S3a / S4 fixes (slice 1)
 
 | ID | File | Pins |
 |---|---|---|
@@ -429,31 +482,34 @@ leg time decide whether a sweep samples or covers every pair.
 | T10.5 | refusal `enum_bitwise_mixed.pg` | `Color.Red \| Size.Big`, and `Color.Red \| 1` |
 | T10.6 | unit `tests_p42_enums.cpp` | the TS golden of `a \| b` on an enum (native `\|`, no `.bor`); the C# goldens of both casts; an explicit enum value outside `i32` is refused |
 | T10.7 | `enum_match_undeclared.pg` | `(Color)99` reaching a `match` that covers every declared case without `_`: caught as `Error`, message `non-exhaustive match` printed, on all four targets (Python no longer takes the last arm); the same match with a `_` arm returns the `_` value |
+| T10.8 | refusal `extension_member_collision.pg` | `extension fn List<T>.count(f: (T) => bool)` beside the bound `List.count` (S3a, `spikes/slice0/s3/s3a.pg`), and an extension named like a user class's method: both refused at the declaration, naming the member |
+| T10.9 | `extern_indexer.pg` | a user `extern class` with `constructor(n)` and `operator fn get/set` bound per target (S4, `spikes/slice0/s4/s4a.pg`): `b[0] = 7`, `b[1] += 2`, a read loop summing `b[i]`; identical output on all four (today TS/Python/PHP emit `b.get`/`b.set`) |
 
 ---
 
 ## Decision log (locked 2026-11-29)
 
 Sources: **#83** = the answer on the issue (comment 7259326399); **Qn** = the grilling round; **#84** = the
-Mercator review on the PR (comment 7259994541).
+Mercator review on the PR (comment 7259994541); **Sn** = a slice-0 spike outcome that settles a condition the
+decision left open (`spikes/slice0/README.md`).
 
 | ID | Decision | Source |
 |---|---|---|
-| D1 | **One PR** for all eight requests (rule 8), slices committed in order. R7 may drop out under D15's own exit (drops the feature, not a split); R8 stays | #83 |
-| D2 | A dedicated `Bytes` extern type (C# `byte[]`, TS `Uint8Array`, Python `bytearray`, PHP `\ArrayObject`): `Bytes(n)` zero-filled, `length`, `b[i]` as `u8`, native `copyTo(target, targetOffset, sourceOffset, count)`, copying `slice(start, end)`, `fill`; no views; numeric `T[]` never lowers to typed arrays. The TS bounds check takes the shape S7 (b) measures fastest | #83, #84 |
+| D1 | **One PR** for all eight requests (rule 8), slices committed in order. R7 may drop out under D15's own exit (drops the feature, not a split); R8 stays. (S7: R7 stays.) | #83 |
+| D2 | A dedicated `Bytes` extern type (C# `byte[]`, TS `Uint8Array`, Python `bytearray`, PHP `\ArrayObject`): `Bytes(n)` zero-filled, `length`, `b[i]` as `u8`, native `copyTo(target, targetOffset, sourceOffset, count)`, copying `slice(start, end)`, `fill`; no views; numeric `T[]` never lowers to typed arrays. The TS bounds check takes the shape S7 (b) measures fastest: **a helper call** (as fast as an inline compare, one evaluation per operand); `b[i]` reaches the bound templates through slice 1's extern-indexer fix (S4) | #83, #84, S4, S7 |
 | D3 | `BinaryReader`/`BinaryWriter` written once in `.pg` over bound `Bytes` primitives, with a settable `position` and a growable, back-patching writer; the DWG bit reader stays library code | #83 |
 | D4 | Signed bit casts (`f64` ↔ `i64`, `f32` ↔ `i32`), as the issue proposes; NaN payloads unspecified (a §9 row) | #83 |
 | D5 | Hex text: `toHex(minWidth: i32 = 0)` (uppercase, two's complement at the width, zero-padded to `minWidth`, never truncated), `parseHex`/`tryParseHex` with one strict grammar | #83 |
-| D6 | Encodings: one `.pg` algorithm over tables generated from .NET 10, embedded through a generated Core `.cpp`; .NET semantics (best-fit by default, strict option, the invalid-pair rule); conformance goldens from native .NET; no native codec on any target. `canEncode(codePoint)` counts exact encodings only (astral false on code pages, lone surrogates false everywhere, UTF-8/UTF-16LE true for every scalar) | #83, Q6 |
+| D6 | Encodings: one `.pg` algorithm over tables generated from .NET 10, embedded through a generated Core `.cpp`; .NET semantics (best-fit by default, strict option, the invalid-pair rule); conformance goldens from native .NET; no native codec on any target. `canEncode(codePoint)` counts exact encodings only (astral false on code pages, lone surrogates false everywhere, UTF-8/UTF-16LE true for every scalar). Table format (S8): per page one base64 literal of delta-coded decode runs + exact-encode exceptions + best-fit extras, emitted as adjacent ≤ 16,000-char raw-literal pieces. ACadSharp's hand 1252 table is `codePage(1252)!.withReplacementFallback()` (S9) | #83, Q6, S8, S9 |
 | D7 | Each page is its own module importing only `std.encoding`; the dispatcher is `codePage(cp)` in `std.encoding.codepages`; on-demand loading through D21's per-module files | #83, Q7 |
 | D8 | `Meta.members<T, A, V>()` with a **library-declared value union** `V` (option F), desugared in sema. Matching: exact payload first; else the single base-class case with a checked-`as` setter; zero or several is an error; nullability must match; scalars and generics exact only; enums through the `i32` case (unchecked setter); interface members exact-only when a target lacks `interfaces:runtimeIdentity`. `MetaMember`/`MetaGroup` live in `std.meta`. S5 validates | #83, Q4 |
 | D9 | `Meta.memberGroups<T, A, V, C>()`: a separate intrinsic, base first, every level kept (empty and marker-less ones), `classAttr: C?` the whole attribute value; the library applies the folding rules; extern bases skipped, generic bases refused | #83, Q5 |
 | D10 | `Meta.member` uses the exact-type lookup; an inherited member is refused (fixes the silent `null`) | #83 |
-| D11 | `super.m()` / `super.p` / `super.p = v` through a `SuperRef` IR receiver and manifest templates; bare/static/abstract/missing/field `super` refused; Python write gated by `super:propertySet` if S6 fails | #83 |
+| D11 | `super.m()` / `super.p` / `super.p = v` through a `SuperRef` IR receiver and manifest templates; bare/static/abstract/missing/field `super` refused; Python write gated by `super:propertySet` if S6 fails. **S6 passed: no gate**; Python spells the two-argument `super(C, …)` everywhere | #83, S6 |
 | D12 | One constructor per class or record, as an error; default parameters + named `static fn` factories documented; N-constructor lowering rejected | #83 |
-| D13 | `std.sequences` in `.pg`, eager, returning `List`; `countWhere` instead of `count(pred)`; `mapNotNull` added (replaces `OfType`/`Cast`); v1 list in PRD §3.6; `flatMap`, `distinct`, `groupBy`, `toMap`, `skip`/`take` deferred | #83 |
-| D14 | `Set<T: IMapKey>` over `Map<T, bool>`, `Queue<T>` over `List<T>` with compaction, in `std.collections`; `Set` if TS can spell it without shadowing the global (S3), else `HashSet`/`OrderedSet` | #83 |
-| D15 | `i64`/`u64` stay exact `bigint` on TS; the two-word `Long` is rejected and its §9 row removed; a new checked `i53` (bitwise refused in v1). S7 measures Mercator's handle pattern in Node and a browser Worker, with dense handle keys (1..N, plus a few above 2³⁰) and ≥ 200 ms per case; R7 drops out if the gain is marginal | #83, #84 |
+| D13 | `std.sequences` in `.pg`, eager, returning `List`; `countWhere` instead of `count(pred)`; `mapNotNull` added (replaces `OfType`/`Cast`); v1 list in PRD §3.6; `flatMap`, `distinct`, `groupBy`, `toMap`, `skip`/`take` deferred. Receivers `List<T>` and `T[]` (S2); `map<U>` needs lambda-return type inference, built in slice 6 (S1) | #83, S1, S2 |
+| D14 | `Set<T: IMapKey>` over `Map<T, bool>`, `Queue<T>` over `List<T>` with compaction, in `std.collections`; `Set` if TS can spell it without shadowing the global (S3), else `HashSet`/`OrderedSet`. **S3: `Set` and `Queue`** | #83, S3 |
+| D15 | `i64`/`u64` stay exact `bigint` on TS; the two-word `Long` is rejected and its §9 row removed; a new checked `i53` (bitwise refused in v1). S7 measures Mercator's handle pattern in Node and a browser Worker, with dense handle keys (1..N, plus a few above 2³⁰) and ≥ 200 ms per case; R7 drops out if the gain is marginal. **S7: kept** (`bigint` ~2× in Node, ~2.5× in a Chrome Worker; a range-checked `i53` costs nothing measurable) | #83, #84, S7 |
 | D16 | Scale: per-root index, bucketed slices, visited-before-read, a per-process content-hashed parse cache shared across tops (keeps P41 D4) and LSP analyses; an Nx target per output, the whole library in one run | #83 |
 | D17 | Scale guard: generator + runner + two parallel `ci.yml` legs (`scale / typescript`, `scale / csharp`); the 800-module cold build fails above **60 s** per target, t(800)/t(400) ≤ 2.3; **blocking from this PR on**; acceptance ≤ 30 s per target, a shortfall goes back to the maintainer; S10 is the baseline. A third of the fixture's modules use attributed members with enum-flag arguments, a `memberGroups` call and `std.binary`/`std.encoding` imports | #83, Q8, #84 |
 | D18 | MSBuild stays all-or-nothing (P28); LSP incremental analysis is a separate issue | #83 |

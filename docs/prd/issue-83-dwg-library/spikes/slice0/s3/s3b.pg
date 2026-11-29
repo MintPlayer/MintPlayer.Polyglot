@@ -1,0 +1,60 @@
+// S3b: user classes named Set and Queue (the D14 std names) next to Map, unions, interpolation and
+// exceptions, so the emitted prelude/helpers run in the same file. Does anything break or shadow?
+import { List, Map } from "std.collections"
+
+class Set<T: IMapKey> {
+  var items: Map<T, bool>
+  constructor() { this.items = Map<T, bool>() }
+  fn add(x: T): bool {
+    if this.items.has(x) { return false }
+    this.items.set(x, true)
+    return true
+  }
+  fn has(x: T): bool => this.items.has(x)
+  let count: i32 { get => this.items.count }
+}
+
+class Queue<T> {
+  var items: List<T>
+  var head: i32
+  constructor() {
+    this.items = []
+    this.head = 0
+  }
+  fn enqueue(x: T) { this.items.add(x) }
+  fn dequeue(): T? {
+    if this.head >= this.items.count { return null }
+    let v = this.items[this.head]
+    this.head = this.head + 1
+    return v
+  }
+}
+
+union Shape { Circle(r: f64), Square(a: f64) }
+
+fn area(s: Shape): f64 => match s {
+  Circle(r) => r * r * 3.0,
+  Square(a) => a * a
+}
+
+fn main() {
+  var s = Set<string>()
+  print(s.add("a"))      // true
+  print(s.add("a"))      // false
+  print(s.has("a"))      // true
+  print(s.count)         // 1
+  var q = Queue<i64>()
+  q.enqueue((i64)5)
+  print(q.dequeue() ?? (i64)0)   // 5
+  print(q.dequeue() ?? (i64)-1)  // -1
+  let sq: Shape = Square(2.0)
+  print(area(sq))        // 4
+  var m = Map<string, i32>()
+  m.set("k", 1)
+  print("${m.count}")    // 1
+  try {
+    throw Error("boom")
+  } catch (e: Error) {
+    print(e.message)     // boom
+  }
+}

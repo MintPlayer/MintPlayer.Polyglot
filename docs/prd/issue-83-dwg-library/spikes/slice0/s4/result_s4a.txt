@@ -1,0 +1,40 @@
+== csharp: build exit 0
+   run exit 0
+4
+7
+2
+255
+264
+== typescript: build exit 0
+   run exit 1
+<spikes>/s4/o_typescript_s4a/s4a.ts:8
+    b.set(0, (7 & 0xff));
+      ^
+
+RangeError: offset is out of bounds
+    at Uint8Array.set (<anonymous>)
+    at main (<spikes>/s4/o_typescript_s4a/s4a.ts:8:7)
+    at <spikes>/s4/o_typescript_s4a/s4a.ts:23:1
+    at ModuleJob.run (node:internal/modules/esm/module_job:437:25)
+    at async node:internal/modules/esm/loader:639:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.15.0
+== python: build exit 0
+   run exit 1
+Traceback (most recent call last):
+  File "<spikes>\s4\o_python_s4a\s4a.py", line 56, in <module>
+    main()
+    ~~~~^^
+  File "<spikes>\s4\o_python_s4a\s4a.py", line 43, in main
+    b.set(0, ((7) & 0xff))
+    ^^^^^
+AttributeError: 'bytearray' object has no attribute 'set'
+== php: build exit 0
+   run exit 255
+
+Fatal error: Uncaught Error: Call to undefined method SplFixedArray::set() in <spikes>\s4\o_php_s4a\s4a.php:72
+Stack trace:
+#0 <spikes>\s4\o_php_s4a\s4a.php(87): main()
+#1 {main}
+  thrown in <spikes>\s4\o_php_s4a\s4a.php on line 72

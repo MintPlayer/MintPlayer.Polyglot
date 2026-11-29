@@ -9,6 +9,8 @@
 > **Decision round (2026-11-29):** A3 corrected from the maintainer's reading of ACadSharp; A19, B10, B11, D13,
 > D14 and F10 added from probes run while the decisions were settled (.NET 11.0.0, the Debug CLI).
 > **Mercator review on #84 (2026-11-29):** C7 and G2 corrected (dense handle keys); D15 added.
+> **Slice 0 spikes S1–S9 (2026-11-29):** section H; B9, C7, C10, D7, E3 and E7 point to it. Sources and raw
+> output in `spikes/slice0/`.
 
 The issue's counts were taken by grep. Leg 5 re-measured how ACadSharp *uses* each feature, because the
 design depends on the use, not on the count. Where the two disagree, this file says so.
@@ -60,7 +62,7 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 | B6 | UTF-8 (.NET): maximal-subpart U+FFFD, `GetString` keeps a BOM. UTF-16LE: odd trailing byte → one U+FFFD, lone surrogate → U+FFFD both ways. Node's `Buffer` and `TextDecoder` differ on BOM and odd length |
 | B7 | Sizes: DBCS ~69k valid pairs (932 ~9.8k, 936 ~24.1k, 949 ~17.4k, 950 ~17.7k); single-byte ~255 each. Estimated 25–40 KB packed per DBCS page (not measured) |
 | B8 | Best-fit matters only when a pre-R2007 file is **written** with characters outside its code page; R2007+ DWG is UTF-16LE and DXF R2007+ is UTF-8 (general format knowledge, not re-verified) |
-| B9 | Open: ACadSharp's hand-written `TextEncoding.Windows1252` (A13) may differ from .NET's cp1252; the port must follow whichever ACadSharp actually calls on each path (spike S9) |
+| B9 | **Closed (H9):** ACadSharp's hand-written `TextEncoding.Windows1252` (A13) is .NET's cp1252 with a replacement fallback; no table of its own |
 | B10 | ISO-8859-10 (28600) is the one page in ACadSharp's `$DWGCODEPAGE` map that .NET lacks: `GetEncoding(28600)` throws `NotSupportedException` on .NET 10 and 11. ACadSharp catches it and returns its own `TextEncoding.Windows1252()` (`CadUtils.cs:226-232`) |
 | B11 | **.NET 11.0.0's tables are identical to .NET 10's** (checked 2026-11-29): the dumps of the 14 pages (28 files) and the UTF edge cases hash the same. The 27 further pages tested (the 15 DOS pages, ISO-8859-1 to -9, -13, -15, Johab 1361) exist on both runtimes with best-fit, giving D20's 41 pages; 28600 fails on both (B10) |
 
@@ -74,10 +76,10 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 | C4 | `f32` is a plain `number` on TS, arithmetic relaxed (SPEC §9) | `typescript:28` |
 | C5 | Std FFI: an `extern class` member is a stub, each manifest maps `"Class.member"` to a template; a `static fn` with a body in an extern block is plain `.pg` everywhere (the `__pgText` parse grammar is the precedent: written once, one native primitive) | `compiler.cpp:357-385,497-510`, `typescript:4815` |
 | C6 | `IMapKey` admits strings and integer scalars, so `i64`/`u64` already work as `Map` keys; JS `Map` compares bigints by value | `sema.cpp:4461-4474` |
-| C7 | **Benchmark** (Node 24.15, 1M entries, two runs, noisy). Keys spread over 53 bits (V8 heap numbers): Map insert/lookup **number 433–760/398–572 ms, bigint 569–837/541–732 ms (~1.3×)**, `"hi:lo"` string 1200/1577 ms, nested Map 825/332 ms. **Dense keys 0..N (V8 small integers, the shape of DWG handles allocated upward from `$HANDSEED`): number 313–320/93–154 ms, about 2× faster insert and 5× faster lookup than bigint.** *(Corrected after the Mercator review on #84: the first reading compared only the 53-bit case, the worst one for `number`.)* The addition lines prove nothing yet: the 1M runs finish in 1–4 ms, and the 100M/10M lines run different iteration counts; S7 re-measures with ≥ 200 ms per case | `spikes/int64/results.txt`, `spikes/int64/bench.js:8-27` |
+| C7 | **Benchmark** (Node 24.15, 1M entries, two runs, noisy). Keys spread over 53 bits (V8 heap numbers): Map insert/lookup **number 433–760/398–572 ms, bigint 569–837/541–732 ms (~1.3×)**, `"hi:lo"` string 1200/1577 ms, nested Map 825/332 ms. **Dense keys 0..N (V8 small integers, the shape of DWG handles allocated upward from `$HANDSEED`): number 313–320/93–154 ms, about 2× faster insert and 5× faster lookup than bigint.** *(Corrected after the Mercator review on #84: the first reading compared only the 53-bit case, the worst one for `number`.)* The addition lines prove nothing yet: the 1M runs finish in 1–4 ms, and the 100M/10M lines run different iteration counts; S7 re-measured with ≥ 200 ms per case (H7) | `spikes/int64/results.txt`, `spikes/int64/bench.js:8-27` |
 | C8 | A two-word `Long` class would turn every operator into a call, break bigint-by-value `Map` keys (identity), and gain a constant factor at best | leg 1 §6(a) |
 | C9 | Bit casts are exact for ±0, ±∞ and subnormals through `BitConverter` (C#), `DataView` (TS), `struct` (Python), `pack`/`unpack` (PHP; a u64 above 2⁶³ comes out negative, the existing caveat). NaN payloads are not portable | leg 1 §5 |
-| C10 | Indexers on user classes already exist (`operator fn get/set`, SPEC §6.2; TS spells them `.get()`/`.set()`), so a byte buffer can offer `b[i]` without a new feature, if an `extern class` may declare them (spike S4) | SPEC §6.2 |
+| C10 | Indexers on user classes already exist (`operator fn get/set`, SPEC §6.2; TS spells them `.get()`/`.set()`), so a byte buffer can offer `b[i]` without a new feature, if an `extern class` may declare them. It may, but lowering ignores the bound templates (H4) | SPEC §6.2 |
 
 ## D. Leg 3: `Meta.members`, `super`, constructors
 
@@ -89,7 +91,7 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 | D4 | Call arguments carry no names (`Expr::args` is positional), so `members<T, A>(inherited: true)` is not expressible; a separate intrinsic is | |
 | D5 | Reachability prunes only the prelude (`reachability.hpp:5-15`); user members referenced by generated lambdas stay alive | |
 | D6 | `super.m()` is refused by P40 D6 "because PHP's `parent::` differs" (`issue-73-library-grade/PLAN.md:326`; `sema.cpp:3889-3894`; fixtures `super_method.pg`, `super_value.pg`). The real gap is a missing IR shape: PHP spells `parent::m()`, and since PHP emulates properties as methods (`php:21` `"properties": "emulated"`), `parent::prop()` too | |
-| D7 | `super.prop`: TS accessors live on the prototype (`typescript:1987,2049`), so `super.prop` read and write work; Python `@property` — `super().prop` reads, but **assignment through `super()` raises** (`super(C, C).prop.fset(self, v)` is the known spelling, spike S6); zero-argument `super()` fails inside a lambda; PHP has no instance property setters | |
+| D7 | `super.prop`: TS accessors live on the prototype (`typescript:1987,2049`), so `super.prop` read and write work; Python `@property` — `super().prop` reads, but **assignment through `super()` raises** (`super(C, C).prop.fset(self, v)` is the known spelling, confirmed in H6); zero-argument `super()` fails inside a lambda; PHP has no instance property setters | |
 | D8 | Capabilities are a closed vocabulary (`backend.cpp:148-185`), marked in `capability.cpp:209-249`, refused only when a **configured** target declares them unsupported | |
 | D9 | **Bug:** several constructors: the parser accepts any number, the #53 duplicate check covers methods only (`sema.cpp:1505`), and lowering **concatenates every constructor's parameters and body into one `init`** (`lower.cpp:838-855`). A silent miscompile | reading |
 | D10 | Default parameters exist but must be constants (SPEC §5, "literal, `null`, enum case, folded float"); no named call arguments; member overloading refused (#53) | |
@@ -105,11 +107,11 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 |---|---|---|
 | E1 | `std.collections` today: `List` (`add`, `clear`, `removeAll`, `removeAt`, `count`), `IMapKey`, `Map` (`get`/`set`/`has`/`remove`/`keys`/`values`/`count`); `T[]` and `Iterable<T>` in the core prelude with no operations | `compiler.cpp:28-73,324-339` |
 | E2 | A generic extension on `List<T>` with a lambda parameter already passes the four-target differential | `tests/conformance/programs/extension_generic.pg:9-22` |
-| E3 | Unknown: whether an extension may add its **own** type parameter (`List<T>.map<U>`); whether `List<T>` binds an `Iterable<T>` receiver; whether an extension on `T[]` works | spikes S1, S2 |
+| E3 | An extension may add its own type parameter, but `U` is not inferred from a lambda's return (H1); `List<T>` does not bind an `Iterable<T>` receiver, an extension on `T[]` works (H2) | H1, H2 |
 | E4 | Native semantics diverge: C# `List.Sort` is **unstable** (LINQ `OrderBy`, JS ES2019, Python and PHP ≥ 8.0 `usort` are stable); LINQ `Sum` is **checked** (throws) while `.pg` `+` wraps (§3.C); `Select` is lazy, JS `map` eager; `FirstOrDefault` returns 0 for value types; an inconsistent comparer gives different results **and call counts** per target | MS docs (OrderBy stable, List.Sort unstable), ECMA-262, Python docs, php.net |
 | E5 | `Map` binds C# `OrderedDictionary` (.NET 9+) so insertion order survives removals; `HashSet` has the same slot-reuse problem as `Dictionary` | `csharp:4074`, `issue-73-library-grade/ANALYSIS.md:374-376` |
 | E6 | PHP renames user functions colliding with builtins (`map`, `filter`, `count`, `sort` → `_pg`); Python qualifies its own builtins via `import builtins` | `php:263-283`, `python:63` |
-| E7 | `xs.count(pred)` would clash with the bound `List.count` property; precedence is unverified | spike S3 |
+| E7 | `xs.count(pred)` clashes with the bound `List.count` property, and today the clash is a **silent miscompile** (H3) | H3 |
 | E8 | The effective PHP floor is 8.0 (the manifest uses `str_contains`, `match`), undocumented | `php:282` |
 
 ## F. Leg 6: compiler and build at scale
@@ -149,3 +151,25 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 8. **Not in the issue, found in the decision round:** enum casts and enum `|` miscompile (D13, D14), and
    ACadSharp leans on both (A19); std code is copied into every emitted TS/Python/PHP file (F10); a match no arm
    fits diverges per target (D15), which D22 makes reachable.
+9. **Found by slice 0:** two more silent miscompiles, an extension named like a receiver member (H3) and
+   `b[i]` on an extern class (H4).
+
+---
+
+## H. Slice 0 spikes (S1–S9, 2026-11-29)
+
+Run on the already-built `x64\Debug` CLI (sources at `50ab7a3`), Node 24.15, Chrome 158 (one dedicated Worker),
+.NET 10.0.15, Python 3.13.3, PHP 8.5.8, MSVC 14.52 and 14.44. Sources, raw output and the full S7/S8 tables are
+in `spikes/slice0/` (`README.md`). Hn is spike Sn.
+
+| # | Finding | Evidence |
+|---|---|---|
+| H1 | An extension may declare its own type parameter, but `U` is **not inferred from a lambda's return type**, for an extension or a free generic function; explicit call type arguments are refused. With an annotated target (`let ys: List<string> = …`) it runs on all four | `slice0/s1/` |
+| H2 | An extension on `Iterable<T>` binds neither `List<T>` nor `T[]` (`Iterable`, `List`, `Array` are unrelated extern classes); an extension on `T[]` runs on all four | `slice0/s2/` |
+| H3 | **Bug:** an extension `count(pred)` next to the bound `List.count` property emits `xs.length` / `xs.Count` on all four targets: the argument is dropped and the extension never runs (prints 3, not 2). Sema resolves extensions **before** members (`sema.cpp:4728`), lowering checks `findBinding` **first** (`lower.cpp:1196-1199`). Without the extension `xs.count(5)` is a clear error, as is a user property called with arguments. User classes named `Set` and `Queue` run identically on all four; no manifest emits a global `Set` | `slice0/s3/` |
+| H4 | **Bug:** an extern class may declare `constructor(n)`, `count` and `operator fn get/set`, and the templates validate, but `Index`/`IndexAssign` lowering (`lower.cpp:1276-1289`, `1355-1390`) consults only `indexerTypes_`, so TS/Python/PHP emit `b.get(i)` / `b.set(i, v)`. On TS that is `Uint8Array.prototype.set(source, offset)`: `b[0] = 2` does nothing, `b[0] = 7` on a 4-byte array throws. C# passes only because its user indexers are native `b[i]` | `slice0/s4/` (`emitted_s4a.ts`) |
+| H5 | Hand-desugared `Meta.memberGroups` for `Line`, `Layer` (`TableEntry` an `IsEmpty` level) and the `DimensionLinear` chain, with a generic writer and reader, prints the same 24 lines on all four. `T` is inferred over `List<MetaGroup<T, A, V, C>>`. `throw` is a statement, so setters are block lambdas; a nullable-payload case cannot use a `null` sentinel | `slice0/s5/` |
+| H6 | Python `super(C, C).p.fset(self, v)` reaches a property overridden one level up or defined two up; zero-argument `super()` in a lambda raises `RuntimeError`, the two-argument form works. PHP `parent::` works in a 3-level chain, a closure and an arrow function (only a `static function` closure fails, which no manifest emits) | `slice0/s6/` |
+| H7 | Handle pattern, 1M entities, medians Node / Chrome Worker: `number` unchecked 1,206 / 650 ms, range-checked 1,201 / 498, `isSafeInteger`-checked 1,214 / 777, `bigint` 2,231 / 1,600, `bigint` + `asUintN` 2,522 / 1,648 (spread ±25 %). Byte loops over 16 MB: a checked `readU8` costs +35–41 % (Node) and ~1.4–3× (Chrome); a helper call matches an inline compare. Unchecked, `b[L]` reads `undefined` and an out-of-range write is dropped | `slice0/s7/` |
+| H8 | All 41 pages pack to 369 KB of base64 (delta-coded decode runs + exact-encode exceptions + best-fit extras; cp950 76 KB is the largest, cp1252 1.9 KB). MSVC 14.44 rejects one literal over 16,380 bytes (C2026); adjacent pieces of ≤ 16,000 compile on 14.44 and 14.52 with every byte kept, and C1091 does not fire at 379 KB per TU. A 76 KB `.pg` literal passes every emitter and runtime. WHATWG `TextDecoder` knows 26 of the 41 pages (no DOS page, no Johab), maps `iso-8859-1` → windows-1252 and `iso-8859-9` → windows-1254; `TextEncoder` is UTF-8 only | `slice0/s8/` |
+| H9 | `TextEncoding.Windows1252` decodes like .NET cp1252 (0 of 256 differ) and encodes like the replacement-fallback cp1252 encoder (0 of 63,488 BMP scalars differ); it differs from .NET's default best-fit encoder on 441 scalars. The DXF paths and `CadUtils` call `Encoding.GetEncoding` (best-fit); the fixed-1252 DWG paths call the hand table (`DwgWriter.cs:391`, `DwgFileHeaderWriterAC18.cs:335,374`, `DwgPreviewWriter.cs:19`, `DwgReader.cs:664,779`, `DwgSummaryInfoReader.cs:117`) | `slice0/s9/` |

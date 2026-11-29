@@ -1,0 +1,32 @@
+== csharp: build exit 1
+polyglot build s2a.pg
+s2a.pg:12:19: error: type 'List' has no method 'countIt'
+s2a.pg:14:20: error: type 'Array' has no method 'countIt'
+== typescript: build exit 1
+polyglot build s2a.pg
+s2a.pg:12:19: error: type 'List' has no method 'countIt'
+s2a.pg:14:20: error: type 'Array' has no method 'countIt'
+== python: build exit 1
+polyglot build s2a.pg
+s2a.pg:12:19: error: type 'List' has no method 'countIt'
+s2a.pg:14:20: error: type 'Array' has no method 'countIt'
+== php: build exit 1
+polyglot build s2a.pg
+s2a.pg:12:19: error: type 'List' has no method 'countIt'
+s2a.pg:14:20: error: type 'Array' has no method 'countIt'
+== csharp: build exit 0
+   run exit 0
+7
+none
+== typescript: build exit 0
+   run exit 0
+7
+none
+== python: build exit 0
+   run exit 0
+7
+none
+== php: build exit 0
+   run exit 0
+7
+none

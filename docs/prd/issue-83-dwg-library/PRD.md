@@ -3,7 +3,8 @@
 > **Status:** 📝 investigated, designed and **decided** (2026-11-29). D1–D20 were answered on #83 by the
 > Mercator side and settled in a grilling round (Q1–Q8), which added D21–D23 (`PLAN.md` decision log). The
 > Mercator review on PR #84 sharpened S7, the scale fixture and D21, and exposed the match divergence D22 now
-> fixes. Slice 0 spikes S1–S12 not yet run; nothing built.
+> fixes. Slice 0 spikes S1–S9 ran 2026-11-29 (`spikes/slice0/README.md`); their outcomes are folded in below
+> and in `PLAN.md`. S10–S12 (Release CLI on a runner) not yet run; nothing built.
 > **Issue:** [#83](https://github.com/MintPlayer/MintPlayer.Polyglot/issues/83).
 > **Evidence:** `ANALYSIS.md` (six-agent investigation against `c58fbbf`; ACadSharp re-measured at
 > `4ef6c6a`; spikes in `spikes/`).
@@ -86,7 +87,7 @@ binding that varies by type argument. `Bytes` is an `extern class` in a new `std
 import { Bytes, BinaryReader, BinaryWriter } from "std.binary"
 
 let b = Bytes(16)                  // zero-filled, fixed length
-b[0] = (u8)0x41                    // indexer: operator fn get/set (SPEC §6.2; spike S4)
+b[0] = (u8)0x41                    // indexer: operator fn get/set (SPEC §6.2; S4 → §3.11 fix)
 let n = b.length                   // i32
 let part = b.slice(2, 6)           // a copy of [start, end)
 b.copyTo(dst, dstOffset, srcOffset, count)   // C# Buffer.BlockCopy, TS Uint8Array.set(subarray)
@@ -98,8 +99,15 @@ The block operations (`copyTo`, `slice`, `fill`) bind natively on every target: 
 fixed buffers and copied between them, so a per-byte `.pg` loop would be the hot path. No views (`Span`);
 copies are fine. Every index or range out of bounds throws the same `Error` text on every target (the
 `std.strings` rule, SPEC §8), so the TS binding checks bounds. The DWG bit reader reads the whole file byte by
-byte through `b[i]`, on phones too, so the shape of that check (an inline compare or a helper call V8 may not
-inline) is chosen from S7, which times a checked `b[i]` loop against a plain `Uint8Array` loop.
+byte through `b[i]`, on phones too, so the shape of that check was chosen from S7: **a helper call**
+(`__pgByteAt(b, i)`), which measured as fast as an inline compare (a checked `readU8` costs +35–41 % in Node and
+~1.4–3× in a Chrome Worker against an unchecked one) and evaluates each operand once. `BinaryReader`'s
+multi-byte reads take the per-width native path (TS `DataView`), one native check per value. Unchecked would be
+a silent miscompile: `b[L]` reads `undefined` and a write past the end is dropped.
+
+`b[i]` on an extern class needs a Core fix first (S4): today `Index`/`IndexAssign` lowering ignores an extern
+class's bound `get`/`set` templates and emits the user-indexer spelling `b.get(i)`/`b.set(i, v)` on TS, Python
+and PHP. On TS that is `Uint8Array.prototype.set(source, offset)`, so `b[0] = 2` silently does nothing (§3.11).
 
 **`BinaryReader` / `BinaryWriter` are written once in `.pg`** (D3), over `Bytes`, the way `i32.parse` is
 written once over one native primitive (`ANALYSIS.md` C5). The integer assembly uses the existing per-target
@@ -146,8 +154,11 @@ like `readText`). The DWG library itself takes `Bytes`, so it works in a Web Wor
 ### 3.2 R2 — `std.encoding`: .NET-exact tables, written once
 
 **No native codecs on any target** (D6). Node's `TextDecoder` differs from .NET on 8.4k–23.8k DBCS pairs per
-page and has no encoder; Python and PHP differ too (`ANALYSIS.md` B4, B5). So every target runs one `.pg`
-algorithm over generated tables:
+page and has no encoder; Python and PHP differ too (`ANALYSIS.md` B4, B5). S8 adds: WHATWG `TextDecoder` (Node
+and every browser) knows only 26 of the 41 pages (no DOS page, no Johab) and maps `iso-8859-1` to windows-1252,
+and `TextEncoder` is UTF-8 only, so a browser has no legacy encoder at all. Installing codecs in a CI container
+would not reach a user's browser or change these mappings. So every target runs one `.pg` algorithm over
+generated tables:
 
 - The **algorithm** (UTF-8, UTF-16LE, ASCII, single-byte and DBCS decoders and encoders, best-fit, the
   invalid-pair rule, `canEncode`) lives in an embedded `std.encoding` module.
@@ -156,7 +167,11 @@ algorithm over generated tables:
   program). Each page is a string constant (base64 of a run-length-packed table) unpacked once at first use.
   String constants keep the AST tiny and compile fast in all four target compilers. They go into a
   **generated** Core source file (`std_encoding_tables.cpp`), registered next to the std modules, so
-  `compiler.cpp` stays readable. MSVC's string-literal limits shape the exact format (spike S8).
+  `compiler.cpp` stays readable. Format (S8): per page one base64 string of the decode table as delta-coded
+  runs, then the exact-encode exceptions and the best-fit extras: 369 KB for all 41 pages, 1.9 KB for cp1252,
+  76 KB for cp950 (the largest). MSVC 14.44 rejects a single literal over 16,380 bytes (C2026), so each page
+  module's source is emitted as adjacent raw-literal pieces of at most 16,000 chars; C1091 does not fire. A
+  76 KB `.pg` string literal passes the lexer, the four emitters and the four runtimes.
 - **41 pages** (D20): Windows 874, 932, 936, 949, 950, 1250–1258; DOS 437, 720, 737, 775, 850, 852, 855, 857,
   860, 861, 863, 864, 865, 866, 869; ISO-8859-1 to -9, -13 and -15; Johab (1361). That is every page in
   ACadSharp's `$DWGCODEPAGE` map that .NET supports. ISO-8859-10 is the one .NET lacks (B10).
@@ -184,6 +199,10 @@ if !ansi.canEncode(0x0151) { /* write "\U+0151" */ }
 let strict = ansi.withReplacementFallback()    // '?' instead of best-fit
 ```
 
+ACadSharp's hand-written `TextEncoding.Windows1252` (used on the fixed-1252 DWG paths) is exactly
+`codePage(1252)!.withReplacementFallback()`: S9 compared all 256 decodes and 63,488 BMP encodes and found no
+difference, so the port needs no table of its own (B9 closed).
+
 The dispatcher statically imports all 41 pages, so a browser build that wants on-demand loading skips it and
 imports one page module per drawing. The `$DWGCODEPAGE` name map (`ansi_1252` → 1252, fallback 1252) is
 library data, not std.
@@ -202,18 +221,23 @@ serves every class:
 
 ```pg
 attribute DxfCodeValue(codes: i32[], ref: DxfReferenceType = DxfReferenceType.None)
-union DxfValue { F64(f64), I32(i32), I16(i16), Bool(bool), Str(string), Xyz(XYZ), Xy(XY), Color(Color),
-                 Obj(CadObject?) }
+union DxfValue { F64(f: f64), I32(n: i32), I16(n: i16), Bool(b: bool), Str(s: string), Xyz(p: XYZ), Xy(p: XY),
+                 Color(c: Color), Obj(o: CadObject?) }
 
 let lineMap = Meta.members<Line, DxfCodeValue, DxfValue>()
 // List<MetaMember<Line, DxfCodeValue, DxfValue>>, in declaration order
 for m in lineMap {
-  print(m.name + " " + m.attr.codes[0].toString())
-  let v = m.get(line)                        // DxfValue.F64(0.25)
+  print("${m.name} ${m.attr.codes[0]}")
+  let v = m.get(line)                        // F64(0.25)
   let set = m.set                            // null for read-only members
-  if set != null { set!(line, DxfValue.F64(1.0)) }   // a wrong case throws
+  if set != null { set!(line, F64(1.0)) }    // a wrong case throws
 }
 ```
+
+The desugared setters are **block lambdas** (S5): `throw` is a statement, not an expression, so a setter
+extracts the payload through a nullable `match`, then throws at statement level. A case with a **nullable
+payload** (`Obj(o: CadObject?)`) cannot use `null` as the no-match sentinel, so its setter tests the case
+first.
 
 **Matching a member to a case of `V`** (D8, settled in the grilling):
 - A case whose payload type **equals** the member's type wins.
@@ -237,7 +261,8 @@ per-module determinism holds.
 Rejected: a union **synthesized per query** (the union differs per `T`, so the library cannot write one converter
 for ~45 member types, `ANALYSIS.md` A2); a new top type (a scope-line move toward reflection); one list per member
 type (loses the declaration order); a visitor (`Meta.forEachMember`, no stored table — the runner-up). Spike S5
-still ports four ACadSharp classes, now to validate the ergonomics rather than to choose.
+hand-desugared `Line`, `Layer` and the `DimensionLinear` chain, with a generic writer and reader, and printed
+the same 24 lines on all four targets: the ergonomics hold.
 
 **Inherited walk** (D9): `Meta.memberGroups<T, A, V, C>(): List<MetaGroup<T, A, V, C>>`, a separate intrinsic
 because the result type differs and call arguments carry no names (D4). One group per class in `T`'s chain,
@@ -276,10 +301,10 @@ The missing piece was an IR shape:
 | `super.p` (read) | `base.P` | `super.p` | `super(C, self).p` | `parent::p()` (properties are emulated methods) |
 | `super.p = v` | `base.P = v` | `super.p = v` | `super(C, C).p.fset(self, v)` (spike S6) | PHP's existing property-setter stance applies |
 
-- **Gating** (D11): if S6 shows the Python setter form is not faithful, `super.p = v` gets a capability
-  `super:propertySet`, declared unsupported by that manifest, refused only when such a target is configured
-  (the `interfaces:runtimeIdentity` mechanism, `ANALYSIS.md` D8). Mercator builds C# and TS only, so its 21
-  writes (A6) are accepted either way.
+- **No gate** (D11, S6): the Python setter form reaches the property whether it is overridden one level up or
+  defined two levels up, and PHP's `parent::` works in a 3-level chain, a closure and an arrow function, so
+  `super.p = v` is supported on all four targets. Python always spells the two-argument `super(C, …)`:
+  zero-argument `super()` raises `RuntimeError` inside a lambda.
 - **Still refused:** bare `super` as a value (`super_value.pg` stays); `super` in a static member; `super` to
   an abstract member (C# CS0205); a member found nowhere in the base chain; `super.field` on a stored field
   (an inherited field reads through `this`; TS `super.field` would read `undefined`).
@@ -314,9 +339,11 @@ class Line : Entity {
   `List.Sort`, a checked LINQ `Sum` against `.pg`'s wrapping `+`, lazy `Select`, `FirstOrDefault` returning 0
   (`ANALYSIS.md` E4). Written once, the order and number of lambda calls are identical everywhere. The pattern
   is already proven (`extension_generic.pg`).
-- **v1 surface on `List<T>`** (and `Iterable<T>` / `T[]` if spike S2 passes): `map<U>`, `mapNotNull<U>(f: (T)
+- **v1 surface on `List<T>` and `T[]`** (S2: an `Iterable<T>` extension binds neither, so Iterable receivers
+  stay out of v1): `map<U>`, `mapNotNull<U>(f: (T)
   => U?)`, `filter`, `any`, `all`, `firstOrNull`, `lastOrNull`, `countWhere` (not `count(pred)`: it clashes with
-  the `count` property, E7, spike S3), `contains`, `fold`, `sum` / `min` / `max` per numeric type,
+  the `count` property, E7; S3 showed the clash is today a silent miscompile, §3.11), `contains`, `fold`,
+  `sum` / `min` / `max` per numeric type,
   `sortWith(cmp)` (a stable merge sort returning a new list; the comparer returns a negative, zero or positive
   `i32`), `toList`, `toArray`.
   - `mapNotNull` replaces `OfType<T>`/`Cast<T>` (18 + 4 uses), which cannot be generic on TS because there is
@@ -327,8 +354,12 @@ class Line : Entity {
   `remove(x): bool`, `clear`, `count`, `toList()`.
 - **`Queue<T>`**: a `.pg` class over `List<T>` with a head index and compaction (amortised O(1); TS has no
   native queue). `enqueue`, `dequeue(): T?`, `peek(): T?`, `count`, `isEmpty`, `clear`, `toList()`.
-- `Set` is the preferred name if the TS output can spell it without shadowing the global `Set`; otherwise
-  `HashSet` or `OrderedSet` (spike S3). Both live in `std.collections`, emitted once per D21.
+- Named **`Set`** and **`Queue`** (S3: user classes with these names run identically on all four targets, and
+  no manifest emits a global `Set`). Both live in `std.collections`, emitted once per D21.
+- **`map<U>` needs lambda-return inference** (S1): today `U` is not bound from a lambda's return type, for an
+  extension or a free generic function, and explicit call type arguments are refused, so `xs.map(x => "${x}")`
+  fails unless the result is annotated. Sema gains the general rule (bind a type parameter from a lambda body's
+  type), not a `map`-specific one.
 
 ### 3.7 R7 — keep exact `i64`/`u64`; add a checked `i53`
 
@@ -347,15 +378,20 @@ class Line : Entity {
     and `i53`→`i64` widen implicitly), `parse`/`parseHex`/`toHex`, and `Map`/`Set` keys (`IMapKey`).
   - **Bitwise operators and shifts are refused on `i53` in v1:** handles are assembled as `h * 256 + b`, and on
     JS numbers bit operations would need hi/lo shims. The message says to cast to `i64`/`u64`.
-- **Manifest data:** a `scalarType` per target plus a `checkInt53` template per target (TS
-  `Number.isSafeInteger`-based). The Core gains a numeric kind with width 53 and a `checked` flag — data, not a
-  target branch.
+- **Manifest data:** a `scalarType` per target plus a `checkInt53` template per target (TS: a range compare
+  against ±(2⁵³−1); the operands are integers already, so `Number.isSafeInteger`'s integrality test is
+  redundant, and S7 measured it at +20 % in Chrome where the range compare costs nothing measurable). The Core
+  gains a numeric kind with width 53 and a `checked` flag — data, not a target branch.
 - **Spike S7 measures Mercator's pattern** before the type is built, in a browser Worker and in Node: assemble a
   handle from up to 8 bytes as `h * 256 + b`, add or subtract an offset (`DwgStreamReaderBase.cs:985-1001`),
   and a `Map` get and set, several times per entity over 1M entities. The `Map` is keyed with dense handles
   (1..N) plus a few above 2³⁰, so V8's slow path is covered too. Every case runs at least ~200 ms and consumes
   its result (the existing 1M addition lines finish in 1–4 ms and prove nothing). If the gain is marginal, R7
   drops out of P42 (D15's own exit; the PR is not split).
+- **S7 result: R7 stays.** Medians per 1M-entity run: unchecked `number` 1,206 ms (Node) / 650 ms (Chrome
+  Worker), range-checked `number` 1,201 / 498, `bigint` 2,231 / 1,600, `bigint` + `asUintN(64)` 2,522 / 1,648.
+  Run-to-run spread is about ±25 %, so the checked and unchecked `number` rows are equal within noise, and
+  `bigint` costs ~2× (Node) to ~2.5× (Chrome).
 
 ### 3.8 R8 — 800-module builds
 
@@ -458,6 +494,8 @@ as a plain integer (D13). `.pg` adopts C#'s model:
 | `(Color)4` parses as `(Color)` + a stray `4`; a type name passes as a value | §3.10 real enum cast; errors otherwise | conformance + refusal fixtures |
 | `Color.Red \| Color.Blue` calls a nonexistent `Color.bor` on TS | §3.10 native enum bitwise ops | conformance + unit golden |
 | A match no arm fits: three different exceptions, and Python silently takes the last arm (reachable once `(E)n` exists) | §3.10 one `non-exhaustive match` `Error` on every target | conformance program |
+| An extension named like a member of its receiver (`count(pred)` next to the bound `List.count`) is silently dropped on all four targets: sema resolves the extension first (`sema.cpp:4728`), lowering the bound member first (`lower.cpp:1196-1199`), so `xs.count(f)` emits `xs.length` (S3) | Refuse the extension at its declaration, naming the member | refusal fixture |
+| `b[i]` on an extern class ignores its bound `get`/`set` templates (`lower.cpp:1276-1289`, `1355-1390` only consult `indexerTypes_`): TS/Python/PHP emit `b.get(i)` / `b.set(i, v)`, and on TS `Uint8Array.prototype.set` makes `b[0] = 2` a silent no-op (S4) | `Index`/`IndexAssign`/compound assignment use the receiver's bound templates first (no target names) | conformance program |
 
 ## 4. Scope-contract check (PRD §3)
 
@@ -467,7 +505,7 @@ as a plain integer (D13). `.pg` adopts C#'s model:
 | Bit casts | §3.A + §3.D row | Exact for every non-NaN value; NaN payload published as unspecified |
 | `std.encoding` | §3.A, faithful | One algorithm and one table set; .NET is the reference and the oracle |
 | `Meta.members` / `memberGroups` | §3.B refuses runtime reflection; Tier 2 allowed | Resolved at transpile time to constants + lambdas; M6 untouched |
-| `super` | §3.A (inheritance) | Spelled per manifest; refused where not faithful |
+| `super` | §3.A (inheritance) | Spelled per manifest; S6 showed all four targets faithful, so nothing is refused |
 | One constructor | §3.B-style rule | Turns a miscompile into a diagnostic |
 | Sequences, `Set`, `Queue` | §3.A | Written once; identical call sequences |
 | `i53` | §3.C faithful-by-default | Checked identically on every target; no relaxation |
