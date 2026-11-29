@@ -231,6 +231,24 @@ let same = (a == Vec2(1.0, 2.0))    // true: structural equality
 
 `record` copies use a `with { field = … }` expression (C# `with`; TS a generated `with()` method).
 
+**One constructor per class or record** (P42 D12). A second `constructor` is refused at its declaration, naming
+the first one's line (*a class has at most one constructor (line N); use default parameters, or a named
+`static fn` factory*). Overloads become default parameters (an object default is `T? = null` plus `??` in the
+body) or a named factory:
+
+```pg
+class Line : Entity {
+  var start: XYZ
+  var end: XYZ
+  constructor(start: XYZ? = null, end: XYZ? = null) {
+    super()
+    this.start = start ?? XYZ.zero
+    this.end = end ?? XYZ.zero
+  }
+  static fn fromPoints(a: XY, b: XY): Line => Line(XYZ(a.x, a.y, 0.0), XYZ(b.x, b.y, 0.0))
+}
+```
+
 A record's body holds **methods, operators and computed properties only** (and `static fn`s). Its state is
 its positional fields — they alone take part in equality, hashing and `with` on every target — so a body
 field, static or not, is refused (*record 'P' declares a body field 'twice'*): make it a positional field
@@ -472,6 +490,29 @@ union Shape {
 
 `match` over a `union` is **exhaustiveness-checked at compile time** (P3) — a missing case is an error, not
 a fall-through.
+
+**An enum is `i32` underneath** (P42 D22, C#'s model; every target stores it as a plain integer):
+
+- Values must fit `i32`; a negative value is allowed (`ByLayer = -1`), and an implicit one is the previous + 1.
+  Two names may share a value (an alias); a `match` arm for the second name is refused, and an arm for either
+  name covers the other.
+- `(i32)e` and `(E)n` are casts, also spelled `E(n)` / `(E)(n)`. `(E)n` is **unchecked**: an undeclared value is
+  kept and round-trips through `(i32)`. An enum casts only to and from integer types (enum → enum goes through
+  an integer: `(B)((i32)a)`). `E.isDefined(n)` tests whether `n` is a declared value.
+- `| & ^ ~` combine values of the **same** enum and yield it (a flags enum needs no keyword); `|=`, `&=`, `^=`
+  compound. `e.hasFlag(f)` is `(e & f) == f`. Two values of one enum compare with `==`/`!=`/`<`/…; arithmetic
+  needs `(i32)` first. Flag combinations are constants, valid as attribute arguments.
+- An undeclared value reaching a `match` with no `_` arm throws the std `Error` `non-exhaustive match` on every
+  target; a `_` arm on a match that names every case stays legal, for code that guards against unknown values.
+
+```pg
+enum Access { None = 0, Read = 1, Write = 2, Exec = 4 }
+let rw = Access.Read | Access.Write
+let ok = rw.hasFlag(Access.Write)            // true
+let raw = (i32)rw                            // 3
+let back = (Access)(raw & 0xFF)              // unchecked: any i32 is kept
+let known = Access.isDefined(raw)            // false: 3 is a combination, not a declared value
+```
 
 Union values compare **structurally** with `==`/`!=`, as C# compares the case records: the same case with equal
 payloads, a record payload by its own equality, a nested union recursively, and anything else — a class

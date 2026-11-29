@@ -1,0 +1,10 @@
+// REFUSED (P42 D22): a type name is not a value. `let c = Color` used to type as unknown and pass, emitting the
+// enum's name as an expression on every target.
+import "std.io"
+
+enum Color { Red, Green, Blue }
+
+fn main() {
+  let c = Color
+  print(c == Color.Red)
+}

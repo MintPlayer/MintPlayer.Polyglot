@@ -472,6 +472,31 @@ as a plain integer (D13). `.pg` adopts C#'s model:
   keyword, since `.pg` refuses printing an enum and `[Flags]` would change nothing else). They fold as
   constants, so `DxfReferenceType.Handle | DxfReferenceType.Optional` is a valid attribute argument.
   `e.hasFlag(f)` is `(e & f) == f`.
+- **Settled while building slice 1** (each pinned by a test in `PLAN.md` §T):
+  - *Cast spellings.* `(Color)n`, `(Color)(n)` and `Color(n)` are the same cast, as `(i32)x` and `i32(x)` are.
+    `(Name)` is a cast only when the next token is on the same line and starts an operand that cannot
+    continue a parenthesized expression (an identifier, a literal, `this`, `super`, `~`, `await`): C#'s rule
+    without `(` and `!`, so the documented `(f)(x)` call and `(x)!` keep their meaning, and `(Color)(n)` is
+    a call to the enum's name that sema reads as the cast. A value name in cast position (`(n)m`) is an error.
+  - *Only enum ↔ integer.* An enum casts to and from integer types; enum → enum goes through an integer
+    (`(B)((i32)a)`), and a nullable source must be narrowed first. A cast that changes width goes through
+    `i32` (`(u8)e` is `(u8)((i32)e)`, `(E)big` is `(E)((i32)big)`): TS/Python/PHP narrow by the integer
+    types involved, so every target truncates exactly where C#'s unchecked conversion does.
+  - *Negative values.* `ByLayer = -1` is allowed (the value must fit `i32`; the next implicit value is the
+    previous + 1). A `match` gets negative number patterns (`-1 =>`), which `isDefined` also desugars to.
+  - *Operators.* `==`/`!=` and `<`/`<=`/`>`/`>=` take two values of one enum; arithmetic, shifts and unary
+    `-` need an explicit `(i32)`; the compound forms are `|=`, `&=`, `^=`.
+  - *The enum surface is `isDefined` and `hasFlag` only.* Any other method on an enum type or value is an
+    error naming the two. `isDefined` takes an integer that widens into `i32`. `hasFlag` reads its flag twice,
+    so the flag must be re-readable (a constant, a name, a field, or `| & ^ ~` over those); a call is refused
+    with "hoist this expression into a local first". An extension named `hasFlag` on an enum is refused (S3a).
+  - *Aliases.* Two names of one value (`Default = ByDIPs` in ACadSharp) are one case: an arm for the second
+    name is refused (C# rejects it, CS8510), and an arm for either name covers the other for exhaustiveness.
+    A repeated arm is refused the same way. `isDefined` lists each value once.
+  - *Undeclared cases.* `Color.Purple` on an enum without that case is an error; it used to pass and emit a
+    read of a missing member.
+  - *Attribute arguments.* A flag combination renders as the expression (`(Access.Read | Access.Write)`), not
+    a folded number, so a pass-through attribute reads like the source.
 - **Miscompiles fixed:** a cast to a type that is neither a scalar nor an enum is an error (today `(Color)4`
   parses as the expression `(Color)` plus a stray statement `4`, on every target); a type name used as a value
   is an error; an enum's bitwise operator lowers as an integer operator, not through the user-operator path
@@ -496,6 +521,9 @@ as a plain integer (D13). `.pg` adopts C#'s model:
 | A match no arm fits: three different exceptions, and Python silently takes the last arm (reachable once `(E)n` exists) | §3.10 one `non-exhaustive match` `Error` on every target | conformance program |
 | An extension named like a member of its receiver (`count(pred)` next to the bound `List.count`) is silently dropped on all four targets: sema resolves the extension first (`sema.cpp:4728`), lowering the bound member first (`lower.cpp:1196-1199`), so `xs.count(f)` emits `xs.length` (S3) | Refuse the extension at its declaration, naming the member | refusal fixture |
 | `b[i]` on an extern class ignores its bound `get`/`set` templates (`lower.cpp:1276-1289`, `1355-1390` only consult `indexerTypes_`): TS/Python/PHP emit `b.get(i)` / `b.set(i, v)`, and on TS `Uint8Array.prototype.set` makes `b[0] = 2` a silent no-op (S4) | `Index`/`IndexAssign`/compound assignment use the receiver's bound templates first (no target names) | conformance program |
+| Found while building slice 1: `Meta.member` on a record's **positional field** lowers to `null` (lowering searched only the body members) | Lowering searches the positional fields first | conformance program |
+| Found while building slice 1: a compound assignment through a **user** indexer evaluates an impure index twice (`g[next()] += 1` → `g.set(next(), g.get(next()) + 1)`; sema only requires a simple receiver) | The indices are evaluated once first, as for every other compound target | conformance program |
+| Found while building slice 1: an undeclared enum case (`Color.Purple`) passes sema; two arms for one enum value (an alias, or a repeated name) pass sema and fail the C# compile (CS8510) | Errors at the source (§3.10) | unit |
 
 ## 4. Scope-contract check (PRD §3)
 

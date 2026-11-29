@@ -39,6 +39,8 @@ int main() {
     run_wave2_coverage();
     run_p40_outputs();
     run_p41_determinism();
+    run_p42_ctor();
+    run_p42_enums();
 
     if (g_failures == 0) {
         std::cout << "\nAll tests passed.\n";

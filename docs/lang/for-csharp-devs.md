@@ -99,8 +99,14 @@ and is refused), construction never uses `new`, and operators are **named method
 | Polyglot | C# |
 |---|---|
 | `enum Direction { North, East, South, West }` | `enum` — constants only |
-| `enum HttpCode { Ok = 200, NotFound = 404 }` | explicit values allowed |
+| `enum HttpCode { Ok = 200, NotFound = 404 }` | explicit values allowed (`i32`; negatives too) |
+| `(i32)e`, `(Color)n` / `Color(n)` | the same casts, unchecked as in C# |
+| `a \| b`, `a & ~b`, `m \|= f`, `e.hasFlag(f)` | a `[Flags]` enum's operators and `HasFlag` (no attribute needed) |
+| `Color.isDefined(n)` | `Enum.IsDefined(typeof(Color), n)` |
 | `union Shape { Circle(r: f64) Rect(w: f64, h: f64) Empty }` | abstract `record Shape` + sealed case records |
+
+An enum is `i32` underneath, as in C#. An undeclared value reaching a `match` with no `_` arm throws
+`non-exhaustive match`. Any other `Enum` member (`ToString`, `Parse`, `GetValues`) has no equivalent.
 
 Data-carrying variants are a `union` (an ADT), never an enum. `match` over a union is
 **exhaustiveness-checked at compile time** — a missing case is an error, unlike a C# `switch`
@@ -128,7 +134,7 @@ open class Shape { open fn area(): f64 => 0.0 }
 
 class Disk : Shape {
   let r: f64
-  init(r: f64) { this.r = r }          // constructor is `init`
+  constructor(r: f64) { this.r = r }   // ONE constructor per class
   override fn area(): f64 => 3.141592653589793 * this.r * this.r
 }
 
@@ -140,7 +146,7 @@ record Version(major: i32, minor: i32) : Comparable<Version> {
 
 | Polyglot | C# |
 |---|---|
-| `init(...)` / `super(msg)` | constructor / `base(msg)` |
+| `constructor(...)` / `super(msg)` | constructor / `base(msg)` — **one per class**: overloads become default parameters (`T? = null` plus `??` for an object) or a named `static fn` factory |
 | `open class` / `open fn` | non-`sealed` class / `virtual` method — **sealed/non-virtual is the default** |
 | `override` | `override` — but also **required when implementing an interface** (Kotlin's rule) |
 | `class Disk : Shape, Disposable` | one base class + interfaces, all after `:` |

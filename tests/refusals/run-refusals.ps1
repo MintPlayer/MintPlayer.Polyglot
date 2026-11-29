@@ -216,6 +216,15 @@ $cases = [ordered]@{
     "self_compare.pg"           = @("compares a value with itself", "Math.isNaN")
     "eq_without_hash.pg"        = @("'Money' declares a custom", "equal values must hash equally")
     "unknown_operator.pg"       = @("'frob' is not an operator")
+    # --- P42 (issue #83) slice 1 ---
+    "ctor_two_ctors.pg"         = @("a class has at most one constructor (line 8)", "use default parameters, or a named")
+    "ctor_two_ctors_record.pg"  = @("a class has at most one constructor (line 6)")
+    "meta_member_inherited.pg"  = @("is exact-type; 'layer' is declared on 'Entity': query 'Entity', or use", "Meta.memberGroups")
+    "cast_to_class.pg"          = @("cannot cast to class 'Line'; use 'as'")
+    "type_name_as_value.pg"     = @("'Color' is an enum type, not a value", "cast an integer ('(Color)n')")
+    "enum_bitwise_mixed.pg"     = @("found 'Color' and 'Size'", "found 'Color' and 'i32'")
+    "extension_member_collision.pg" = @("extension 'List.count' collides with the member 'count' of 'List<T>'",
+                                        "extension 'Box.size' collides with the member 'size' of 'Box'")
 }
 
 foreach ($fx in $cases.Keys) {

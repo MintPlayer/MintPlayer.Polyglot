@@ -1,6 +1,7 @@
 #include "mintplayer/polyglot/lower.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cctype>
 #include <functional>
 #include <unordered_map>
@@ -287,11 +288,14 @@ public:
                 }
                 return out + "\"";
             }
-            case ExprKind::Unary:
-                return "-" + (v.lhs ? constAttrText(*v.lhs) : std::string());
+            case ExprKind::Unary: // `-5`, or P42 D22's `~Flags.A` (every target spells `~` on an integer)
+                return v.text + (v.lhs ? constAttrText(*v.lhs) : std::string());
             case ExprKind::Member: // enum member — the plugin's enumMemberOp spells the accessor
                 if (v.lhs) return v.lhs->text + spell_.enumMemberOp + v.text;
                 return "";
+            case ExprKind::Binary: // P42 D22: an enum flag combination; `| & ^` are spelled alike on every target
+                return "(" + (v.lhs ? constAttrText(*v.lhs) : std::string()) + " " + v.text + " " +
+                       (v.rhs ? constAttrText(*v.rhs) : std::string()) + ")";
             case ExprKind::ListLit: { // array of consts — the plugin's constArray delimiters
                 std::string items;
                 for (const auto& el : v.args) {
@@ -619,6 +623,12 @@ private:
         m.staticFieldInitIsLiteral = it->second.initIsLiteral;
     }
     std::unordered_map<std::string, std::unordered_set<std::string>> enumCases_;
+    // Does an operator on a value of this type route to a user operator member (P37 C)? Not for a scalar, and
+    // not for an enum (P42 D22): its `| & ^ ~`, comparisons and `|=` are the integer operators on every target —
+    // TS used to look `|` up in its opMethod table and emit `Color.bor(…)`.
+    bool routesUserOperators(const std::string& n) const {
+        return !isPrimitiveTypeName(n) && n != "unit" && !enumCases_.count(n);
+    }
     std::unordered_map<std::string, std::string> caseUnion_;                       // case -> union
     std::unordered_map<std::string, std::vector<std::string>> caseFields_;         // case -> field names
     std::unordered_map<std::string, std::unordered_set<std::string>> unionCases_;  // union -> case names
@@ -836,6 +846,7 @@ private:
                     break;
                 }
                 case MemberKind::Constructor:
+                    assert(!ic.hasInit && "sema refuses a second constructor (P42 D12)");
                     ic.hasInit = true;
                     beginBody(); // P41 D1: the constructor (params' defaults + superArgs + initBody) is one body
                     for (const auto& p : mem.params) ic.initParams.push_back(irParam(p));
@@ -1030,7 +1041,7 @@ private:
                 // P37 C (#62): a user-typed operand routes to its neg/bnot operator on method-form targets.
                 const TypeRef& ot = e.lhs->type;
                 if (ot.kind == TypeRef::Kind::Named && !ot.name.empty())
-                    u->operandIsUserType = !isPrimitiveTypeName(ot.name) && ot.name != "unit";
+                    u->operandIsUserType = routesUserOperators(ot.name);
                 return u;
             }
             case ExprKind::Await:     return std::make_unique<ir::Await>(e.pos, e.type, expr(*e.lhs));
@@ -1100,7 +1111,7 @@ private:
                 if (!rhsIsNullLit && e.lhs->type.kind == TypeRef::Kind::Named && !e.lhs->type.name.empty()) {
                     const std::string& ln = e.lhs->type.name;
                     b->lhsIsRecord = recordNames_.count(ln) != 0;
-                    b->lhsIsUserType = !isPrimitiveTypeName(ln) && ln != "unit";
+                    b->lhsIsUserType = routesUserOperators(ln);
                     b->lhsIsUnion = unionCases_.count(ln) != 0;   // #57: structural `==` over union cases
                     b->lhsHasUserEq = userEqTypes_.count(ln) != 0; // #49: user `operator fn eq` wins
                 }
@@ -1278,6 +1289,11 @@ private:
                 // element type sema resolved onto the node; `receiverHasIndexer` marks a user `operator fn
                 // get` receiver (a target without `[]` overloading emits `recv.get(a, b)`). Every subscript
                 // arg is carried in declaration order (issue #42); a bare `recv[]` degrades to a single `0`.
+                // P42 S4: an extern class's `operator fn get` is a bound template (`$this[$0]`): fill it, as a bound
+                // method call does. The user-indexer path below spelled `b.get(i)` on TS/Python/PHP.
+                if (e.lhs->type.kind == TypeRef::Kind::Named)
+                    if (const BindingEntry* get = findBinding(e.lhs->type.name, "get"))
+                        return makeBound(e.type, e.pos, e.lhs.get(), *get, &e.args);
                 auto ix = std::make_unique<ir::Index>(e.pos, e.type, expr(*e.lhs));
                 if (!e.args.empty())
                     for (const auto& a : e.args) ix->indices.push_back(expr(*a));
@@ -1349,6 +1365,7 @@ private:
                 return let;
             }
             case StmtKind::Assign: {
+                if (auto bound = boundIndexWrite(s)) return bound;
                 // A plain write `recv[a, b] = v` through a USER indexer lowers to an IndexAssign so each
                 // target renders it its own way (C# native subscript-set vs a `set(...)` method call). A
                 // native collection write (`xs[i] = v`, no user indexer) or a compound op stays an Assign.
@@ -1367,15 +1384,19 @@ private:
                 // USER type (operator-method routing: C# native operator, TS static-on-type, Python
                 // dunder) or sits behind a USER indexer (which has no native `[...] op=` on any
                 // method-form target — it needs the get+set pair even for scalar elements). Sema
-                // restricts the target to pure bases, so re-lowering the read side is single-eval-safe.
+                // restricts the target to a simple receiver; P42: a user indexer's INDICES may still have
+                // effects (`g[next()] += 1` called next() twice), so they are evaluated once first
+                // (hoistTargetParts, the compound rule the bound-indexer path uses too).
                 const bool userTypedTarget = s.op != "=" && s.op != "??=" && s.target &&
                     s.target->type.kind == TypeRef::Kind::Named && !s.target->type.name.empty() &&
-                    !isPrimitiveTypeName(s.target->type.name) && s.target->type.name != "unit";
+                    routesUserOperators(s.target->type.name);
                 const bool userIndexerTarget = s.op != "=" && s.op != "??=" && s.target &&
                     s.target->kind == ExprKind::Index && s.target->lhs &&
                     s.target->lhs->type.kind == TypeRef::Kind::Named &&
                     indexerTypes_.count(s.target->lhs->type.name) != 0;
                 if (userTypedTarget || userIndexerTarget) {
+                    const std::vector<const Expr*> hoisted =
+                        userIndexerTarget ? hoistTargetParts(s) : std::vector<const Expr*>{};
                     const std::string binOp = s.op.substr(0, s.op.size() - 1);
                     auto read = expr(*s.target);
                     auto rhs = expr(*s.value);
@@ -1387,6 +1408,7 @@ private:
                         ia->receiver = expr(*s.target->lhs);
                         for (const auto& a : s.target->args) ia->indices.push_back(expr(*a));
                         ia->value = std::move(b);
+                        for (const Expr* p : hoisted) evalOnce_.erase(p);
                         return ia;
                     }
                     return std::make_unique<ir::Assign>(s.pos, expr(*s.target), "=", std::move(b));
@@ -1613,6 +1635,37 @@ private:
         return node;
     }
 
+    // P42 S4: a write through an extern class's bound `operator fn set` (`$this[$0] = $1`, Python
+    // `$this.__setitem__($0, $1)`) fills that template on every target. It used to take the user-indexer path,
+    // which spells `b.set(i, v)` on TS/Python/PHP — on TS that is `Uint8Array.prototype.set`, a silent no-op or
+    // a RangeError. A compound `b[i] op= v` is `set(i, get(i) op v)`, with the receiver and indices evaluated
+    // once (hoistTargetParts, the compound rule). Null when the target is not such an element.
+    ir::StmtPtr boundIndexWrite(const Stmt& s) {
+        if (s.op == "??=" || !s.target || s.target->kind != ExprKind::Index || !s.target->lhs ||
+            s.target->lhs->type.kind != TypeRef::Kind::Named)
+            return nullptr;
+        const BindingEntry* set = findBinding(s.target->lhs->type.name, "set");
+        if (!set) return nullptr;
+        const bool compound = s.op != "=";
+        std::vector<const Expr*> hoisted = compound ? hoistTargetParts(s) : valueFirstHoist(s);
+        auto b = std::make_unique<ir::Bound>(s.pos, namedType("unit"));
+        b->receiver = expr(*s.target->lhs);
+        for (const auto& a : s.target->args) b->args.push_back(expr(*a));
+        ir::ExprPtr value;
+        if (compound) {
+            auto read = expr(*s.target); // the bound `get` (the Index case), over the same hoisted parts
+            value = std::make_unique<ir::Binary>(s.pos, s.target->type, s.op.substr(0, s.op.size() - 1),
+                                                 std::move(read), expr(*s.value));
+        } else {
+            value = expr(*s.value);
+        }
+        for (const Expr* p : hoisted) evalOnce_.erase(p);
+        b->args.push_back(std::move(value));
+        for (const auto& arm : *set->arms)
+            if (arm.target == target_) { b->tmpl = arm.code; b->preludeKeys = arm.preludeKeys; }
+        return std::make_unique<ir::ExprStmt>(s.pos, std::move(b));
+    }
+
     ir::StmtPtr expandCompound(const Stmt& s) {
         std::vector<const Expr*> hoisted = hoistTargetParts(s);
         const Expr& t = *s.target;
@@ -1732,7 +1785,13 @@ private:
                 return nullptr;
             };
             for (const auto& c : unit_->classes) if (c.name == tn) attrs = memberAttrs(c.members);
-            for (const auto& r : unit_->records) if (r.name == tn && !attrs) attrs = memberAttrs(r.members);
+            // P42 D10: a record's positional fields are members too (sema resolves them); they used to lower
+            // to `null` because only the body members were searched.
+            for (const auto& r : unit_->records) {
+                if (r.name != tn || attrs) continue;
+                for (const auto& f : r.fields) if (f.name == mem) attrs = &f.attributes;
+                if (!attrs) attrs = memberAttrs(r.members);
+            }
         } else {
             for (const auto& c : unit_->classes) if (c.name == tn) attrs = &c.attributes;
             for (const auto& r : unit_->records) if (r.name == tn) attrs = &r.attributes;

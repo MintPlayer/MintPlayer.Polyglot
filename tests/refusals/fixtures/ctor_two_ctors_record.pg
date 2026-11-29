@@ -1,0 +1,15 @@
+// REFUSED (P42 D12): the one-constructor rule holds in a record too; the second constructor is refused at its
+// declaration, naming the first one's line.
+import "std.io"
+
+record P(x: i32) {
+  constructor(a: i32) {
+  }
+  constructor() {
+  }
+  fn twice(): i32 => this.x * 2
+}
+
+fn main() {
+  print(P(4).twice())
+}

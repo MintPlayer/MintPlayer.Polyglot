@@ -1020,7 +1020,7 @@
                     ""
                   ]
                 ],
-                "else": ", _ => throw new global::System.InvalidOperationException()"
+                "else": ", _ => throw new global::System.Exception(\"non-exhaustive match\")"
               }
             },
             " }"

@@ -1,0 +1,16 @@
+// P42 D10: `Meta.member` on a record's positional field. Sema resolved it, but lowering searched only the
+// record's body members, so the query silently lowered to `null` on every target.
+import "std.io"
+
+attribute Code(n: i32)
+
+record Vertex([Code(10)] x: f64, [Code(20)] y: f64, w: f64) {
+  [Code(42)] fn len(): f64 => this.x + this.y
+}
+
+fn main() {
+  print(Meta.member<Vertex, Code>("x")?.n ?? -1)     // 10
+  print(Meta.member<Vertex, Code>("y")?.n ?? -1)     // 20
+  print(Meta.member<Vertex, Code>("w") == null)      // true: no attribute
+  print(Meta.member<Vertex, Code>("len")?.n ?? -1)   // 42: a body member still resolves
+}

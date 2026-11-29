@@ -1,0 +1,22 @@
+// REFUSED (P42 D22): `(Name)x` parses as a cast when an operand follows on the same line, and a cast converts
+// between scalars and enums only. A class is tested with `as`, a checked conversion that yields null on failure.
+import "std.io"
+
+open class Entity {
+  var id: i32
+  constructor(id: i32) {
+    this.id = id
+  }
+}
+
+class Line : Entity {
+  constructor(id: i32) {
+    super(id)
+  }
+}
+
+fn main() {
+  let x: Entity = Line(1)
+  let l = (Line)x
+  print(l.id)
+}

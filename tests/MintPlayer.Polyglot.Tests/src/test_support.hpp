@@ -174,3 +174,5 @@ void run_routing_origin();    // P30 slices 7-8, P38 s3/s8, issues #29 #33-#36
 void run_wave2_coverage();    // wave 2 (G42-G48), P39
 void run_p40_outputs();       // P40 slices 10-12
 void run_p41_determinism();   // P41 (issue #76) D5/D8: per-body temps, byte-identical modules across roots
+void run_p42_ctor();          // P42 (issue #83) slice 1, D12: one constructor per class
+void run_p42_enums();         // P42 (issue #83) slice 1, D22: enums are i32 underneath

@@ -66,6 +66,7 @@
       "pgF32": "def _pg_f32(x):\n    # round a double to the nearest f32 (an out-of-range value becomes an infinity, as C# float.Parse does)\n    import ctypes\n    return ctypes.c_float(x).value\n",
       "idiv": "def _pg_idiv(a, b):\n    q = a // b\n    return q + 1 if (q < 0 and q * b != a) else q\ndef _pg_irem(a, b):\n    return a - _pg_idiv(a, b) * b\n",
       "pgFail": "def _pg_fail(at):\n    raise builtins.TypeError(\"null-assert failed (\" + at + \")\")\n",
+      "pgNoMatch": "def _pg_no_match():\n    # a match no arm fits (an undeclared enum value): the std Error, as on every target (P42 D22)\n    raise builtins.Exception(\"non-exhaustive match\")\n",
       "fstr": "def _pg_str(x):\n    if x is None:\n        return \"null\"\n    if builtins.isinstance(x, builtins.bool):\n        return \"true\" if x else \"false\"\n    if not builtins.isinstance(x, builtins.float):\n        return builtins.str(x)\n    if x != x:\n        return \"NaN\"\n    if x in (builtins.float(\"inf\"), builtins.float(\"-inf\")):\n        return \"Infinity\" if x > 0 else \"-Infinity\"\n    if x == 0:\n        return \"0\"\n    s = builtins.repr(x)\n    neg = s[0] == \"-\"\n    if neg:\n        s = s[1:]\n    m, _, e = s.partition(\"e\")\n    i, _, f = m.partition(\".\")\n    d = (i + f).lstrip(\"0\")\n    n = builtins.len(i) + (builtins.int(e) if e else 0) - (builtins.len(i) + builtins.len(f) - builtins.len(d))\n    d = d.rstrip(\"0\")\n    k = builtins.len(d)\n    if k <= n <= 21:\n        r = d + \"0\" * (n - k)\n    elif 0 < n <= 21:\n        r = d[:n] + \".\" + d[n:]\n    elif -6 < n <= 0:\n        r = \"0.\" + \"0\" * -n + d\n    else:\n        r = d[0] + (\".\" + d[1:] if k > 1 else \"\") + \"e\" + (\"+\" if n >= 1 else \"-\") + builtins.str(builtins.abs(n - 1))\n    return \"-\" + r if neg else r\n",
       "pgAbsent": "_PG_ABSENT = builtins.object()  # Map.remove's pop sentinel: never a stored value\n",
       "pgAscii": "_PG_UPPER = builtins.str.maketrans(\"abcdefghijklmnopqrstuvwxyz\", \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\")\n_PG_LOWER = builtins.str.maketrans(\"ABCDEFGHIJKLMNOPQRSTUVWXYZ\", \"abcdefghijklmnopqrstuvwxyz\")\n"
@@ -75,6 +76,7 @@
       "fdiv": ["pyBuiltins"],
       "pgInt": ["pyBuiltins"],
       "pgFail": ["pyBuiltins"],
+      "pgNoMatch": ["pyBuiltins"],
       "fstr": ["pyBuiltins"],
       "pgAbsent": ["pyBuiltins"],
       "pgAscii": ["pyBuiltins"]
@@ -3077,7 +3079,24 @@
           "fold": {
             "list": "node.arms",
             "seed": {
-              "call": "pyArmValue"
+              "case": {
+                "when": [
+                  [
+                    { "eq": ["node.hasCatchAll", "true"] },
+                    { "call": "pyArmValue" }
+                  ]
+                ],
+                "else": {
+                  "tmpl": [
+                    { "call": "pyArmValue" },
+                    " if ",
+                    { "call": "pyArmCond" },
+                    " else ",
+                    { "fn": "require", "args": ["pgNoMatch"] },
+                    "_pg_no_match()"
+                  ]
+                }
+              }
             },
             "each": {
               "tmpl": [

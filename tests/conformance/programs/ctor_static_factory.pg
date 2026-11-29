@@ -1,0 +1,21 @@
+// P42 T5.2 (D12): a same-arity overload (`Color(i16 index)` vs `Color(i32 trueColor)` in ACadSharp) cannot be
+// told apart by default parameters, so it becomes a named `static fn` factory over the one constructor.
+import "std.io"
+
+class Color {
+  let index: i32
+  let rgb: i32
+  constructor(index: i32, rgb: i32 = -1) {
+    this.index = index
+    this.rgb = rgb
+  }
+  static fn fromIndex(index: i32): Color => Color(index)
+  static fn fromRgb(r: i32, g: i32, b: i32): Color => Color(-1, r * 65536 + g * 256 + b)
+  fn describe(): string => if this.rgb >= 0 { "rgb ${this.rgb}" } else { "index ${this.index}" }
+}
+
+fn main() {
+  print(Color.fromIndex(7).describe())
+  print(Color.fromRgb(1, 2, 3).describe())
+  print(Color(256).describe())
+}

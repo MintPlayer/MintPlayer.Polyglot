@@ -563,6 +563,9 @@ private:
             c.pos = peek().pos;
             c.name = expect(TokKind::Identifier, "an enum case name").text;
             if (accept(TokKind::Assign)) {
+                // P42 D22: a negative value too (`ByLayer = -1`); sema checks the value fits i32.
+                bool negative = false;
+                if (at(TokKind::Minus) && peek(1).kind == TokKind::IntLit) { advance(); negative = true; }
                 if (at(TokKind::IntLit)) {
                     // Guarded parse (G42): a bare std::stoll would THROW std::out_of_range on a >2^63
                     // literal and abort the whole process — diagnose instead.
@@ -572,7 +575,7 @@ private:
                     const long long v = std::strtoll(vt.text.c_str(), &end, 0);
                     if (errno == ERANGE || end == vt.text.c_str() || *end != '\0')
                         diags_.error(vt.pos, "enum value '" + vt.text + "' is not a plain integer that fits in 64 bits");
-                    else { c.hasValue = true; c.value = v; }
+                    else { c.hasValue = true; c.value = negative ? -v : v; }
                 }
                 else error("expected an integer enum value");
             }
@@ -1283,10 +1286,33 @@ private:
         }
     }
     // A primitive-type cast `(i64)expr`: primitive type names are reserved (never variables), so this is
-    // unambiguous. (User-type/downcast forms — with the classic C `(a)-b` ambiguity — are a later step.)
+    // unambiguous.
+    // P42 D22: `(Name)expr` too (an enum cast `(Color)4`; it used to parse as `(Color)` plus a stray statement
+    // `4`). C#'s rule settles the `(a) - b` ambiguity: a cast only when the token after `)` begins an operand
+    // and cannot continue an expression — so `-`, `+`, `[`, `.` and the postfix `!` keep `(a)` a parenthesized
+    // value. Unlike C#, a `(` keeps it one too: `(twice)(4)` calls a function value (P40 review r5), and sema
+    // turns `(Color)(n)` — the same call node as `Color(n)` — into the cast, as it does for `i32(n)`.
+    // The operand must start on the `)`'s own line: statements are not separated by a token, so
+    // `let y = (x)` followed by a line starting with a name stays two statements. Sema refuses a target that
+    // is not a scalar or an enum, and says so when `Name` is a value (`(x) y`).
     bool isCastAhead() const {
-        return at(TokKind::LParen) && isPrimitiveTypeName(peek(1)) &&
-               peek(2).kind == TokKind::RParen && beginsExpr(peek(3).kind);
+        if (!at(TokKind::LParen) || peek(2).kind != TokKind::RParen) return false;
+        if (isPrimitiveTypeName(peek(1))) return beginsExpr(peek(3).kind);
+        // `is`/`as` are contextual infix keywords: `(x) is Foo` stays a test on a parenthesized value.
+        const Token& next = peek(3);
+        if (next.kind == TokKind::Identifier && (next.text == "is" || next.text == "as")) return false;
+        return peek(1).kind == TokKind::Identifier && next.pos.line == peek(2).pos.line &&
+               beginsCastOperand(next.kind);
+    }
+    static bool beginsCastOperand(TokKind k) {
+        switch (k) {
+            case TokKind::Identifier: case TokKind::IntLit: case TokKind::FloatLit: case TokKind::CharLit:
+            case TokKind::StringLit: case TokKind::InterpStart: case TokKind::KwTrue: case TokKind::KwFalse:
+            case TokKind::KwNull: case TokKind::KwThis: case TokKind::KwSuper: case TokKind::Tilde:
+            case TokKind::KwAwait:
+                return true;
+            default: return false;
+        }
     }
     ExprPtr parseCast() {
         auto p = peek().pos;
@@ -1406,6 +1432,19 @@ private:
             case TokKind::KwNull:
                 pat.kind = PatKind::Literal;
                 pat.literal = parsePrimary();
+                return pat;
+            case TokKind::Minus: // P42 D22: a negative number (`-1 =>`) — enum values may be negative, and
+                                 // `E.isDefined(n)` desugars to a match over them in this same shape
+                if (peek(1).kind == TokKind::IntLit || peek(1).kind == TokKind::FloatLit) {
+                    pat.kind = PatKind::Literal;
+                    auto neg = mk(ExprKind::Unary, advance().pos);
+                    neg->text = "-";
+                    neg->lhs = parsePrimary();
+                    pat.literal = std::move(neg);
+                    return pat;
+                }
+                error("expected a pattern");
+                pat.kind = PatKind::Wildcard;
                 return pat;
             default:
                 error("expected a pattern");

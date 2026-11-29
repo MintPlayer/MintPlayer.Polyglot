@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <deque>
 #include <set>
@@ -1062,6 +1063,9 @@ private:
     std::unordered_map<std::string, std::string> unionCaseOwner_; // case name -> union type
     std::unordered_map<std::string, std::vector<std::string>> unionAllCases_; // union -> all case names
     std::unordered_map<std::string, std::vector<std::string>> enumAllCases_;  // enum  -> all case names
+    // P42 D22: enum -> each case's value, in declaration order (C#'s rule: an implicit value is the previous + 1,
+    // starting at 0 — the same computation lowering does). `E.isDefined(n)` desugars over these.
+    std::unordered_map<std::string, std::vector<long long>> enumValues_;
     std::unordered_map<std::string, FnSig> extensions_;        // "RecvType.method" -> extension sig
     std::unordered_set<std::string> genericsInScope_;
     std::unordered_set<std::string> declaredTypeParams_; // every type-param name any declaration introduces
@@ -1498,7 +1502,17 @@ private:
     }
     void addMembers(TypeInfo& ti, const std::vector<Member>& members) {
         std::unordered_set<std::string> methodNames;
+        const Member* firstCtor = nullptr;
         for (const auto& m : members) {
+            // P42 D12: one constructor per class. Lowering used to concatenate every constructor's parameters
+            // and body into one `init` — a silent miscompile. Default parameters and named `static fn`
+            // factories cover the overloads; refuse the second constructor at its declaration.
+            if (m.kind == MemberKind::Constructor) {
+                if (firstCtor)
+                    diags_.error(m.pos, "a class has at most one constructor (line " + std::to_string(firstCtor->pos.line) +
+                                            "); use default parameters, or a named `static fn` factory");
+                else firstCtor = &m;
+            }
             // #53: member overloading is not supported (top-level `fn` overloading is — PRD §3.A). A second
             // same-named method used to silently shadow the first and surface a misleading call-site arity
             // error; refuse it at the DECLARATION site instead.
@@ -1507,7 +1521,7 @@ private:
                                             "overloading for top-level functions only, not members (PRD §3.A); "
                                             "give the overloads distinct names");
             ti.members.push_back(memberInfo(m));
-            if (m.kind == MemberKind::Constructor) { ti.hasCtor = true; ti.ctorRequired = requiredCount(m.params); for (const auto& p : m.params) ti.ctorParams.push_back(p.type); }
+            if (m.kind == MemberKind::Constructor && firstCtor == &m) { ti.hasCtor = true; ti.ctorRequired = requiredCount(m.params); for (const auto& p : m.params) ti.ctorParams.push_back(p.type); }
         }
     }
     static void collectBaseNames(const std::vector<TypeRef>& bases, TypeInfo& ti) {
@@ -1563,8 +1577,20 @@ private:
                 unionAllCases_[d.name].push_back(c.name);
             }
         }
-        for (const auto& d : u.enums)
-            for (const auto& c : d.cases) enumAllCases_[d.name].push_back(c.name);
+        for (const auto& d : u.enums) {
+            long long next = 0;
+            for (const auto& c : d.cases) {
+                enumAllCases_[d.name].push_back(c.name);
+                // P42 D22: an enum is i32 underneath (C#'s default), so every value — explicit, or implicit as the
+                // previous + 1 — must fit; TS/Python/PHP would otherwise hold a value C# cannot declare.
+                const long long v = c.hasValue ? c.value : next;
+                if (v < INT32_MIN || v > INT32_MAX)
+                    diags_.error(c.pos, "the value " + std::to_string(v) + " of '" + d.name + "." + c.name +
+                                            "' does not fit i32 — an enum is i32 underneath");
+                enumValues_[d.name].push_back(v);
+                next = v + 1;
+            }
+        }
         for (const auto& fn : u.functions) { // collect overload sets; an `actual` is an impl, not a signature
             if (!fn.actualTarget.empty()) continue;
             FnSig sig; for (const auto& p : fn.params) sig.params.push_back(p.type); sig.result = fn.returnType;
@@ -1646,6 +1672,17 @@ private:
         for (const auto& e : u.extensions) {
             std::string key = e.receiver.name + "." + e.name;
             if (extensions_.count(key)) diags_.error(e.pos, "duplicate extension '" + key + "'");
+            // P42 S3a: an extension named like a member of its receiver (a field, property, method or bound extern
+            // member, inherited ones included) could never run: sema resolved the call to the extension and
+            // lowering to the member, so `xs.count(f)` emitted `xs.length` and dropped `f` on all four targets.
+            // Refused here, at the declaration, so the two passes cannot disagree.
+            if (std::string owner = memberOwner(e.receiver.name, e.name); !owner.empty())
+                diags_.error(e.pos, "extension '" + key + "' collides with the member '" + e.name + "' of '" +
+                                        (owner == e.receiver.name ? showTy(e.receiver) : owner) +
+                                        "'; give the extension another name");
+            else if (enumNames_.count(e.receiver.name) && e.name == "hasFlag")
+                diags_.error(e.pos, "extension '" + key + "' collides with the member 'hasFlag' every enum value has; "
+                                    "give the extension another name");
             FnSig sig; for (const auto& p : e.params) sig.params.push_back(p.type); sig.result = e.returnType;
             sig.required = requiredCount(e.params); // P40 slice 7: trailing defaults are filled at the call
             sig.receiver = e.receiver;
@@ -1662,6 +1699,15 @@ private:
         for (const auto& m : it->second.members) if (m.name == name) return &m;
         for (const auto& base : it->second.bases) if (const MemberInfo* m = findMember(base, name)) return m; // inherited
         return nullptr;
+    }
+    // The type in `typeName`'s chain that declares `name` (the type itself first, then its bases), or "" when none
+    // does. P42 D10: `Meta.member` is exact-type, and this names the base to query instead.
+    std::string memberOwner(const std::string& typeName, const std::string& name) const {
+        auto it = types_.find(typeName);
+        if (it == types_.end()) return {};
+        for (const auto& m : it->second.members) if (m.name == name) return typeName;
+        for (const auto& base : it->second.bases) if (std::string o = memberOwner(base, name); !o.empty()) return o;
+        return {};
     }
     const TypeInfo* typeInfoOf(const std::string& name) const {
         auto it = types_.find(name);
@@ -2629,6 +2675,13 @@ private:
     // (P40 review r3): for most operators it converts into the slot, but a shift's COUNT is always an i32
     // (the binary rule, G4) — converting it into an i64 slot emitted C# `h <<= 3L`, CS0019.
     void checkCompoundValue(Stmt& s, const TypeRef& slot, const std::string& ctx) {
+        if (isEnumTy(slot) && s.op != "=" && s.op != "??=") { // P42 D22: only `|= &= ^=` apply to an enum
+            const std::string bin = s.op.substr(0, s.op.size() - 1);
+            if (bin != "|" && bin != "&" && bin != "^") {
+                diags_.error(s.pos, "'" + s.op + "' is not defined on enum '" + slot.name + "'; convert it with '(i32)'");
+                return;
+            }
+        }
         if (s.op == ">>>=") { // refused like the binary `>>>` (see checkBinary)
             diags_.error(s.pos, "'>>>=' (unsigned shift) is not supported — the targets disagree on its result "
                                 "type; shift an unsigned value with '>>=' instead");
@@ -3393,16 +3446,33 @@ private:
             case ExprKind::IntLit: case ExprKind::FloatLit: case ExprKind::StringLit: case ExprKind::BoolLit:
                 return true;
             case ExprKind::Unary:
+                if (e.text == "~") return e.lhs && isConstEnumFlags(*e.lhs); // P42 D22
                 return e.text == "-" && e.lhs &&
                        (e.lhs->kind == ExprKind::IntLit || e.lhs->kind == ExprKind::FloatLit);
             case ExprKind::Member: // an enum member `Color.Red`
                 return e.lhs && e.lhs->kind == ExprKind::Name && enumNames_.count(e.lhs->text) != 0;
+            case ExprKind::Binary: // P42 D22: a flag combination `Ref.Handle | Ref.Optional` (sema types it)
+                return isConstEnumFlags(e);
             case ExprKind::ListLit: { // a non-empty array of consts (empty = uninferable, like #27)
                 if (e.args.empty()) return false;
                 for (const auto& el : e.args)
                     if (!el || el->kind == ExprKind::ListLit || !isConstAttrValue(*el)) return false;
                 return true;
             }
+            default:
+                return false;
+        }
+    }
+    // An enum member, or `| & ^ ~` over enum members, by form (sema's checkBinary then requires one enum).
+    bool isConstEnumFlags(const Expr& e) const {
+        switch (e.kind) {
+            case ExprKind::Member:
+                return e.lhs && e.lhs->kind == ExprKind::Name && enumNames_.count(e.lhs->text) != 0;
+            case ExprKind::Unary:
+                return e.text == "~" && e.lhs && isConstEnumFlags(*e.lhs);
+            case ExprKind::Binary:
+                return (e.text == "|" || e.text == "&" || e.text == "^") && e.lhs && e.rhs && isConstEnumFlags(*e.lhs) &&
+                       isConstEnumFlags(*e.rhs);
             default:
                 return false;
         }
@@ -3625,11 +3695,20 @@ private:
             }
             checkExpr(*e.args[0]);
             const std::string& mem = e.args[0]->text;
-            if (!findMember(tn, mem)) {
-                SourcePos endp = e.args[0]->pos;
-                endp.col += static_cast<int>(mem.size()) + 2; // underline the literal (incl. quotes)
+            const std::string owner = memberOwner(tn, mem);
+            SourcePos endp = e.args[0]->pos;
+            endp.col += static_cast<int>(mem.size()) + 2; // underline the literal (incl. quotes)
+            if (owner.empty()) {
                 diags_.error(e.args[0]->pos, endp,
                              "'" + tn + "' has no member named '" + mem + "'");
+                return tUnknown();
+            }
+            // P42 D10: lowering reads only T's own declarations, so an inherited member used to type-check here
+            // and then lower to `null` silently. Exact-type, like the lowering; the chain is memberGroups' job.
+            if (owner != tn) {
+                diags_.error(e.args[0]->pos, endp,
+                             "`Meta.member` is exact-type; '" + mem + "' is declared on '" + owner + "': query '" +
+                                 owner + "', or use `Meta.memberGroups`");
                 return tUnknown();
             }
         } else if (!e.args.empty()) {
@@ -4021,7 +4100,19 @@ private:
             return m->type;
         }
         if (auto f = fns_.find(e.text); f != fns_.end()) return checkFnRef(e, f->second);
-        if (typeNames_.count(e.text) || unionCtors_.count(e.text)) return tUnknown();
+        // P42 D22: a type name is not a value. It used to pass as Unknown and reach the targets verbatim — `(Color)4`
+        // parsed as the statement `(Color)` plus a stray `4`, and emitted a bare `Color;` everywhere. (Static access
+        // `Type.member` and construction `Type(…)` resolve the name before reaching here.)
+        if (typeNames_.count(e.text)) {
+            if (auto ec = enumAllCases_.find(e.text); ec != enumAllCases_.end())
+                diags_.error(e.pos, "'" + e.text + "' is an enum type, not a value — name a case ('" + e.text + "." +
+                                        (ec->second.empty() ? std::string("Case") : ec->second.front()) +
+                                        "') or cast an integer ('(" + e.text + ")n')");
+            else
+                diags_.error(e.pos, "'" + e.text + "' is a type, not a value");
+            return tUnknown();
+        }
+        if (unionCtors_.count(e.text)) return tUnknown();
         diags_.error(e.pos, "undeclared name '" + e.text + "'");
         return tUnknown();
     }
@@ -4129,6 +4220,16 @@ private:
     // `s.codePointAt(i)` (std.strings) — a char is a native char only on C# but a string on TS/Python/PHP,
     // so `(i32)c` cannot be honored uniformly and must refuse instead of miscompile (issue #34).
     TypeRef checkCast(Expr& e) {
+        // P42 D22: `(x) y` with `x` a value parses as a cast (`(Name)` before an operand on the same line) —
+        // say that, rather than "unknown type 'x'".
+        if (const std::string& cn = e.castType.name; e.castType.kind == TypeRef::Kind::Named && e.castType.args.empty() &&
+            !typeNames_.count(cn) && !isBuiltinType(cn) && !genericsInScope_.count(cn) &&
+            (lookup(cn) || values_.count(cn) || fns_.count(cn))) {
+            checkExpr(*e.lhs);
+            diags_.error(e.pos, "'" + cn + "' is a value, not a type: '(" + cn + ")' followed by an operand parses as "
+                                "a cast — remove the parentheses, or write the operator you meant");
+            return tUnknown();
+        }
         TypeRef from = checkExpr(*e.lhs);
         resolveTypeRef(e.castType, e.pos);
         // P37 C: a USER explicit conversion — `(T)v` where v's type declares `operator fn explicit(): T`.
@@ -4145,9 +4246,24 @@ private:
                         return e.castType;
                     }
             }
+            if (!isScalarOrEnumCastTarget(e.castType)) { // P42 D22: a downcast is `as`, not a cast
+                diags_.error(e.pos, castTargetRefusal(e.castType) + " (or declare `operator fn explicit(): " +
+                                        e.castType.name + "` on '" + from.name + "' for a conversion)");
+                return e.castType;
+            }
             diags_.error(e.pos, "no explicit conversion from '" + from.name + "' to '" + e.castType.name +
                                     "' — declare `operator fn explicit(): " + e.castType.name + "` on '" +
                                     from.name + "'");
+            return e.castType;
+        }
+        // P42 D22: an enum is i32 underneath — `(E)n` takes any integer (unchecked, as in C#) and `(i32)e` any
+        // enum; nothing else converts to or from one.
+        if (isEnumTy(e.castType) || isEnumTy(from)) {
+            if (checkEnumCast(from, e.castType, e.pos)) routeEnumCastThroughI32(e, from);
+            return e.castType;
+        }
+        if (!isScalarOrEnumCastTarget(e.castType)) {
+            diags_.error(e.pos, castTargetRefusal(e.castType));
             return e.castType;
         }
         Ty fs = scalarTyOf(from);
@@ -4158,6 +4274,216 @@ private:
                                     "' — use s.codePointAt(i) from std.strings for the ordinal");
         return e.castType;
     }
+    // ---- P42 D22: an enum is i32 underneath ----
+    bool isEnumTy(const TypeRef& t) const {
+        return t.kind == TypeRef::Kind::Named && t.args.empty() && enumNames_.count(t.name) != 0;
+    }
+    static bool isIntegerTy(const TypeRef& t) {
+        return t.kind == TypeRef::Kind::Named && t.args.empty() && (isSignedInt(t.name) || isUnsignedInt(t.name));
+    }
+    // `(T)x` converts between scalars and enums; a reference type is tested with `as`, a union with `match`.
+    bool isScalarOrEnumCastTarget(const TypeRef& t) const {
+        return t.kind == TypeRef::Kind::Named && t.args.empty() && !t.nullable &&
+               ((isBuiltinType(t.name) && t.name != "unit") || enumNames_.count(t.name));
+    }
+    std::string castTargetRefusal(const TypeRef& t) const {
+        const std::string n = showTy(t);
+        if (unionAllCases_.count(t.name)) return "cannot cast to union '" + n + "'; test the value with 'match' or 'is'";
+        const char* kind = interfaceNames_.count(t.name) ? "interface"
+                         : recordNames_.count(t.name)    ? "record"
+                         : userClassNames_.count(t.name) ? "class" : nullptr;
+        if (kind) return std::string("cannot cast to ") + kind + " '" + n + "'; use 'as' (a checked conversion, null on failure)";
+        return "cannot cast to '" + n + "'; a cast converts between scalars and enums";
+    }
+    // True when the cast is valid (an unknown operand counts as valid: it was already reported).
+    bool checkEnumCast(const TypeRef& from, const TypeRef& to, SourcePos pos) {
+        if (from.kind == TypeRef::Kind::Named && from.name.empty()) return false; // unknown: already reported
+        if (from.nullable) {
+            diags_.error(pos, "cannot cast the maybe-null '" + showTy(from) + "' to '" + showTy(to) +
+                                  "'; narrow it first ('if x != null') or supply a fallback with '??'");
+            return false;
+        }
+        if (isEnumTy(to)) {
+            if (isIntegerTy(from) || (isEnumTy(from) && from.name == to.name)) return true; // unchecked: any value is kept
+            diags_.error(pos, isEnumTy(from)
+                                  ? "cannot cast enum '" + from.name + "' to enum '" + to.name + "' directly; go through "
+                                    "an integer: '(" + to.name + ")((i32)x)'"
+                                  : "cannot cast '" + showTy(from) + "' to enum '" + to.name + "'; only an integer "
+                                    "converts to an enum");
+            return false;
+        }
+        if (isIntegerTy(to) && !to.nullable) return true;
+        diags_.error(pos, "cannot cast enum '" + from.name + "' to '" + showTy(to) + "'; an enum converts only to an "
+                          "integer type ('(i32)e')");
+        return false;
+    }
+    // An enum is i32 on C# only; TS/Python/PHP hold a plain number, and their cast rules narrow by the INTEGER
+    // types involved (`wrap` is the identity for an enum name). So a cast that changes width goes through i32 —
+    // `(E)x` as `(E)((i32)x)` for a source wider than or unsigned against i32, `(T)e` as `(T)((i32)e)` — and every
+    // target truncates exactly where C#'s unchecked conversion does.
+    void routeEnumCastThroughI32(Expr& cast, const TypeRef& from) {
+        const TypeRef& to = cast.castType;
+        const bool widensIntoI32 = from.name == "i32" || from.name == "i16" || from.name == "i8" ||
+                                   from.name == "u16" || from.name == "u8";
+        const bool needsStep = isEnumTy(to) ? isIntegerTy(from) && !widensIntoI32 : to.name != "i32";
+        if (!needsStep) return;
+        auto step = std::make_unique<Expr>();
+        step->kind = ExprKind::Cast;
+        step->pos = cast.pos;
+        step->castType = tNamed("i32");
+        step->type = tNamed("i32");
+        step->lhs = std::move(cast.lhs);
+        cast.lhs = std::move(step);
+    }
+    ExprPtr synth(ExprKind k, SourcePos pos, TypeRef type) const {
+        auto x = std::make_unique<Expr>();
+        x->kind = k;
+        x->pos = pos;
+        x->type = std::move(type);
+        return x;
+    }
+    // `E.isDefined(n)` is `match n { v1 => true, …, _ => false }` over E's distinct values: the scrutinee is
+    // evaluated once on every target, and no target needs a binding. Built from the already-checked argument
+    // and stamped by hand, so nothing is checked twice.
+    TypeRef desugarIsDefined(Expr& e, const std::string& en, const std::vector<TypeRef>& argTypes) {
+        const TypeRef tBool = tNamed("bool"), tI32 = tNamed("i32");
+        if (argTypes.size() != 1) {
+            diags_.error(e.pos, "'" + en + ".isDefined' takes one i32 argument");
+            return tBool;
+        }
+        const TypeRef& at = argTypes[0];
+        if (at.kind == TypeRef::Kind::Named && at.name.empty()) return tBool; // unknown: already reported
+        const bool widensIntoI32 = !at.nullable && at.args.empty() &&
+                                   (at.name == "i32" || at.name == "i16" || at.name == "i8" || at.name == "u16" || at.name == "u8");
+        if (!widensIntoI32) {
+            diags_.error(e.pos, "'" + en + ".isDefined' takes an i32, found '" + showTy(at) + "'" +
+                                    (isIntegerTy(at) && !at.nullable ? " — convert it with '(i32)'" : ""));
+            return tBool;
+        }
+        ExprPtr n = std::move(e.args[0]);
+        if (at.name != "i32") { // a literal pattern compares against an i32 (C# rejects `-1` against a byte)
+            auto step = synth(ExprKind::Cast, e.pos, tI32);
+            step->castType = tI32;
+            step->lhs = std::move(n);
+            n = std::move(step);
+        }
+        e.arms.clear();
+        std::vector<long long> seen;
+        for (long long v : enumValues_[en]) {
+            if (std::find(seen.begin(), seen.end(), v) != seen.end()) continue; // C# allows aliases (`Default = ByDIPs`)
+            seen.push_back(v);
+            auto lit = synth(ExprKind::IntLit, e.pos, tI32);
+            lit->text = std::to_string(v < 0 ? -v : v);
+            if (v < 0) {
+                auto neg = synth(ExprKind::Unary, e.pos, tI32);
+                neg->text = "-";
+                neg->lhs = std::move(lit);
+                lit = std::move(neg);
+            }
+            MatchArm arm;
+            arm.pattern.kind = PatKind::Literal;
+            arm.pattern.pos = e.pos;
+            arm.pattern.literal = std::move(lit);
+            arm.body = synth(ExprKind::BoolLit, e.pos, tBool);
+            arm.body->boolVal = true;
+            e.arms.push_back(std::move(arm));
+        }
+        MatchArm rest;
+        rest.pattern.kind = PatKind::Wildcard;
+        rest.pattern.pos = e.pos;
+        rest.body = synth(ExprKind::BoolLit, e.pos, tBool);
+        e.arms.push_back(std::move(rest));
+        e.kind = ExprKind::Match;
+        e.lhs = std::move(n);
+        e.args.clear();
+        e.typeArgs.clear();
+        e.type = tBool;
+        return tBool;
+    }
+    // `e.hasFlag(f)` is `(e & f) == f`. The flag is read twice, so it must be re-readable: a constant
+    // (`Color.Red | Color.Blue`), a name, or a field read — never a call or a computed property's getter.
+    TypeRef desugarHasFlag(Expr& e, const TypeRef& recv, const std::vector<TypeRef>& argTypes) {
+        const TypeRef tBool = tNamed("bool");
+        if (argTypes.size() != 1) {
+            diags_.error(e.pos, "'hasFlag' takes one flag of enum '" + recv.name + "'");
+            return tBool;
+        }
+        const TypeRef& ft = argTypes[0];
+        if (ft.kind == TypeRef::Kind::Named && ft.name.empty()) return tBool; // unknown: already reported
+        if (!isEnumTy(ft) || ft.name != recv.name || ft.nullable) {
+            diags_.error(e.pos, "'hasFlag' on enum '" + recv.name + "' takes a flag of the same enum, found '" +
+                                    showTy(ft) + "'");
+            return tBool;
+        }
+        if (e.lhs->flag || recv.nullable) {
+            diags_.error(e.pos, "'hasFlag' on a maybe-null '" + showTy(recv) + "' is not supported; narrow it first "
+                                "('if x != null')");
+            return tBool;
+        }
+        if (!rereadable(*e.args[0])) {
+            diags_.error(e.args[0]->pos, "'hasFlag' reads its flag twice ('(e & f) == f'); pass a constant, a local "
+                                         "or a field — hoist this expression into a local first");
+            return tBool;
+        }
+        TypeRef flagT = tNamed(recv.name);
+        ExprPtr f2 = cloneRereadable(*e.args[0]);
+        auto masked = synth(ExprKind::Binary, e.pos, flagT);
+        masked->text = "&";
+        masked->lhs = std::move(e.lhs->lhs);
+        masked->rhs = std::move(e.args[0]);
+        e.kind = ExprKind::Binary;
+        e.text = "==";
+        e.lhs = std::move(masked);
+        e.rhs = std::move(f2);
+        e.args.clear();
+        e.typeArgs.clear();
+        e.type = tBool;
+        return tBool;
+    }
+    bool rereadable(const Expr& x) {
+        switch (x.kind) {
+            case ExprKind::IntLit: case ExprKind::BoolLit: case ExprKind::CharLit: case ExprKind::This:
+                return true;
+            case ExprKind::Name:
+                return !x.fnRef;
+            case ExprKind::Member: {
+                if (!x.lhs || x.flag) return false;
+                if (x.lhs->kind == ExprKind::Name && enumNames_.count(x.lhs->text)) return true; // `Color.Red`
+                const MemberInfo* m = nullptr;
+                if (x.lhs->kind == ExprKind::Name && types_.count(x.lhs->text)) m = findMember(x.lhs->text, x.text);
+                else if (rereadable(*x.lhs) && knownType(x.lhs->type)) m = findMemberOn(x.lhs->type, x.text).m;
+                return m && (m->kind == MemberKind::Field || m->kind == MemberKind::Const);
+            }
+            case ExprKind::Binary:
+                return (x.text == "|" || x.text == "&" || x.text == "^") && x.lhs && x.rhs && rereadable(*x.lhs) &&
+                       rereadable(*x.rhs);
+            case ExprKind::Unary:
+                return x.text == "~" && x.lhs && rereadable(*x.lhs);
+            case ExprKind::Cast:
+                return x.lhs && rereadable(*x.lhs);
+            default:
+                return false;
+        }
+    }
+    // A copy of a re-readable expression (the kinds `rereadable` admits) with every sema stamp it carries.
+    static ExprPtr cloneRereadable(const Expr& x) {
+        auto c = std::make_unique<Expr>();
+        c->kind = x.kind;
+        c->pos = x.pos;
+        c->type = x.type;
+        c->text = x.text;
+        c->boolVal = x.boolVal;
+        c->flag = x.flag;
+        c->narrowedNonNull = x.narrowedNonNull;
+        c->callStable = x.callStable;
+        c->liveModuleRead = x.liveModuleRead;
+        c->castType = x.castType;
+        c->staticOwner = x.staticOwner;
+        if (x.lhs) c->lhs = cloneRereadable(*x.lhs);
+        if (x.rhs) c->rhs = cloneRereadable(*x.rhs);
+        return c;
+    }
+
     // The generated conversion-method name shared by lowering and the cast-site rewrite: `toF64`, `toVec2`.
     static std::string conversionMethodName(const std::string& target) {
         std::string n = target;
@@ -4168,6 +4494,11 @@ private:
     TypeRef checkUnary(Expr& e) {
         TypeRef ot = checkExpr(*e.lhs);
         requireNonNullOperand(ot, "unary " + e.text, e.pos); // P40 A4 (N1)
+        if (isEnumTy(ot)) { // P42 D22: `~flags` stays the enum (C#'s rule); nothing else applies to one
+            if (e.text == "~") { TypeRef t = ot; t.nullable = false; return t; }
+            diags_.error(e.pos, "unary '" + e.text + "' is not defined on enum '" + ot.name + "'; convert it with '(i32)'");
+            return tUnknown();
+        }
         Ty o = scalarTyOf(ot);
         if (e.text == "!") {
             if (o != Ty::Unknown && o != Ty::Bool) diags_.error(e.pos, std::string("'!' expects bool, found ") + tyName(o));
@@ -4271,6 +4602,33 @@ private:
             // …unless the fallback may itself be null: `a ?? b ?? 0` chains through a nullable `b` (P40 review r3)
             if (rt.nullable) res.nullable = true;
             return res;
+        }
+        // P42 D22: an enum is i32 underneath, with C#'s operators: `| & ^` on two values of the SAME enum yield
+        // it, comparisons take two of the same enum, and arithmetic or shifts need an explicit `(i32)`. They
+        // used to type as Unknown, and TS routed them through the user-operator table (`Color.bor(…)`).
+        if (isEnumTy(lt) || isEnumTy(rt)) {
+            const bool lNull = e.lhs->kind == ExprKind::NullLit, rNull = e.rhs->kind == ExprKind::NullLit;
+            const bool same = isEnumTy(lt) && isEnumTy(rt) && lt.name == rt.name;
+            const std::string& en = isEnumTy(lt) ? lt.name : rt.name;
+            auto mismatch = [&](const std::string& what) {
+                diags_.error(e.pos, "'" + op + "' " + what + " two values of the same enum, found '" + showTy(lt) +
+                                        "' and '" + showTy(rt) + "' — convert with '(i32)' or '(" + en + ")'");
+            };
+            if (op == "|" || op == "&" || op == "^") {
+                if (same) return tNamed(en);
+                mismatch("needs");
+                return tUnknown();
+            }
+            if (op == "==" || op == "!=") {
+                if (!same && !lNull && !rNull) mismatch("compares");
+                return tNamed("bool");
+            }
+            if (op == "<" || op == "<=" || op == ">" || op == ">=") {
+                if (!same) mismatch("compares");
+                return tNamed("bool");
+            }
+            diags_.error(e.pos, "'" + op + "' is not defined on enum '" + en + "'; convert it with '(i32)'");
+            return tUnknown();
         }
         // P37 C: a user-declared operator member resolves the op before any scalar rule (this is what
         // admits bitwise/shift overloads, #63 — the scalar shift/bitwise checks below would otherwise
@@ -4555,8 +4913,15 @@ private:
     }
 
     TypeRef checkMember(Expr& e) {
-        // Enum case access: `EnumName.Case`.
-        if (e.lhs->kind == ExprKind::Name && enumNames_.count(e.lhs->text)) { noteTypeUse(e.lhs->text, e.pos); return tNamed(e.lhs->text); }
+        // Enum case access: `EnumName.Case`. P42 D22: an undeclared case (`Color.Purple`) used to pass as the enum
+        // and emit a read of a missing member (a C# compile error, `undefined` on TS, an AttributeError on Python).
+        if (e.lhs->kind == ExprKind::Name && enumNames_.count(e.lhs->text)) {
+            noteTypeUse(e.lhs->text, e.pos);
+            if (auto cases = enumAllCases_.find(e.lhs->text);
+                cases != enumAllCases_.end() && !isCaseOf(cases->second, e.text))
+                diags_.error(e.pos, "enum '" + e.lhs->text + "' has no case '" + e.text + "'");
+            return tNamed(e.lhs->text);
+        }
         // Static member access `Type.MEMBER` (e.g. `Math.PI` on the std.math extern class): the LHS is a
         // type name, so resolve the member on the type rather than evaluating the LHS as a value.
         if (e.lhs->kind == ExprKind::Name && types_.count(e.lhs->text)) {
@@ -4689,6 +5054,14 @@ private:
                         diags_.error(e.pos, "'" + typeName + ".parse' expects a single string argument");
                     return tNamed(typeName);
                 }
+                // P42 D22: `E.isDefined(n)` is the one static member an enum has.
+                if (enumNames_.count(typeName) && !lookup(typeName)) {
+                    noteTypeUse(typeName, e.pos);
+                    if (method == "isDefined") return desugarIsDefined(e, typeName, argTypes);
+                    diags_.error(e.pos, "enum '" + typeName + "' has no static method '" + method +
+                                            "' (an enum offers 'isDefined(n)', and its values 'hasFlag(f)')");
+                    return tUnknown();
+                }
                 if (types_.count(typeName)) {
                     noteTypeUse(typeName, e.pos);
                     // P40 review r4: `K.g(4)` where `g` is a static FIELD of function type calls the field's value.
@@ -4760,6 +5133,14 @@ private:
                     // args, then substitute the result — so `xs.secondOrNull()` is Option<i32>, not Option<T>.
                     return inferExtResult(it->second.generics, it->second.receiver, recv, it->second.params, argTypes, it->second.result);
                 }
+            }
+            // P42 D22: an enum value offers `hasFlag(f)` (after extensions; S3a refuses one that collides). Any
+            // other method used to type as Unknown and reach the targets verbatim.
+            if (isEnumTy(recv)) {
+                if (method == "hasFlag") return desugarHasFlag(e, recv, argTypes);
+                diags_.error(e.pos, "enum '" + recv.name + "' has no method '" + method + "' (an enum value offers "
+                                    "'hasFlag(f)'; convert it with '(i32)' for arithmetic)");
+                return tUnknown();
             }
             if (knownType(recv)) {
                 if (MemberHit hit = findMemberOn(recv, method); hit.m) {
@@ -4854,6 +5235,23 @@ private:
         if (e.lhs->kind != ExprKind::Name) return callFunctionValue(checkExpr(*e.lhs), argTypes, e, "this call");
 
         const std::string& name = e.lhs->text;
+        // P42 D22: `(Color)(raw & 0xFF)` — a parenthesized operand parses as the call `Color(raw & 0xFF)`, since
+        // `(twice)(4)` must stay a call — is the enum cast, as `i32(x)` below is the numeric one.
+        if (enumNames_.count(name) && !lookup(name)) {
+            noteTypeUse(name, e.pos);
+            TypeRef target = tNamed(name);
+            if (e.args.size() != 1) {
+                diags_.error(e.pos, "cast to enum '" + name + "' expects a single argument");
+                return target;
+            }
+            e.castType = target;
+            e.type = target;
+            e.lhs = std::move(e.args[0]); // replace the enum-name callee with the operand; `name` now dangles
+            e.args.clear();
+            e.kind = ExprKind::Cast;
+            if (checkEnumCast(argTypes[0], target, e.pos)) routeEnumCastThroughI32(e, argTypes[0]);
+            return target;
+        }
         // Call-syntax primitive cast `i32(x)` / `f64(n)`: the numeric scalars are extern-class prelude types
         // (so `i32.parse` resolves), which would otherwise resolve `i32(x)` as construction -> `new i32(x)`,
         // invalid in every target (issue #9 Bug 1). Rewrite it into the identical `(i32)x` Cast node so it
@@ -5127,6 +5525,7 @@ private:
 
         bool catchAll = false, coveredTrue = false, coveredFalse = false;
         std::unordered_set<std::string> covered;
+        std::unordered_map<long long, std::string> coveredBy; // an enum value -> the first arm's case name
         TypeRef result = tUnknown();
 
         for (auto& arm : e.arms) {
@@ -5153,8 +5552,19 @@ private:
                 case PatKind::Wildcard: catchAll = true; break;
                 case PatKind::Ctor: covered.insert(p.name); break;
                 case PatKind::Binding:
-                    if ((unionCases && isCaseOf(*unionCases, p.name)) || (enumCases && isCaseOf(*enumCases, p.name)))
+                    if (enumCases && isCaseOf(*enumCases, p.name)) {
+                        // P42 D22: two names of one value (`Mild`, `Warm = -9`) are one case. An arm for the second
+                        // can never run (C# rejects it, CS8510), and either name covers the other below.
+                        const long long v = enumCaseValue(st.name, p.name);
+                        if (std::string first = coveredBy.count(v) ? coveredBy[v] : std::string(); first == p.name)
+                            diags_.error(p.pos, "the arm '" + p.name + "' can never match: an earlier arm matches '" +
+                                                    p.name + "'");
+                        else if (!first.empty())
+                            diags_.error(p.pos, "the arm '" + p.name + "' can never match: '" + p.name + "' has the value " +
+                                                    std::to_string(v) + " of '" + first + "', matched by an earlier arm");
+                        else coveredBy[v] = p.name;
                         covered.insert(p.name);
+                    } else if (unionCases && isCaseOf(*unionCases, p.name)) covered.insert(p.name);
                     else catchAll = true; // a plain variable binding matches anything
                     break;
                 case PatKind::Literal:
@@ -5164,8 +5574,19 @@ private:
             }
         }
 
+        if (enumCases) // an alias is covered by the arm for its value
+            for (const auto& c : *enumCases)
+                if (coveredBy.count(enumCaseValue(st.name, c))) covered.insert(c);
         if (!catchAll) reportNonExhaustive(e.pos, st, unionCases, enumCases, covered, coveredTrue, coveredFalse);
         return result;
+    }
+    long long enumCaseValue(const std::string& en, const std::string& c) const {
+        const auto cases = enumAllCases_.find(en);
+        const auto values = enumValues_.find(en);
+        if (cases == enumAllCases_.end() || values == enumValues_.end()) return 0;
+        for (std::size_t i = 0; i < cases->second.size() && i < values->second.size(); ++i)
+            if (cases->second[i] == c) return values->second[i];
+        return 0;
     }
 
     void reportNonExhaustive(SourcePos pos, const TypeRef& st,

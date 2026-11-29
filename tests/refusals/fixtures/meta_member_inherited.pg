@@ -1,0 +1,23 @@
+// REFUSED (P42 D10): `Meta.member` is exact-type. Sema used to resolve an inherited member through the base
+// chain while lowering read only T's own declarations, so the query type-checked and lowered to `null`.
+import "std.io"
+
+attribute Code(n: i32)
+
+open class Entity {
+  [Code(8)] var layer: i32
+  constructor() {
+    this.layer = 0
+  }
+}
+class Line : Entity {
+  [Code(10)] var x: f64
+  constructor() {
+    super()
+    this.x = 0.0
+  }
+}
+
+fn main() {
+  print(Meta.member<Line, Code>("layer") == null)
+}

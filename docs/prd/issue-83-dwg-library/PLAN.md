@@ -7,7 +7,7 @@
 > at the bottom. **Slice 0 spikes S1–S9 ran 2026-11-29** (`spikes/slice0/README.md`): two more silent
 > miscompiles (S3a, S4), one new Core capability (lambda-return inference, S1), R7 stays (S7), no
 > `super:propertySet` gate (S6), no library-owned 1252 table (S9). S10–S12 (Release CLI on a runner) not yet
-> run. Nothing built.
+> run. **Slice 1 built 2026-11-29**, verified by CI only (see the slice for what it settled beyond the plan).
 
 **Build discipline (the maintainer's standing rule).** Do **not** build or run tests locally. Implement every
 slice, commit per slice, push, and read CI (`gh pr checks` / `gh run view --log-failed`). The most a slice may
@@ -105,6 +105,14 @@ S1–S6 and S9 run on the local Debug exe or plain interpreters. S7 is Node plus
   emit `b.get(i)`/`b.set(i, v)`, which on TS reaches `Uint8Array.prototype.set`. No target names; the bound
   template decides the spelling.
 - Tests: T5.1–T5.6, T3.10, T10.1–T10.9 (§T).
+- **Built (2026-11-29).** Beyond the plan, the build settled (PRD §3.10 "Settled while building slice 1"):
+  `(E)(n)` and `E(n)` are cast spellings like `i32(x)`, and `(Name)` is a cast only before a same-line operand
+  that cannot continue a parenthesized expression (`(f)(x)` stays a call); negative enum values and negative
+  number patterns; enum casts only to/from integers, width changes through `i32`; `isDefined`/`hasFlag` are the
+  whole enum surface, `hasFlag`'s flag must be re-readable; alias and repeated arms are refused; an undeclared
+  case is an error. Four more bugs surfaced and are fixed here (PRD §3.11): `Meta.member` on a record's
+  positional field lowered to `null`; a user indexer's compound assignment evaluated an impure index twice; an
+  undeclared enum case passed sema; two arms for one enum value passed sema and broke the C# compile.
 
 ## Slice 1b — std modules as shared output files (D21)
 
@@ -480,10 +488,11 @@ leg time decide whether a sweep samples or covers every pair.
 | T10.3 | refusal `cast_to_class.pg` | `(Line)x`: the message suggests `as` |
 | T10.4 | refusal `type_name_as_value.pg` | `let c = Color` |
 | T10.5 | refusal `enum_bitwise_mixed.pg` | `Color.Red \| Size.Big`, and `Color.Red \| 1` |
-| T10.6 | unit `tests_p42_enums.cpp` | the TS golden of `a \| b` on an enum (native `\|`, no `.bor`); the C# goldens of both casts; an explicit enum value outside `i32` is refused |
+| T10.6 | unit `tests_p42_enums.cpp` | the TS golden of `a \| b` on an enum (native `\|`, no `.bor`); the C# goldens of both casts; an explicit enum value outside `i32` is refused. Added in the build: width changes through `i32`, the `isDefined`/`hasFlag` desugars, negative values and patterns, the cast-position parse rule (`(f)(x)`, `(x)!`, a next-line operand, a value in cast position), alias/repeated arms, an undeclared case, the enum-method and operator errors |
 | T10.7 | `enum_match_undeclared.pg` | `(Color)99` reaching a `match` that covers every declared case without `_`: caught as `Error`, message `non-exhaustive match` printed, on all four targets (Python no longer takes the last arm); the same match with a `_` arm returns the `_` value |
 | T10.8 | refusal `extension_member_collision.pg` | `extension fn List<T>.count(f: (T) => bool)` beside the bound `List.count` (S3a, `spikes/slice0/s3/s3a.pg`), and an extension named like a user class's method: both refused at the declaration, naming the member |
-| T10.9 | `extern_indexer.pg` | a user `extern class` with `constructor(n)` and `operator fn get/set` bound per target (S4, `spikes/slice0/s4/s4a.pg`): `b[0] = 7`, `b[1] += 2`, a read loop summing `b[i]`; identical output on all four (today TS/Python/PHP emit `b.get`/`b.set`) |
+| T10.9 | `extern_indexer.pg` | a user `extern class` with `constructor(n)` and `operator fn get/set` bound per target (S4, `spikes/slice0/s4/s4a.pg`): `b[0] = 7`, `b[1] += 2`, a read loop summing `b[i]`; identical output on all four (today TS/Python/PHP emit `b.get`/`b.set`). Added in the build: `b[idx()] += v` and the same through a user class's indexer evaluate `idx()` once |
+| T10.10 | `meta_member_record_field.pg` | added in the build: `Meta.member` on a record's positional fields returns their attributes (it lowered to `null`); a body member still resolves |
 
 ---
 

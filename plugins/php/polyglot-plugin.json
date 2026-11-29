@@ -1964,6 +1964,17 @@
             ]
           }
         },
+        {
+          "case": {
+            "when": [
+              [
+                { "eq": ["node.hasCatchAll", "true"] },
+                ""
+              ]
+            ],
+            "else": ", default => throw new \\Exception(\"non-exhaustive match\")"
+          }
+        },
         " })(",
         {
           "emit": "node.scrutinee"

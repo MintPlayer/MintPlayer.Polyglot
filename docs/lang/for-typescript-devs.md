@@ -87,7 +87,10 @@ a `class` (reference identity, like JS objects).
 
 | Polyglot | TypeScript |
 |---|---|
-| `enum Direction { North, East, South, West }` | `enum` / const-union of names |
+| `enum Direction { North, East, South, West }` | a `const` object of numbers (an enum is `i32` underneath) |
+| `(i32)e`, `(Color)n` / `Color(n)` | casts between an enum and an integer (`(Color)n` keeps any value) |
+| `a \| b`, `a & ~b`, `m \|= f`, `e.hasFlag(f)` | numeric flag operations on values of one enum |
+| `Color.isDefined(n)` | is `n` one of the declared values? |
 | `union Shape { Circle(r: f64) Rect(w: f64, h: f64) Empty }` | tagged union `{ tag: "Circle", r: number } \| ...` |
 
 A `.pg` `union` looks like a TS union type but is **nominal, closed, and
@@ -115,7 +118,7 @@ open class Shape { open fn area(): f64 => 0.0 }
 
 class Disk : Shape {
   let r: f64
-  init(r: f64) { this.r = r }          // constructor
+  constructor(r: f64) { this.r = r }   // ONE constructor per class
   override fn area(): f64 => 3.141592653589793 * this.r * this.r
 }
 
@@ -127,7 +130,7 @@ record Version(major: i32, minor: i32) : Comparable<Version> {
 
 | Polyglot | TypeScript |
 |---|---|
-| `init(...)` / `super(msg)` | `constructor(...)` / `super(msg)` |
+| `constructor(...)` / `super(msg)` | `constructor(...)` / `super(msg)` — one per class; use default parameters or a named `static fn` factory for the other shapes |
 | `class Disk : Shape, Disposable` | `extends` + `implements`, all after one `:` |
 | `open` / `override` | methods are non-overridable unless `open`; `override` also required for interface methods |
 | `let area: f64 => expr` | a `get area()` accessor (read-only computed property) |
