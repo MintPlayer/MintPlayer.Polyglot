@@ -188,7 +188,7 @@ generated tables:
   `compiler.cpp` stays readable. Format (S8): per page one base64 string of the decode table as delta-coded
   runs, then the exact-encode exceptions and the best-fit extras: 369 KB for all 41 pages, 1.9 KB for cp1252,
   76 KB for cp950 (the largest). MSVC 14.44 rejects a single literal over 16,380 bytes (C2026), so each page
-  module's source is emitted as adjacent raw-literal pieces of at most 16,000 chars; C1091 does not fire. A
+  module's source is emitted as adjacent escaped-literal pieces of at most 16,000 chars; C1091 does not fire. A
   76 KB `.pg` string literal passes the lexer, the four emitters and the four runtimes.
 - **41 pages** (D20): Windows 874, 932, 936, 949, 950, 1250–1258; DOS 437, 720, 737, 775, 850, 852, 855, 857,
   860, 861, 863, 864, 865, 866, 869; ISO-8859-1 to -9, -13 and -15; Johab (1361). That is every page in
@@ -230,6 +230,17 @@ run proves agreement but not .NET fidelity. The generator also writes the confor
 .NET** (`System.Text.Encoding`): full sweeps hashed (FNV over code points / bytes) plus explicit edge vectors;
 `canEncode` goldens come from .NET's replacement-fallback encoder (encodable = does not come out as `?`, or is
 `?`). The C# leg then checks the `.pg` algorithm against real .NET, and TS/Python/PHP against the C# leg.
+
+**Settled while building slice 3 (2026-11-30).** The itemized list is in `PLAN.md` slice 3, and the
+user-visible rules are in SPEC §8 (std.encoding) and §11.
+
+- **`withReplacementFallback()` affects encoding only.** .NET's replacement-fallback decoder differs from its
+  default decoder on some cp932 and cp950 pairs, and the std decoder stays the default one.
+- **The astral `??` is page data**, not code: there is one flag bit per encoder, so a .NET change shows up as
+  a regenerated table.
+- **The generated sources are escaped literals**, not raw ones, so a CRLF checkout cannot change a module's
+  text.
+- **The only target code is two codec primitives:** a string from code points, and a string's UTF-16 units.
 
 ### 3.3 R3 — `Meta.members<T, A, V>()`: a constant table with typed getters and setters
 

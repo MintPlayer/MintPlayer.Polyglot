@@ -1,0 +1,13 @@
+1252 astral bf=41 3F 3F 42
+1252 astral strict=41 3F 3F 42
+1252 lone bf=41 3F 42
+1252 lone strict=41 3F 42
+1252 lone low bf=3F 42
+1252 mixed bf=41 E9 85 6F
+1252 mixed strict=3F E9 85 3F
+932 astral bf=41 3F 3F 42
+932 astral strict=41 3F 3F 42
+932 yen bf=5C
+932 yen strict=3F
+utf8 strict lone=41 EF BF BD
+strict codePage=1252

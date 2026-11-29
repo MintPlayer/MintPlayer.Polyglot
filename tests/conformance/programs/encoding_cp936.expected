@@ -1,0 +1,6 @@
+cp936 dec=895703450 pairs=4090692017 bf=2378102808 strict=1471200918 can=1620286939
+invalid pair=003F
+lone lead=0041 003F
+eudc=E000
+sample enc=D6 D0 CE C4 80
+sample dec=4E2D 6587 20AC

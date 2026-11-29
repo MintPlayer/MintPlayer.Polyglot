@@ -1,0 +1,5 @@
+cp=20127
+dec=0041 007F 003F 003F
+enc=41 3F 3F 3F 3F 3F 5A
+strict=3F
+skip=0

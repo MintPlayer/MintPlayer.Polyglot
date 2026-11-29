@@ -1,0 +1,71 @@
+// P42 slice 3 (T2.5): single-byte vectors where the natives disagree with .NET — 1252's best-fit (A-macron to
+// 'A') against the replacement encoder, its 0x80-0x9F row (the five undefined bytes decode to C1 controls),
+// 874/1255/1256's sparse rows, 437's box drawing, 8859-15's euro and 8859-1's C1 range.
+// The .expected golden is written from native .NET 10 by scripts/gen-encoding-tables.ps1.
+
+import "std.io"
+import { List } from "std.collections"
+import { Bytes } from "std.binary"
+import { Encoding } from "std.encoding"
+import { cp1252 } from "std.encoding.cp1252"
+import { cp874 } from "std.encoding.cp874"
+import { cp1255 } from "std.encoding.cp1255"
+import { cp1256 } from "std.encoding.cp1256"
+import { cp437 } from "std.encoding.cp437"
+import { cp28605 } from "std.encoding.cp28605"
+import { cp28591 } from "std.encoding.cp28591"
+
+fn bytesOf(xs: List<i32>): Bytes {
+  let b = Bytes(xs.count)
+  for i in 0..xs.count {
+    b[i] = (u8)xs[i]
+  }
+  return b
+}
+
+fn hexBytes(b: Bytes): string {
+  var s = ""
+  for i in 0..b.length {
+    if i > 0 {
+      s = s + " "
+    }
+    s = s + b[i].toHex(2)
+  }
+  return s
+}
+
+// A string's UTF-16 code units in hex, through the UTF-16LE encoder (a decoded string holds no lone surrogate).
+fn hexText(text: string): string {
+  let b = Encoding.utf16le().encode(text)
+  var s = ""
+  var i = 0
+  while i + 1 < b.length {
+    if i > 0 {
+      s = s + " "
+    }
+    let u = (i32)b[i] | ((i32)b[i + 1] << 8)
+    s = s + u.toHex(4)
+    i += 2
+  }
+  return s
+}
+
+fn main() {
+  let w = cp1252()
+  print("1252 bf A-macron=" + hexBytes(w.encode("\u{100}")))
+  print("1252 strict A-macron=" + hexBytes(w.withReplacementFallback().encode("\u{100}")))
+  print("1252 euro=" + hexBytes(w.encode("\u{20AC}")))
+  let row = Bytes(32)
+  for i in 0..32 {
+    row[i] = (u8)(0x80 + i)
+  }
+  print("1252 dec 80-9F=" + hexText(w.decode(row)))
+  print("874 dec=" + hexText(cp874().decode(bytesOf([0xDB, 0xDC, 0xDD, 0xDE, 0xFC, 0xFD, 0xFE, 0xFF]))))
+  print("1255 dec=" + hexText(cp1255().decode(bytesOf([0xCA, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF, 0xFB, 0xFC, 0xFF]))))
+  print("1256 dec=" + hexText(cp1256().decode(bytesOf([0x81, 0x8D, 0x8F, 0x90, 0x9D]))))
+  print("437 box enc=" + hexBytes(cp437().encode("\u{2554}\u{2550}\u{2557}")))
+  print("437 box dec=" + hexText(cp437().decode(bytesOf([0xC9, 0xCD, 0xBB]))))
+  print("28605 euro dec=" + hexText(cp28605().decode(bytesOf([0xA4]))))
+  print("28605 euro enc=" + hexBytes(cp28605().encode("\u{20AC}")))
+  print("28591 dec=" + hexText(cp28591().decode(bytesOf([0x80, 0xA4, 0xFF]))))
+}

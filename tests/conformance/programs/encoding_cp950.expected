@@ -1,0 +1,6 @@
+cp950 dec=3646907060 pairs=3728324906 bf=360031751 strict=2346122413 can=138815149
+invalid pair=003F
+lone lead=0041 003F
+eudc=E000
+sample enc=A4 A4 A4 E5
+sample dec=4E2D 6587

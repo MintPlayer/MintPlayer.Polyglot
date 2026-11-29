@@ -1,0 +1,55 @@
+// P42 slice 3 (T2.3): std.encoding ASCII (code page 20127) with .NET's semantics: a byte >= 0x80 decodes to
+// '?', and every UTF-16 unit >= 0x80 encodes to '?' (so an astral character, a pair, is "??"). No BOM.
+// The .expected golden is written from native .NET 10 by scripts/gen-encoding-tables.ps1.
+
+import "std.io"
+import "std.strings"
+import { List } from "std.collections"
+import { Bytes } from "std.binary"
+import { Encoding } from "std.encoding"
+
+fn bytesOf(xs: List<i32>): Bytes {
+  let b = Bytes(xs.count)
+  for i in 0..xs.count {
+    b[i] = (u8)xs[i]
+  }
+  return b
+}
+
+fn hexBytes(b: Bytes): string {
+  var s = ""
+  for i in 0..b.length {
+    if i > 0 {
+      s = s + " "
+    }
+    s = s + b[i].toHex(2)
+  }
+  return s
+}
+
+// A string's UTF-16 code units in hex, through the UTF-16LE encoder (a decoded string holds no lone surrogate).
+fn hexText(text: string): string {
+  let b = Encoding.utf16le().encode(text)
+  var s = ""
+  var i = 0
+  while i + 1 < b.length {
+    if i > 0 {
+      s = s + " "
+    }
+    let u = (i32)b[i] | ((i32)b[i + 1] << 8)
+    s = s + u.toHex(4)
+    i += 2
+  }
+  return s
+}
+
+fn main() {
+  let e = Encoding.ascii()
+  let smile = "\u{1F600}"
+  let hi = smile.substring(0, 1)
+  print("cp=${e.codePage}")
+  print("dec=" + hexText(e.decode(bytesOf([0x41, 0x7F, 0x80, 0xFF]))))
+  print("enc=" + hexBytes(e.encode("A\u{E9}\u{20AC}" + smile + hi + "Z")))
+  print("strict=" + hexBytes(e.withReplacementFallback().encode("\u{E9}")))
+  print("skip=${e.skipBom(bytesOf([0xEF, 0xBB, 0xBF]))}")
+}

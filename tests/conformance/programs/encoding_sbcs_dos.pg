@@ -1,0 +1,92 @@
+// P42 slice 3 (T2.4): the DOS (OEM) single-byte code pages, swept whole against .NET 10. Per page: the decode
+// of every byte, the best-fit and the replacement encode of every BMP scalar value, and canEncode of every BMP
+// code point, each folded to an FNV-1a hash. The .expected golden is written from native .NET 10 by
+// scripts/gen-encoding-tables.ps1.
+
+import "std.io"
+import { Bytes } from "std.binary"
+import { Encoding } from "std.encoding"
+import { cp437 } from "std.encoding.cp437"
+import { cp720 } from "std.encoding.cp720"
+import { cp737 } from "std.encoding.cp737"
+import { cp775 } from "std.encoding.cp775"
+import { cp850 } from "std.encoding.cp850"
+import { cp852 } from "std.encoding.cp852"
+import { cp855 } from "std.encoding.cp855"
+import { cp857 } from "std.encoding.cp857"
+import { cp860 } from "std.encoding.cp860"
+import { cp861 } from "std.encoding.cp861"
+import { cp863 } from "std.encoding.cp863"
+import { cp864 } from "std.encoding.cp864"
+import { cp865 } from "std.encoding.cp865"
+import { cp866 } from "std.encoding.cp866"
+import { cp869 } from "std.encoding.cp869"
+
+fn fnv(b: Bytes): u32 {
+  var h = 2166136261u32
+  for i in 0..b.length {
+    h = (h ^ (u32)b[i]) * 16777619u32
+  }
+  return h
+}
+
+fn fnvText(text: string): u32 => fnv(Encoding.utf16le().encode(text))
+
+fn all256(): Bytes {
+  let b = Bytes(256)
+  for i in 0..256 {
+    b[i] = (u8)i
+  }
+  return b
+}
+
+// Every BMP scalar value in order (the surrogate range skipped).
+fn bmpString(): string {
+  let b = Bytes(126976)
+  var k = 0
+  for c in 0..65536 {
+    if c < 0xD800 || c > 0xDFFF {
+      b[k] = (u8)(c & 255)
+      b[k + 1] = (u8)(c >> 8)
+      k += 2
+    }
+  }
+  return Encoding.utf16le().decode(b)
+}
+
+fn canHash(e: Encoding): u32 {
+  let b = Bytes(65536)
+  for c in 0..65536 {
+    if e.canEncode(c) {
+      b[c] = 1u8
+    }
+  }
+  return fnv(b)
+}
+
+fn sweep(e: Encoding, bmp: string): string {
+  let dec = fnvText(e.decode(all256()))
+  let bf = fnv(e.encode(bmp))
+  let strict = fnv(e.withReplacementFallback().encode(bmp))
+  let can = canHash(e)
+  return "cp${e.codePage} dec=${dec} bf=${bf} strict=${strict} can=${can}"
+}
+
+fn main() {
+  let bmp = bmpString()
+  print(sweep(cp437(), bmp))
+  print(sweep(cp720(), bmp))
+  print(sweep(cp737(), bmp))
+  print(sweep(cp775(), bmp))
+  print(sweep(cp850(), bmp))
+  print(sweep(cp852(), bmp))
+  print(sweep(cp855(), bmp))
+  print(sweep(cp857(), bmp))
+  print(sweep(cp860(), bmp))
+  print(sweep(cp861(), bmp))
+  print(sweep(cp863(), bmp))
+  print(sweep(cp864(), bmp))
+  print(sweep(cp865(), bmp))
+  print(sweep(cp866(), bmp))
+  print(sweep(cp869(), bmp))
+}

@@ -1,0 +1,12 @@
+mid=0042 0043
+empty=
+all=0041 0042 0043 0044
+utf8 split=0041 FFFD
+932 split=0041 30FB
+932 pair=3042
+932 tail=F8F0 0042
+decodeRange: 1 byte(s) from offset -1 is out of range for length 4
+decodeRange: 5 byte(s) from offset 0 is out of range for length 4
+decodeRange: 2 byte(s) from offset 3 is out of range for length 4
+decodeRange: -1 byte(s) from offset 0 is out of range for length 4
+decodeRange: 0 byte(s) from offset 5 is out of range for length 4

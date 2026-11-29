@@ -100,9 +100,11 @@ jobs:
               pwsh -NoProfile -File tests/watch/run-watch.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
               pwsh -NoProfile -File tests/registry/run-registry.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
 
-          # The CLI front door, the §3.B refusal contract and the LSP protocol gate: dependency-free
-          # (none of the three probes for node/dotnet/python/php).
+          # The CLI front door, the §3.B refusal contract and the LSP protocol gate. Only the smoke's P42
+          # T9.5 host check needs a runtime: node >= 22, which runs the emitted TS by type-stripping (the
+          # image ships 20; without it that one check skips with a note).
           - leg: smoke-refusals-lsp
+            node: 22
             run: |
               pwsh -NoProfile -File tests/cli/run-cli-smoke.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
               pwsh -NoProfile -File tests/refusals/run-refusals.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
@@ -168,6 +170,26 @@ jobs:
 
       - name: Run leg
         run: ${{ matrix.run }}
+
+  # P42 slice 3 (T2.10, S12): std.encoding's code-page tables and the encoding goldens are GENERATED from .NET 10.
+  # `-Verify` regenerates both in memory from this runner's .NET 10 and fails on any difference from the committed
+  # files (CRLF-normalized), so a hand edit, a stale table or a .NET patch that moved a mapping cannot merge. Needs
+  # only the SDK, not the built binary, so it runs beside `build` rather than after it.
+  encoding-tables:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    name: encoding tables (-Verify)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Regenerate and diff
+        run: pwsh -NoProfile -File scripts/gen-encoding-tables.ps1 -Verify
 
   # Wave-2 slice 7: C++ line coverage of the Core/CLI, report-only (no threshold until a baseline
   # exists). Unit suite + a four-target CLI transpile sweep of the conformance programs, so both the

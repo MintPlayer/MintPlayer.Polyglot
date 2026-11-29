@@ -16,6 +16,7 @@
 #include "mintplayer/polyglot/pg_printer.hpp"
 #include "mintplayer/polyglot/reachability.hpp"
 #include "mintplayer/polyglot/sema.hpp"
+#include "mintplayer/polyglot/std_generated.hpp"
 
 namespace mintplayer::polyglot {
 
@@ -587,6 +588,509 @@ class BinaryWriter {
 }
 )PG";
 
+// std.encoding — text encodings with .NET's exact semantics (P42 R2, D6/D7). No native codec on any target:
+// Node's TextDecoder, Python's and PHP's codecs all differ from .NET (ANALYSIS.md B4/B5), and a browser has no
+// legacy encoder at all. So the algorithm is written ONCE here and runs over tables GENERATED from .NET 10
+// (scripts/gen-encoding-tables.ps1 -> std_encoding_tables.cpp, one `std.encoding.cpNNN` module per code page,
+// each importing only this module). The generator checks a C# model of exactly this code against .NET on every
+// page before it writes, and writes the conformance goldens from native .NET.
+//   * UTF-8: maximal-subpart U+FFFD on decode; a lone surrogate encodes as EF BF BD.
+//   * UTF-16LE: a lone surrogate, either way, and an odd trailing byte are U+FFFD.
+//   * ASCII (20127): a byte >= 0x80 decodes to '?'; every unit >= 0x80 encodes to '?' (a pair to "??").
+//   * A code page: a lead byte with a byte after it takes the pair's table entry (an invalid pair is one
+//     page-specific substitute, U+30FB on 932); encode is best-fit by default, `withReplacementFallback()` writes
+//     '?' instead; a lone surrogate is '?', a pair "??" (or '?' where the table's flags say so).
+//   * `decode` keeps a BOM; `skipBom` says how many bytes to skip. `withReplacementFallback` changes the
+//     encoder only: decode is always the page's default decoder.
+// Two raw primitives per target (`__pgCodec`): a string from scalar values, and a string's UTF-16 code units.
+const char* STD_ENCODING = R"PG(
+import { List } from "std.collections"
+import { Bytes } from "std.binary"
+
+extern class __pgCodec {
+  static fn fromCodePoints(cps: List<i32>): string {
+  }
+  static fn units(s: string): List<i32> {
+  }
+}
+
+// One code page's tables, unpacked at first use: the decode table on the first decode, the encode table (the
+// decode table's first-wins inverse, corrected by the exceptions, plus the best-fit extras) on the first encode.
+class _pg_CodeTable {
+  let blob: string
+  var _pg_decReady: bool = false
+  var _pg_encReady: bool = false
+  var _pg_raw: List<i32> = []
+  var _pg_pos: i32 = 0
+  var _pg_flags: i32 = 0
+  var _pg_leads: List<i32> = []
+  var _pg_rowOf: List<i32> = []
+  var _pg_dec: List<i32> = []
+  var _pg_enc: List<i32> = []
+  constructor(blob: string) {
+    this.blob = blob
+  }
+  fn _pg_byte(): i32 {
+    let x = this._pg_raw[this._pg_pos]
+    this._pg_pos = this._pg_pos + 1
+    return x
+  }
+  fn _pg_varint(): i32 {
+    var v = 0
+    var shift = 0
+    var more = true
+    while more {
+      let x = this._pg_byte()
+      v = v | ((x & 127) << shift)
+      more = x >= 128
+      shift += 7
+    }
+    return v
+  }
+  fn _pg_entry(): i32 {
+    let size = this._pg_byte()
+    if size == 0 {
+      return -1
+    }
+    var v = this._pg_byte()
+    if size == 2 {
+      v = (v << 8) | this._pg_byte()
+    }
+    return v
+  }
+  fn _pg_unpack() {
+    let s = this.blob
+    let n = __pgText.rawLen(s)
+    var raw: List<i32> = []
+    var acc = 0
+    var bits = 0
+    var i = 0
+    while i < n {
+      let c = __pgText.rawCode(s, i)
+      var v = -1
+      if c >= 65 && c <= 90 {
+        v = c - 65
+      } else if c >= 97 && c <= 122 {
+        v = c - 71
+      } else if c >= 48 && c <= 57 {
+        v = c + 4
+      } else if c == 43 {
+        v = 62
+      } else if c == 47 {
+        v = 63
+      }
+      if v >= 0 {
+        acc = ((acc << 6) | v) & 16777215
+        bits += 6
+        if bits >= 8 {
+          bits -= 8
+          raw.add((acc >> bits) & 255)
+        }
+      }
+      i += 1
+    }
+    this._pg_raw = raw
+    this._pg_pos = 0
+  }
+  fn _pg_loadDecode() {
+    if !this._pg_decReady {
+      this._pg_unpack()
+      this._pg_flags = this._pg_varint()
+      var rowOf: List<i32> = []
+      var k = 0
+      while k < 256 {
+        rowOf.add(-1)
+        k += 1
+      }
+      let leadCount = this._pg_varint()
+      var leads: List<i32> = []
+      var r = 0
+      while r < leadCount {
+        let lead = this._pg_byte()
+        rowOf[lead] = r
+        leads.add(lead)
+        r += 1
+      }
+      let total = 256 + 256 * leadCount
+      var dec: List<i32> = []
+      var prev = -1
+      while dec.count < total {
+        let z = this._pg_varint()
+        let run = this._pg_varint() + 1
+        let first = prev + 1 + ((z >> 1) ^ (0 - (z & 1)))
+        var j = 0
+        while j < run {
+          dec.add(first + j)
+          j += 1
+        }
+        prev = first + run - 1
+      }
+      this._pg_rowOf = rowOf
+      this._pg_leads = leads
+      this._pg_dec = dec
+      this._pg_decReady = true
+    }
+  }
+  fn _pg_loadEncode() {
+    if !this._pg_encReady {
+      this._pg_loadDecode()
+      let dec = this._pg_dec
+      let rowOf = this._pg_rowOf
+      let leads = this._pg_leads
+      var enc: List<i32> = []
+      var c = 0
+      while c < 65536 {
+        enc.add(-1)
+        c += 1
+      }
+      var b = 0
+      while b < 256 {
+        if rowOf[b] < 0 {
+          let u = dec[b]
+          if enc[u] < 0 {
+            enc[u] = b
+          }
+        }
+        b += 1
+      }
+      var r = 0
+      while r < leads.count {
+        let rowStart = 256 + 256 * r
+        let lead = leads[r] << 8
+        var t = 0
+        while t < 256 {
+          let u = dec[rowStart + t]
+          if enc[u] < 0 {
+            enc[u] = lead | t
+          }
+          t += 1
+        }
+        r += 1
+      }
+      var cp = -1
+      let exceptions = this._pg_varint()
+      var k = 0
+      while k < exceptions {
+        cp = cp + 1 + this._pg_varint()
+        enc[cp] = this._pg_entry()
+        k += 1
+      }
+      cp = -1
+      let extras = this._pg_varint()
+      k = 0
+      while k < extras {
+        cp = cp + 1 + this._pg_varint()
+        enc[cp] = this._pg_entry() | 65536
+        k += 1
+      }
+      this._pg_enc = enc
+      this._pg_raw = []
+      this._pg_encReady = true
+    }
+  }
+}
+
+class Encoding {
+  let codePage: i32
+  let _pg_kind: i32
+  let _pg_bestFit: bool
+  let _pg_table: _pg_CodeTable
+  constructor(codePage: i32, kind: i32, bestFit: bool, table: _pg_CodeTable) {
+    this.codePage = codePage
+    this._pg_kind = kind
+    this._pg_bestFit = bestFit
+    this._pg_table = table
+  }
+  static fn utf8(): Encoding => Encoding(65001, 0, false, _pg_CodeTable(""))
+  static fn utf16le(): Encoding => Encoding(1200, 1, false, _pg_CodeTable(""))
+  static fn ascii(): Encoding => Encoding(20127, 2, false, _pg_CodeTable(""))
+  static fn _pg_fromTable(codePage: i32, blob: string): Encoding => Encoding(codePage, 3, true, _pg_CodeTable(blob))
+  fn withReplacementFallback(): Encoding => Encoding(this.codePage, this._pg_kind, false, this._pg_table)
+
+  fn decode(data: Bytes): string => this._pg_decode(data, 0, data.length)
+  fn decodeRange(data: Bytes, offset: i32, count: i32): string {
+    let n = data.length
+    if offset < 0 || count < 0 || offset > n - count {
+      throw Error("decodeRange: ${count} byte(s) from offset ${offset} is out of range for length ${n}")
+    }
+    return this._pg_decode(data, offset, count)
+  }
+  fn _pg_decode(data: Bytes, offset: i32, count: i32): string {
+    let stop = offset + count
+    var cps: List<i32> = []
+    if this._pg_kind == 0 {
+      Encoding._pg_decodeUtf8(data, offset, stop, cps)
+    } else if this._pg_kind == 1 {
+      Encoding._pg_decodeUtf16(data, offset, stop, cps)
+    } else if this._pg_kind == 2 {
+      var i = offset
+      while i < stop {
+        let b = (i32)data[i]
+        if b < 128 {
+          cps.add(b)
+        } else {
+          cps.add(63)
+        }
+        i += 1
+      }
+    } else {
+      let t = this._pg_table
+      t._pg_loadDecode()
+      let dec = t._pg_dec
+      let rowOf = t._pg_rowOf
+      var i = offset
+      while i < stop {
+        let b = (i32)data[i]
+        let row = rowOf[b]
+        let nx = i + 1
+        if row >= 0 && nx < stop {
+          cps.add(dec[256 + 256 * row + (i32)data[nx]])
+          i += 2
+        } else {
+          cps.add(dec[b])
+          i += 1
+        }
+      }
+    }
+    return __pgCodec.fromCodePoints(cps)
+  }
+  static fn _pg_decodeUtf8(data: Bytes, start: i32, stop: i32, cps: List<i32>) {
+    var i = start
+    while i < stop {
+      let b0 = (i32)data[i]
+      if b0 < 128 {
+        cps.add(b0)
+        i += 1
+      } else {
+        var need = 0
+        var lo = 128
+        var hi = 191
+        var cp = 0
+        if b0 >= 0xC2 && b0 <= 0xDF {
+          need = 1
+          cp = b0 & 0x1F
+        } else if b0 >= 0xE0 && b0 <= 0xEF {
+          need = 2
+          cp = b0 & 0x0F
+          if b0 == 0xE0 {
+            lo = 0xA0
+          }
+          if b0 == 0xED {
+            hi = 0x9F
+          }
+        } else if b0 >= 0xF0 && b0 <= 0xF4 {
+          need = 3
+          cp = b0 & 0x07
+          if b0 == 0xF0 {
+            lo = 0x90
+          }
+          if b0 == 0xF4 {
+            hi = 0x8F
+          }
+        }
+        if need == 0 {
+          cps.add(0xFFFD)
+          i += 1
+        } else {
+          var j = i + 1
+          var k = 0
+          var ok = true
+          while k < need && ok {
+            if j >= stop {
+              ok = false
+            } else {
+              let b = (i32)data[j]
+              if b < lo || b > hi {
+                ok = false
+              } else {
+                cp = (cp << 6) | (b & 0x3F)
+                lo = 128
+                hi = 191
+                j += 1
+                k += 1
+              }
+            }
+          }
+          if ok {
+            cps.add(cp)
+          } else {
+            cps.add(0xFFFD)
+          }
+          i = j
+        }
+      }
+    }
+  }
+  static fn _pg_decodeUtf16(data: Bytes, start: i32, stop: i32, cps: List<i32>) {
+    var i = start
+    while i + 1 < stop {
+      let u = (i32)data[i] | ((i32)data[i + 1] << 8)
+      i += 2
+      if u >= 0xD800 && u <= 0xDBFF {
+        var v = -1
+        if i + 1 < stop {
+          v = (i32)data[i] | ((i32)data[i + 1] << 8)
+        }
+        if v >= 0xDC00 && v <= 0xDFFF {
+          cps.add(0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00))
+          i += 2
+        } else {
+          cps.add(0xFFFD)
+        }
+      } else if u >= 0xDC00 && u <= 0xDFFF {
+        cps.add(0xFFFD)
+      } else {
+        cps.add(u)
+      }
+    }
+    if i < stop {
+      cps.add(0xFFFD)
+    }
+  }
+
+  fn encode(s: string): Bytes {
+    let units = __pgCodec.units(s)
+    var dst: List<u8> = []
+    if this._pg_kind == 0 {
+      Encoding._pg_encodeUtf8(units, dst)
+    } else if this._pg_kind == 1 {
+      Encoding._pg_encodeUtf16(units, dst)
+    } else if this._pg_kind == 2 {
+      for u in units {
+        if u < 128 {
+          dst.add((u8)u)
+        } else {
+          dst.add(63u8)
+        }
+      }
+    } else {
+      this._pg_encodeTable(units, dst)
+    }
+    return Bytes.fromList(dst)
+  }
+  fn _pg_encodeTable(units: List<i32>, dst: List<u8>) {
+    let t = this._pg_table
+    t._pg_loadEncode()
+    let enc = t._pg_enc
+    let bestFit = this._pg_bestFit
+    var flag = 2
+    if bestFit {
+      flag = 1
+    }
+    let onePerPair = (t._pg_flags & flag) != 0
+    let n = units.count
+    var i = 0
+    while i < n {
+      let u = units[i]
+      i += 1
+      if u >= 0xD800 && u <= 0xDFFF {
+        dst.add(63u8)
+        if u <= 0xDBFF && i < n && units[i] >= 0xDC00 && units[i] <= 0xDFFF {
+          i += 1
+          if !onePerPair {
+            dst.add(63u8)
+          }
+        }
+      } else {
+        let v = enc[u]
+        if v < 0 || (v >= 65536 && !bestFit) {
+          dst.add(63u8)
+        } else {
+          if (v & 65535) > 255 {
+            dst.add((u8)((v >> 8) & 255))
+          }
+          dst.add((u8)(v & 255))
+        }
+      }
+    }
+  }
+  static fn _pg_encodeUtf8(units: List<i32>, dst: List<u8>) {
+    let n = units.count
+    var i = 0
+    while i < n {
+      var c = units[i]
+      i += 1
+      if c >= 0xD800 && c <= 0xDFFF {
+        if c <= 0xDBFF && i < n && units[i] >= 0xDC00 && units[i] <= 0xDFFF {
+          c = 0x10000 + ((c - 0xD800) << 10) + (units[i] - 0xDC00)
+          i += 1
+        } else {
+          c = 0xFFFD
+        }
+      }
+      if c < 0x80 {
+        dst.add((u8)c)
+      } else if c < 0x800 {
+        dst.add((u8)(0xC0 | (c >> 6)))
+        dst.add((u8)(0x80 | (c & 63)))
+      } else if c < 0x10000 {
+        dst.add((u8)(0xE0 | (c >> 12)))
+        dst.add((u8)(0x80 | ((c >> 6) & 63)))
+        dst.add((u8)(0x80 | (c & 63)))
+      } else {
+        dst.add((u8)(0xF0 | (c >> 18)))
+        dst.add((u8)(0x80 | ((c >> 12) & 63)))
+        dst.add((u8)(0x80 | ((c >> 6) & 63)))
+        dst.add((u8)(0x80 | (c & 63)))
+      }
+    }
+  }
+  static fn _pg_encodeUtf16(units: List<i32>, dst: List<u8>) {
+    let n = units.count
+    var i = 0
+    while i < n {
+      var u = units[i]
+      i += 1
+      if u >= 0xD800 && u <= 0xDFFF {
+        if u <= 0xDBFF && i < n && units[i] >= 0xDC00 && units[i] <= 0xDFFF {
+          dst.add((u8)(u & 255))
+          dst.add((u8)(u >> 8))
+          u = units[i]
+          i += 1
+        } else {
+          u = 0xFFFD
+        }
+      }
+      dst.add((u8)(u & 255))
+      dst.add((u8)(u >> 8))
+    }
+  }
+
+  // An exact encoding exists (a best-fit substitution does not count). A lone surrogate is false everywhere, an
+  // astral code point is false on every code page and true on UTF-8/UTF-16LE.
+  fn canEncode(codePoint: i32): bool {
+    if codePoint < 0 || codePoint > 0x10FFFF || (codePoint >= 0xD800 && codePoint <= 0xDFFF) {
+      return false
+    }
+    if this._pg_kind <= 1 {
+      return true
+    }
+    if this._pg_kind == 2 {
+      return codePoint < 128
+    }
+    if codePoint > 0xFFFF {
+      return false
+    }
+    let t = this._pg_table
+    t._pg_loadEncode()
+    let v = t._pg_enc[codePoint]
+    return v >= 0 && v < 65536
+  }
+
+  // The number of BOM bytes `data` starts with for this encoding (EF BB BF for UTF-8, FF FE for UTF-16LE), or 0.
+  fn skipBom(data: Bytes): i32 {
+    let n = data.length
+    if this._pg_kind == 0 && n >= 3 && (i32)data[0] == 0xEF && (i32)data[1] == 0xBB && (i32)data[2] == 0xBF {
+      return 3
+    }
+    if this._pg_kind == 1 && n >= 2 && (i32)data[0] == 0xFF && (i32)data[1] == 0xFE {
+      return 2
+    }
+    return 0
+  }
+}
+)PG";
+
 // The core prelude — `extern class`es always linked into every compilation (no import: `throw`/typed
 // `catch`/`Error`/`yield`/`Iterable` are core language surface, not std). They declare their per-target
 // type spelling (and, for Error, construction + the `message` property) via the binding mechanism, so the
@@ -1147,6 +1651,7 @@ struct StdModule { const char* path; const char* source; };
 const StdModule STD_MODULES[] = {
     {"std.binary", STD_BINARY},
     {"std.collections", STD_COLLECTIONS},
+    {"std.encoding", STD_ENCODING},
     {"std.io", STD_IO},
     {"std.math", STD_MATH},
     {"std.strings", STD_STRINGS},
@@ -1198,12 +1703,18 @@ std::string stdModuleBasename(const std::string& module) {
     return kStdBasenamePrefix + tail;
 }
 
-// A first-party std module's logical name (the registry above; `std.core` is the prelude, not a module).
-bool isStdModuleName(const std::string& name) {
+// The embedded .pg source of a first-party std module, or nullptr: the hand-written registry above, then the
+// GENERATED modules (P42 slice 3: the std.encoding pages and their dispatcher, std_encoding_tables.cpp).
+const char* stdModuleSource(const std::string& name) {
     for (const auto& m : STD_MODULES)
-        if (name == m.path) return true;
-    return false;
+        if (name == m.path) return m.source;
+    for (const GeneratedStdModule* g = kGeneratedStdModules; g->path; ++g)
+        if (name == g->path) return g->source;
+    return nullptr;
 }
+
+// A first-party std module's logical name (the registry above; `std.core` is the prelude, not a module).
+bool isStdModuleName(const std::string& name) { return stdModuleSource(name) != nullptr; }
 
 // Module linking (§4.5): what each module imports from other USER modules, so emission can re-emit the
 // cross-module reference (a target import statement) instead of the inlined copy. Keyed by the importer's
@@ -1577,8 +2088,7 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
         std::string source, canon;
         bool isStd = imp.path.rfind("std.", 0) == 0;
         if (isStd) { // first-party std: embedded, no IO
-            const char* stdSrc = nullptr;
-            for (const auto& m : STD_MODULES) if (imp.path == m.path) stdSrc = m.source;
+            const char* stdSrc = stdModuleSource(imp.path);
             if (!stdSrc) { diags.error(imp.pos, "unknown module '" + imp.path + "'"); continue; }
             source = stdSrc;
             canon = imp.path;
@@ -1728,7 +2238,7 @@ void linkLibModules(CompilationUnit& unit, const LibConfig& lib, ModuleResolver*
 // definitions as read-only virtual documents). Empty when the name isn't a known embedded module.
 std::string embeddedModuleSource(const std::string& name) {
     if (name == kCoreModuleName || name == "core") return STD_CORE;
-    for (const auto& m : STD_MODULES) if (name == m.path) return m.source;
+    if (const char* src = stdModuleSource(name)) return src;
     return std::string();
 }
 

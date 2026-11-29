@@ -1,0 +1,45 @@
+// P42 slice 3 (T2.13): `canEncode(codePoint)` is true only for an EXACT encoding — a best-fit substitution does
+// not count (1252's A-macron, 932's yen sign), and the replacement copy answers the same. A surrogate, a
+// negative value and anything past U+10FFFF are false everywhere; an astral code point is false on every code
+// page and true on UTF-8/UTF-16LE. The .expected golden is written from native .NET 10 by
+// scripts/gen-encoding-tables.ps1.
+
+import "std.io"
+import { Encoding } from "std.encoding"
+import { cp1252 } from "std.encoding.cp1252"
+import { cp932 } from "std.encoding.cp932"
+
+fn tf(b: bool): string {
+  if b {
+    return "true"
+  }
+  return "false"
+}
+
+fn main() {
+  let w = cp1252()
+  print("1252 A=" + tf(w.canEncode(0x41)))
+  print("1252 A-macron=" + tf(w.canEncode(0x100)))
+  print("1252 euro=" + tf(w.canEncode(0x20AC)))
+  print("1252 question=" + tf(w.canEncode(0x3F)))
+  print("1252 astral=" + tf(w.canEncode(0x1F600)))
+  print("1252 surrogate=" + tf(w.canEncode(0xD800)))
+  print("1252 negative=" + tf(w.canEncode(-1)))
+  print("1252 beyond=" + tf(w.canEncode(0x110000)))
+  print("1252 strict A-macron=" + tf(w.withReplacementFallback().canEncode(0x100)))
+  let j = cp932()
+  print("932 hiragana=" + tf(j.canEncode(0x3042)))
+  print("932 yen=" + tf(j.canEncode(0xA5)))
+  print("932 astral=" + tf(j.canEncode(0x1F600)))
+  let utf8Enc = Encoding.utf8()
+  print("utf8 astral=" + tf(utf8Enc.canEncode(0x1F600)))
+  print("utf8 surrogate=" + tf(utf8Enc.canEncode(0xDFFF)))
+  print("utf8 beyond=" + tf(utf8Enc.canEncode(0x110000)))
+  let utf16Enc = Encoding.utf16le()
+  print("utf16le astral=" + tf(utf16Enc.canEncode(0x10FFFF)))
+  print("utf16le surrogate=" + tf(utf16Enc.canEncode(0xD800)))
+  let asciiEnc = Encoding.ascii()
+  print("ascii A=" + tf(asciiEnc.canEncode(0x41)))
+  print("ascii e-acute=" + tf(asciiEnc.canEncode(0xE9)))
+  print("ascii astral=" + tf(asciiEnc.canEncode(0x1F600)))
+}

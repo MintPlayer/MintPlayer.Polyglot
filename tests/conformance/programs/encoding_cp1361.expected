@@ -1,0 +1,7 @@
+cp1361 dec=3474109632 pairs=3094649077 bf=3207523005 strict=429512375 can=1508131126
+invalid pair=003F
+lone lead=0041 003F
+eudc=E000
+sample enc=88 61 D3 BD
+sample dec=AC00 D7A3
+hangul=AC00

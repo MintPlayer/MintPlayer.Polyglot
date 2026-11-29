@@ -185,3 +185,4 @@ void run_p42_ctor();          // P42 (issue #83) slice 1, D12: one constructor p
 void run_p42_enums();         // P42 (issue #83) slice 1, D22: enums are i32 underneath
 void run_p42_stdfiles();      // P42 (issue #83) slice 1b, D21: std modules as shared output files
 void run_p42_binary();        // P42 (issue #83) slice 2: std.binary spellings, per-use refusal, reachability
+void run_p42_encoding();      // P42 (issue #83) slice 3: std.encoding's page modules and the generated tables

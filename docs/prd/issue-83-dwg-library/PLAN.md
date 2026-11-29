@@ -278,8 +278,8 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
     (zigzag varint step, varint run length; real lead rows only), then the exact-encode exceptions (where
     .NET's replacement-fallback encode is not the first-wins inverse of decode: 374 on cp932, 6 on cp950),
     then the best-fit extras (35–731 per page). The encoder's inverse is built at first use. Each page
-    module's source is emitted as **adjacent `R"PG(…)PG"` pieces of at most 16,000 chars** (MSVC 14.44's
-    C2026 limit is 16,380 per literal; C1091 does not fire at 379 KB per TU on 14.44 or 14.52). Sizes: 369
+    module's source is emitted as **adjacent escaped string-literal pieces of at most 16,000 chars** (MSVC
+    14.44's C2026 limit is 16,380 per literal; C1091 does not fire at 379 KB per TU on 14.44 or 14.52). Sizes: 369
     KB of base64 for all 41 pages, 0.5–3.2 KB per single-byte page, 43–76 KB per DBCS page;
   - per page, the exact-encodability data `canEncode` needs (from .NET's replacement-fallback encoder);
   - the `.expected` goldens for the encoding conformance programs (T2.x), computed by **native .NET**;
@@ -296,7 +296,32 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
   (28600 included).
 - Registration: the std registry learns the generated modules (one table, no new mechanism); reachability
   must keep an unimported page out of the output (T2.11).
-- Tests: T2.1–T2.14, T9.1 (`Encoding` case).
+- Tests: T2.1–T2.14, T9.1 (`Encoding` case); T9.4 and T9.5 (the smoke checks slice 1b left for `Encoding`).
+- **Built (2026-11-30).** Settled while building it (PRD §3.2 "Settled while building slice 3"):
+  - **Escaped literals, not raw ones.** The generated sources are ordinary escaped string literals: one adjacent
+    piece per `.pg` line, and a long line (a DBCS page's base64) split into pieces of at most 16,000 chars. A
+    raw literal would carry a CRLF checkout's line ends into the module text. The generated table
+    (`kGeneratedStdModules`, `std_generated.hpp`) is consulted by `stdModuleSource()` after the hand-written
+    modules.
+  - **Lazy tables.** A page's `Encoding` is a module-level value built by `Encoding._pg_fromTable(cp, blob)`.
+    The decode table is unpacked at the first decode. The encode inverse is built at the first `encode` or
+    `canEncode`: first-wins over the decode table, then the exact-encode exceptions, then the best-fit extras.
+    The unpacked blob is dropped once both exist.
+  - **Encoder-only replacement fallback.** `withReplacementFallback()` changes only the encoder. .NET's
+    replacement-fallback *decoder* differs from its default decoder on some cp932 and cp950 pairs, and the std
+    decoder stays the default one. SPEC §8 states it.
+  - **Surrogate pairs are page data.** .NET's best-fit and replacement encoders both write `??` for an astral
+    character on every page today. Each page carries this as two flag bits, one per encoder, so a .NET that
+    writes a single `?` is picked up by regenerating, with no code change. ASCII writes `?` per UTF-16 unit.
+  - **`canEncode` is in the page sweeps.** T2.13's per-page hash is the `can=` field of every T2.4/T2.6 sweep
+    line, and `encoding_can_encode.pg` keeps the vectors, so 41 pages are not swept twice.
+  - **Two codec primitives per target.** `std.encoding` binds only `__pgCodec.fromCodePoints(List<i32>)` and
+    `__pgCodec.units(string)` (a `pgCodec` prelude on each manifest); everything else is `.pg`. TS builds the
+    string in 4,096-code-point chunks, because an argument list has a length limit.
+  - **One `decodeRange` error text.** It is std's own, the same on every target: .NET's
+    `ArgumentOutOfRangeException` text names parameters this API does not have.
+  - **CI.** `-Verify` is its own job in `ci.yml` (.NET 10, no compiler binary needed), parallel to the build.
+    The smoke leg gets node 22 for T9.5's Node host, which runs the emitted TS by type-stripping.
 
 ## Slice 4 — R3: `Meta.members` / `Meta.memberGroups` (D8, D9)
 

@@ -3,3 +3,6 @@ true
 not a reader
 false
 3
+encoding 1252
+true
+not an encoding

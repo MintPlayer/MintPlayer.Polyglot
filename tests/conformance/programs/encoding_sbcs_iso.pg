@@ -1,0 +1,84 @@
+// P42 slice 3 (T2.4): the ISO-8859 single-byte code pages, swept whole against .NET 10. Per page: the decode of
+// every byte, the best-fit and the replacement encode of every BMP scalar value, and canEncode of every BMP
+// code point, each folded to an FNV-1a hash. The .expected golden is written from native .NET 10 by
+// scripts/gen-encoding-tables.ps1.
+
+import "std.io"
+import { Bytes } from "std.binary"
+import { Encoding } from "std.encoding"
+import { cp28591 } from "std.encoding.cp28591"
+import { cp28592 } from "std.encoding.cp28592"
+import { cp28593 } from "std.encoding.cp28593"
+import { cp28594 } from "std.encoding.cp28594"
+import { cp28595 } from "std.encoding.cp28595"
+import { cp28596 } from "std.encoding.cp28596"
+import { cp28597 } from "std.encoding.cp28597"
+import { cp28598 } from "std.encoding.cp28598"
+import { cp28599 } from "std.encoding.cp28599"
+import { cp28603 } from "std.encoding.cp28603"
+import { cp28605 } from "std.encoding.cp28605"
+
+fn fnv(b: Bytes): u32 {
+  var h = 2166136261u32
+  for i in 0..b.length {
+    h = (h ^ (u32)b[i]) * 16777619u32
+  }
+  return h
+}
+
+fn fnvText(text: string): u32 => fnv(Encoding.utf16le().encode(text))
+
+fn all256(): Bytes {
+  let b = Bytes(256)
+  for i in 0..256 {
+    b[i] = (u8)i
+  }
+  return b
+}
+
+// Every BMP scalar value in order (the surrogate range skipped).
+fn bmpString(): string {
+  let b = Bytes(126976)
+  var k = 0
+  for c in 0..65536 {
+    if c < 0xD800 || c > 0xDFFF {
+      b[k] = (u8)(c & 255)
+      b[k + 1] = (u8)(c >> 8)
+      k += 2
+    }
+  }
+  return Encoding.utf16le().decode(b)
+}
+
+fn canHash(e: Encoding): u32 {
+  let b = Bytes(65536)
+  for c in 0..65536 {
+    if e.canEncode(c) {
+      b[c] = 1u8
+    }
+  }
+  return fnv(b)
+}
+
+fn sweep(e: Encoding, bmp: string): string {
+  let dec = fnvText(e.decode(all256()))
+  let bf = fnv(e.encode(bmp))
+  let strict = fnv(e.withReplacementFallback().encode(bmp))
+  let can = canHash(e)
+  return "cp${e.codePage} dec=${dec} bf=${bf} strict=${strict} can=${can}"
+}
+
+fn main() {
+  let bmp = bmpString()
+  print(sweep(cp28591(), bmp))
+  print(sweep(cp28592(), bmp))
+  print(sweep(cp28593(), bmp))
+  print(sweep(cp28594(), bmp))
+  print(sweep(cp28595(), bmp))
+  print(sweep(cp28596(), bmp))
+  print(sweep(cp28597(), bmp))
+  print(sweep(cp28598(), bmp))
+  print(sweep(cp28599(), bmp))
+  print(sweep(cp28603(), bmp))
+  print(sweep(cp28605(), bmp))
+}

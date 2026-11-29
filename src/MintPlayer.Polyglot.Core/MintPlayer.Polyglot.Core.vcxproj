@@ -93,6 +93,7 @@
     <ClInclude Include="include\mintplayer\polyglot\reachability.hpp" />
     <ClInclude Include="include\mintplayer\polyglot\unicode.hpp" />
     <ClInclude Include="include\mintplayer\polyglot\flow.hpp" />
+    <ClInclude Include="include\mintplayer\polyglot\std_generated.hpp" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\polyglot.cpp" />
@@ -116,6 +117,7 @@
     <ClCompile Include="src\sourcemap.cpp" />
     <ClCompile Include="src\reachability.cpp" />
     <ClCompile Include="src\flow.cpp" />
+    <ClCompile Include="src\std_encoding_tables.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

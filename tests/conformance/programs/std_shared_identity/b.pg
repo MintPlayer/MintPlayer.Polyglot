@@ -1,9 +1,17 @@
-// Tests an object a.pg made: only one BinaryReader class may exist at runtime (T9.1).
+// Tests an object a.pg made: only one BinaryReader (and one Encoding) class may exist at runtime (T9.1).
 import { BinaryReader } from "std.binary"
+import { Encoding } from "std.encoding"
 
 fn describe(r: BinaryReader?): string {
   if r is BinaryReader br {
     return "reader of ${br.length}"
   }
   return "not a reader"
+}
+
+fn describeEncoding(e: Encoding?): string {
+  if e is Encoding enc {
+    return "encoding ${enc.codePage}"
+  }
+  return "not an encoding"
 }
