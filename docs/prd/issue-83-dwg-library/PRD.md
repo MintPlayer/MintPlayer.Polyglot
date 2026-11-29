@@ -1,8 +1,9 @@
 # P42 — Library-scale port support: bytes, encodings, member metadata, `super`, sequences, `i53`, 800-module builds (issue #83) — PRD
 
 > **Status:** 📝 investigated, designed and **decided** (2026-11-29). D1–D20 were answered on #83 by the
-> Mercator side and settled in a grilling round (Q1–Q8), which added D21–D23 (`PLAN.md` decision log). Slice 0
-> spikes S1–S12 not yet run; nothing built.
+> Mercator side and settled in a grilling round (Q1–Q8), which added D21–D23 (`PLAN.md` decision log). The
+> Mercator review on PR #84 sharpened S7, the scale fixture and D21, and exposed the match divergence D22 now
+> fixes. Slice 0 spikes S1–S12 not yet run; nothing built.
 > **Issue:** [#83](https://github.com/MintPlayer/MintPlayer.Polyglot/issues/83).
 > **Evidence:** `ANALYSIS.md` (six-agent investigation against `c58fbbf`; ACadSharp re-measured at
 > `4ef6c6a`; spikes in `spikes/`).
@@ -28,7 +29,8 @@ defects that a library this size would hit:
   (`ANALYSIS.md` F8), because every emitted file rebuilds a whole-closure index (F1).
 - **Found along the way:** `Meta.member<Derived, A>("inheritedField")` passes the checker and lowers to `null`
   (D2); std has no hex text, which DXF handles need (A10); `(Color)4` parses as `(Color)` plus a stray statement
-  and `Color.Red | Color.Blue` calls a nonexistent `Color.bor` on TS (D13, D14); and on TS, Python and PHP every
+  and `Color.Red | Color.Blue` calls a nonexistent `Color.bor` on TS (D13, D14); a match no arm fits throws three
+  different errors on C#, TS and PHP and silently takes the last arm on Python (D15); and on TS, Python and PHP every
   emitted file carries its own copy of the std code it reaches (F10), which P42's std classes would turn into
   bundle bloat and split class identity.
 
@@ -95,7 +97,9 @@ let fromList = Bytes.fromList(xs)  // List<u8> <-> Bytes
 The block operations (`copyTo`, `slice`, `fill`) bind natively on every target: DWG pages are decompressed into
 fixed buffers and copied between them, so a per-byte `.pg` loop would be the hot path. No views (`Span`);
 copies are fine. Every index or range out of bounds throws the same `Error` text on every target (the
-`std.strings` rule, SPEC §8), so the TS binding checks bounds.
+`std.strings` rule, SPEC §8), so the TS binding checks bounds. The DWG bit reader reads the whole file byte by
+byte through `b[i]`, on phones too, so the shape of that check (an inline compare or a helper call V8 may not
+inline) is chosen from S7, which times a checked `b[i]` loop against a plain `Uint8Array` loop.
 
 **`BinaryReader` / `BinaryWriter` are written once in `.pg`** (D3), over `Bytes`, the way `i32.parse` is
 written once over one native primitive (`ANALYSIS.md` C5). The integer assembly uses the existing per-target
@@ -329,7 +333,10 @@ class Line : Entity {
 ### 3.7 R7 — keep exact `i64`/`u64`; add a checked `i53`
 
 - **`i64`/`u64` stay `bigint` on TS** (D15). The AC21 CRC64 needs exact u64 with constants above 2⁵³
-  (`ANALYSIS.md` A11), and bigint `Map` keys cost only ~1.3× (C7).
+  (`ANALYSIS.md` A11).
+- **Why `i53` matters for keys:** DWG handles are allocated upward from `$HANDSEED`, so they stay small and dense
+  (a 1M-entity drawing stays below about 2²¹). As `number`s they are V8 small integers, and `Map` lookups run
+  about 5× faster than with `bigint` keys (C7, corrected after the Mercator review).
 - **The two-word `Long` from SPEC §9 is rejected and the row removed:** every operator becomes a call, and Map
   keys by identity break (C8).
 - **New scalar `i53`** (the issue's option b): a plain `number` on TS, `long` on C#, `int` on Python and PHP.
@@ -345,8 +352,10 @@ class Line : Entity {
   target branch.
 - **Spike S7 measures Mercator's pattern** before the type is built, in a browser Worker and in Node: assemble a
   handle from up to 8 bytes as `h * 256 + b`, add or subtract an offset (`DwgStreamReaderBase.cs:985-1001`),
-  and a `Map` get and set — several times per entity over 1M entities, the arithmetic that costs ~10× as
-  `bigint`. If the gain is marginal, R7 drops out of P42 (D15's own exit; the PR is not split).
+  and a `Map` get and set, several times per entity over 1M entities. The `Map` is keyed with dense handles
+  (1..N) plus a few above 2³⁰, so V8's slow path is covered too. Every case runs at least ~200 ms and consumes
+  its result (the existing 1M addition lines finish in 1–4 ms and prove nothing). If the gain is marginal, R7
+  drops out of P42 (D15's own exit; the PR is not split).
 
 ### 3.8 R8 — 800-module builds
 
@@ -366,7 +375,11 @@ fixes, in order of measured weight (`ANALYSIS.md` F1–F5):
    semantic change.
 6. **Guard** (D17): `tests/scale/gen-scale-project.ps1` (a generated fixture, nothing committed but the
    generator: depth-5 hierarchies, ~5 imports per module, a few 5–10k-line modules, a single-top and a 50-top
-   variant) and `tests/scale/run-scale.ps1`. Two parallel `ci.yml` legs, `scale / typescript` and
+   variant) and `tests/scale/run-scale.ps1`. The fixture exercises what P42 adds to each build, not only classes
+   and functions: a third of the modules declare attributed members with enum-flag arguments
+   (`[DxfCodeValue(…, DxfReferenceType.Handle | DxfReferenceType.Optional)]`) and make one `memberGroups` call,
+   and import `std.binary` and `std.encoding`. Otherwise the gate could pass while the real library (1,234
+   `[DxfCodeValue]`, 161 `[DxfSubClass]`, 42 flags enums) misses it. Two parallel `ci.yml` legs, `scale / typescript` and
    `scale / csharp`, on the build artifact under `timeout-minutes: 5`: each builds the 800-module fixture cold
    and **fails above 60 s**, and runs N = 400 to assert t(800)/t(400) ≤ 2.3 (linear is 2.0). **Blocking from
    P42's own PR on.** Acceptance: the PR's runs show ≤ 30 s per target (2× headroom for runner noise); a
@@ -390,6 +403,18 @@ fails `is Encoding` in another), and keep each code page from being its own load
   `__polyglot_std_binary.ts`, `__polyglot_std_encoding_cp932.ts`) beside the entry, the way the C# prelude file
   follows the entry (P40 B7). User files import it like a user module. A std module with nothing to emit
   (extern bindings only, such as `std.strings`) produces no file and no import.
+- **A std file holds its whole module**, not the subset one root reaches. Its bytes are then a function of the
+  module alone (P41 G1), so whichever root produces it first produces the same file, and P41 D4's dedupe is
+  sound. A per-root subset would make the file depend on the root that wrote it, so a second root could find
+  the declarations it needs missing. On TS the bundler's tree-shaking drops what nothing uses.
+- **A page reached only by another root.** A browser build's `.pg` reader takes an `Encoding` and never imports
+  a page; the host's Worker loads the drawing's page with `import('./__polyglot_std_encoding_cpNNN')`. To have
+  the page files written, the build adds a second root that imports `std.encoding.codepages`. Each page file is
+  then written once, and it imports the same `__polyglot_std_encoding` file as the first root's files, so its
+  `Encoding` is the class they see.
+- **A stable contract.** Host code names these files, so SPEC §11 states that the basename
+  `__polyglot_std_<module>` and each page module's exported accessor (`cp932()`) are stable; changing either
+  is a breaking change with a release note.
 - **Unchanged:** the core prelude (`std.core`: `Option`, the wrap and parse helpers) stays copied per file; C#
   keeps std declarations in the entry or its shared prelude file (one link root, no duplication).
 - **Driver:** a std file is produced at most once per target, path and build (P41 D4's `producedModules`), and
@@ -415,8 +440,14 @@ as a plain integer (D13). `.pg` adopts C#'s model:
   parses as the expression `(Color)` plus a stray statement `4`, on every target); a type name used as a value
   is an error; an enum's bitwise operator lowers as an integer operator, not through the user-operator path
   that makes TS emit `Color.bor`.
-- The trap, accepted: an undeclared value travels silently into an enum field and surfaces later as
-  "non-exhaustive match" wherever it is matched, not at the read.
+- **A match no arm fits throws the same error on every target.** An undeclared value reaching a `match` with no
+  `_` arm throws the std `Error` with the text `non-exhaustive match` on all four targets. Until now no value
+  could reach that point, and the targets disagree: C# throws `InvalidOperationException`, TS
+  `Error("non-exhaustive match")`, PHP `UnhandledMatchError`, and Python silently takes the last arm
+  (`ANALYSIS.md` D15). Each manifest's no-match spelling becomes that throw. A `_` arm on a match that already
+  covers every case stays legal, so code that wants to guard against unknown values can.
+- The trap, accepted: an undeclared value travels silently into an enum field and surfaces later as that
+  `non-exhaustive match` error wherever it is matched without a `_` arm, not at the read.
 
 ### 3.11 Bugs fixed in this milestone
 
@@ -426,6 +457,7 @@ as a plain integer (D13). `.pg` adopts C#'s model:
 | `Meta.member` over an inherited member lowers to `null` (`sema.cpp:1663` vs `lower.cpp:1730`) | §3.3 exact lookup + refusal | refusal fixture + unit |
 | `(Color)4` parses as `(Color)` + a stray `4`; a type name passes as a value | §3.10 real enum cast; errors otherwise | conformance + refusal fixtures |
 | `Color.Red \| Color.Blue` calls a nonexistent `Color.bor` on TS | §3.10 native enum bitwise ops | conformance + unit golden |
+| A match no arm fits: three different exceptions, and Python silently takes the last arm (reachable once `(E)n` exists) | §3.10 one `non-exhaustive match` `Error` on every target | conformance program |
 
 ## 4. Scope-contract check (PRD §3)
 
@@ -453,8 +485,9 @@ encoding semantics, and loses the two-word `Long` row.
   round-trips with padding, all 41 pages plus UTF-8/UTF-16LE/ASCII and `canEncode` (with .NET-generated
   goldens), `Meta.members` round-trips, case matching and group order, the `super` chain three deep, the
   constructor pattern, every sequence operation including sort stability **and comparer call counts**, `Set`
-  order after removals, `Queue` across compaction, `i53` edges and Map keys, enum casts and flag operations, and
-  a multi-module program proving std class identity across files.
+  order after removals, `Queue` across compaction, `i53` edges and Map keys, enum casts and flag operations, an
+  undeclared enum value hitting a match without `_`, and a multi-module program proving std class identity
+  across files. A CLI smoke covers a page reached only by a second root, loaded through `import()`.
 - **Refusal fixtures** (`tests/refusals/fixtures/`): two constructors, inherited `Meta.member`, `Meta.members`
   with an unmatched or ambiguous member, a type-parameter `T`, a generic base in `memberGroups`, `super` value,
   static, abstract, missing-member and field cases, `super.p = v` on a target lacking it (if gated), `i53`

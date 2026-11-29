@@ -3671,8 +3671,9 @@ bundle size weigh most) and settled in a grilling round that added D21–D23.
   ACadSharp multi-constructor classes.
 - **R6:** `std.sequences` written once in `.pg` (eager, a stable merge sort, identical comparer call counts), `Set`
   over `Map`, `Queue` over `List`.
-- **R7:** exact `u64` stays (ACadSharp's CRC64 needs it; bigint Map keys cost only ~1.3×); the two-word `Long` is
-  rejected; a checked `i53` (TS `number`) if S7, run on Mercator's handle pattern, shows the gain.
+- **R7:** exact `u64` stays (ACadSharp's CRC64 needs it); the two-word `Long` is rejected; a checked `i53` (TS
+  `number`) if S7, run on Mercator's handle pattern, shows the gain. Dense handle keys stay V8 small integers and
+  look up ~5× faster than `bigint` (the first reading, ~1.3×, used keys spread over 53 bits).
 - **R8:** 400 modules already take more than 3 minutes on the Debug CLI because every emitted file rebuilds a
   whole-closure index. Hoist the per-root facts, read each module once, cache parses per process, and guard it with
   two blocking `ci.yml` legs (TS, C#): the 800-module cold build fails above 60 s per target.
@@ -3680,4 +3681,5 @@ bundle size weigh most) and settled in a grilling round that added D21–D23.
   `__polyglot_std_<module>` instead of being copied into every file, so a std class has one identity and a code page
   loads on demand.
 - **D22 enums:** C#'s model — `i32` underneath, unchecked `(E)n`, same-enum `| & ^ ~` that fold as constants,
-  `hasFlag`, `isDefined`.
+  `hasFlag`, `isDefined`. Because `(E)n` makes an undeclared value reachable, a match no arm fits now throws
+  `non-exhaustive match` on every target (C# and PHP threw other exceptions; Python silently took the last arm).

@@ -2,8 +2,9 @@
 
 > Design contract: `PRD.md`. Evidence: `ANALYSIS.md`. Spike scripts and results: `spikes/`. Issue: #83.
 > **Status (2026-11-29):** investigated (six agents), designed and **decided**: D1–D20 answered on #83
-> (comment 7259326399), settled in a grilling round (Q1–Q8) that added D21–D23. Log at the bottom. Slice 0
-> spikes S1–S12 not yet run. Nothing built.
+> (comment 7259326399), settled in a grilling round (Q1–Q8) that added D21–D23, then refined by the Mercator
+> review on PR #84 (comment 7259994541: S7, the scale fixture, D21's second-root case, the match divergence). Log
+> at the bottom. Slice 0 spikes S1–S12 not yet run. Nothing built.
 
 **Build discipline (the maintainer's standing rule).** Do **not** build or run tests locally. Implement every
 slice, commit per slice, push, and read CI (`gh pr checks` / `gh run view --log-failed`). The most a slice may
@@ -35,10 +36,10 @@ its golden comes from. None of them runs locally.
 | S1 | Can an extension declare its **own** type parameter (`fn List<T>.map<U>(f: (T) => U): List<U>`), and does inference bind `U` from the lambda on all four targets? | Debug exe on a snippet, `--target` each; run the outputs with `dotnet`/`node`/`python`/`php` | D13: extension methods vs static `Seq.map(xs, f)` |
 | S2 | Does a `List<T>` receiver bind an extension declared on `Iterable<T>`? Does an extension on `T[]` work? | same | D13: which receivers get the operations |
 | S3 | (a) `xs.count(pred)` against the bound `count` property: which wins, and is the message clear? (b) A std class named `Set` / `Queue` in TS output: can it be spelled without shadowing the global `Set` that TS runtime helpers or user code use? Python `set`, PHP `Set` | Debug exe + `tsc --noEmit --strict` on the output | D13 (`countWhere`), D14 (`Set`, else `HashSet`/`OrderedSet`) |
-| S4 | May an `extern class` declare a constructor (`Bytes(n)`) and `operator fn get/set` (SPEC §6.2), and can a manifest bind the indexer to native `b[i]` on TS (not the user-class `.get()`/`.set()` spelling) with a bounds check? | Debug exe on an extern-class snippet + a hand-edited manifest copy in the scratchpad | D2: `b[i]` vs `b.get(i)`; the size of the Core change |
+| S4 | May an `extern class` declare a constructor (`Bytes(n)`) and `operator fn get/set` (SPEC §6.2), and can a manifest bind the indexer to native `b[i]` on TS (not the user-class `.get()`/`.set()` spelling) with a bounds check? | Debug exe on an extern-class snippet + a hand-edited manifest copy in the scratchpad | D2: `b[i]` vs `b.get(i)`; the size of the Core change (S7 picks the bounds check's shape) |
 | S5 | `Meta.members` ergonomics under the locked rules (D8, D9): hand-desugar ACadSharp `Line`, `Circle`, `Layer`/`TableEntry` and the `DimensionLinear` chain into `.pg`; write the reader (group-code-100 marker selects a level's map, `IsEmpty` levels fold into the next more-derived level) and the writer's value conversion | `.pg` in the scratchpad, compiled with the Debug exe to C# and TS and run | Validates D8/D9; any gap goes back to the maintainer before slice 4 |
 | S6 | Python: `super(C, C).p.fset(self, v)` when `p` is defined two levels up and overridden one level up; `super(C, self).m()` inside a lambda. PHP: `parent::m()` and `parent::p()` (emulated property) in a 3-level chain and inside a closure | `python -I -c`, `php -r` | D11: whether `super.p = v` needs the `super:propertySet` gate |
-| S7 | Mercator's handle pattern (`DwgStreamReaderBase.cs:985-1001`): assemble a handle from up to 8 bytes as `h * 256 + b`, add or subtract an offset, a `Map` get and set — several times per entity over 1M entities, as checked `number` (`Number.isSafeInteger` after each op) vs unchecked `number` vs `bigint`, in Node **and** in a browser Worker (`playwright_node` MCP) | extend `spikes/int64/bench.js` | D15: whether R7 stays in P42 |
+| S7 | (a) Mercator's handle pattern (`DwgStreamReaderBase.cs:985-1001`): assemble a handle from up to 8 bytes as `h * 256 + b`, add or subtract an offset, a `Map` get and set — several times per entity over 1M entities, as checked `number` (`Number.isSafeInteger` after each op) vs unchecked `number` vs `bigint`. The `Map` keys are **dense handles 1..N plus a few above 2³⁰** (V8's small-integer limit), not keys spread over 53 bits. (b) A byte-by-byte read loop through a checked `b[i]` (inline compare, and a helper call) against a plain `Uint8Array` loop. Every case runs ≥ ~200 ms and consumes its result; all of it in Node **and** in one browser Worker run (`playwright_node` MCP) | extend `spikes/int64/bench.js` | (a) D15: whether R7 stays in P42; (b) D2: the TS bounds check's shape |
 | S8 | Encoding table packing for the **41 pages**: packed size per page (base64 + run-length vs delta coding); MSVC string-literal limits (16,380 bytes per piece, C2026; ~64 KB total, C1091) vs a `char[]` initializer; how `tsc`, `csc`, `python` and `php` handle a 100 KB string constant | the S-B dump + a small packer script; one `cl` compile of a generated test `.cpp` | D6: the table format and how the generated `.cpp` embeds it |
 | S9 | Does ACadSharp's hand-written `TextEncoding.Windows1252` differ from .NET cp1252, and which read/write paths call which? | diff the C# table against the dump; grep call sites | B9: whether the port needs its own table (library data, not std) |
 | S10 | Release-CLI scale: N = 100/200/400/800 modules, one top and 50 tops, cold build and no-change rebuild, per target (C# and TS); a `perf` profile at N = 400 | throwaway `workflow_dispatch` job running `spikes/scale/gen.ps1` + `run.sh` against the CI build artifact | D16 (fix order); the baseline against D17's 60 s budget |
@@ -70,7 +71,13 @@ S1–S6 and S9 run on the local Debug exe or plain interpreters. S7 is Node plus
     operator-overload path, so TS looks the operator up in its `opMethod` table and emits `Color.bor(…)`; C#,
     Python and PHP happen to spell `|` there already. The C# casts `(Color)n` and `(int)e` get templates;
     TS/Python/PHP pass the integer through.
-- Tests: T5.1–T5.6, T3.10, T10.1–T10.6 (§T).
+  - **A match no arm fits** (reachable once `(E)n` exists, `ANALYSIS.md` D15): every manifest's no-match spelling
+    throws the std `Error` with the text `non-exhaustive match`. C# replaces `InvalidOperationException()`
+    (`csharp:1023`); TS keeps its throw (`typescript:1604`) if it already is the std `Error`; PHP adds a
+    `default =>` arm that throws (`php:1951`); Python's fold gets a throwing seed instead of rendering the last
+    arm unconditionally (`python:3073-3105`; a throw needs an expression helper, as the prelude's other raises
+    do). A `_` arm on a match that already covers every case stays legal.
+- Tests: T5.1–T5.6, T3.10, T10.1–T10.7 (§T).
 
 ## Slice 1b — std modules as shared output files (D21)
 
@@ -83,6 +90,10 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
   declaration of that module imports it through the **user-module import path** (the same specifier rules
   P40 B7 uses for the C# prelude file's placement and P29 for cross-directory imports). Std modules
   that import each other (`std.encoding.cp932` → `std.encoding`) import each other's files the same way.
+- **Whole module per file:** a std file holds all of its module's emitted declarations, not the subset the
+  current root reaches. Its bytes are a function of the module alone (P41 G1), so the first root to produce it
+  produces the same file any other root would, and the dedupe below is sound. The per-file prelude keeps its
+  per-file pruning; on TS, the bundler tree-shakes the std files.
 - **Routing:** the std file goes beside the entry (the root's output directory). Python and PHP cannot import
   across directories, so a build routing roots to several output directories writes one copy per directory.
 - **Driver:** each std file is produced at most once per target, path and build (P41 D4's `producedModules`),
@@ -91,7 +102,7 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
   with only extern bindings (`std.strings`) emits no file and no import. The core prelude stays per file.
 - **Data, not a target branch:** the trigger is the existing `preludePerFile` trait; the reserved basename
   prefix is a Core constant beside `__polyglot_prelude`.
-- Tests: T9.1–T9.4.
+- Tests: T9.1–T9.5.
 
 ## Slice 2 — R1: `Bytes`, `std.binary`, bit casts, hex text, file bytes (D2–D5)
 
@@ -100,7 +111,8 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
   (C# `Buffer.BlockCopy`, TS `target.set(this.subarray(…), targetOffset)`, Python slice assignment, PHP a loop
   in the binding), a copying `slice(start, end)`, `fill(value)`, `Bytes.fromList`/`toList`. Out-of-range index
   or range throws the same `Error` text on every target (the `std.strings` rule, SPEC §8), so the TS binding
-  checks bounds. No views.
+  checks bounds, in the shape S7 (b) measured fastest (an inline compare unless a helper proves as fast). No
+  views.
 - `BinaryReader`/`BinaryWriter` in `.pg`: LE + BE for `u8 i8 u16 i16 u32 i32 u64 i64 f32 f64`, `readBytes`,
   a settable `position` (setting it outside `[0, length]` throws on the reader; on the writer past the end it
   grows with zero fill on the next write), `length`, `remaining`; the growable writer doubles and back-patches
@@ -214,7 +226,8 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
 - **Parse cache:** the std core, std modules, lib prelude and user modules parsed once per process, keyed by
   canonical path + content hash; each compile gets an immutable shared AST or a cheap clone. Used by the CLI
   across tops (the D16 many-tops answer, keeping P41 D4's per-root compiles) and by the LSP across analyses.
-- **The guard (D17):** `tests/scale/gen-scale-project.ps1` and `tests/scale/run-scale.ps1` (T8.1–T8.2); two
+- **The guard (D17):** `tests/scale/gen-scale-project.ps1` and `tests/scale/run-scale.ps1` (T8.1–T8.2). The
+  fixture uses what slices 1–4 add, so the gate measures the real library's shape (T8.1). Two
   parallel `ci.yml` legs, `scale / typescript` and `scale / csharp`, on the existing build artifact with
   `timeout-minutes: 5`, each failing above **60 s** for the 800-module cold build or above **2.3** for
   t(800)/t(400). **Blocking from this PR on.** An `nx` target per output (`polyglot:scale-ts`,
@@ -226,11 +239,13 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
 ## Slice 9 — docs
 
 - SPEC: §3 (scalars: `i53`, bit casts, `toHex(minWidth)`, hex parsing), §4.2 (one constructor), §4.5 (enums
-  are `i32` underneath: casts, `isDefined`, same-enum bitwise ops, `hasFlag`), §4.7 (`Meta.members`,
+  are `i32` underneath: casts, `isDefined`, same-enum bitwise ops, `hasFlag`; a match no arm fits throws
+  `non-exhaustive match` on every target), §4.7 (`Meta.members`,
   `memberGroups`, the matching rules, exact-type `Meta.member`), §6.2 (indexers on extern classes, if S4), §7
   (`super`), §8 (`std.binary`, `std.encoding`, `std.encoding.codepages`, `std.sequences`, `Set`, `Queue`,
   `std.meta`), §9 (rows: bit-cast NaN payloads, `i53`, encodings follow .NET 10; remove the two-word `Long`
-  row), §10 / §10.1 (the new refusals; `super_method` leaves the list), §11 (the `__polyglot_std_*` files).
+  row), §10 / §10.1 (the new refusals; `super_method` leaves the list), §11 (the `__polyglot_std_*` files,
+  stated as a **stable contract**: host code names the basename and each page module's accessor `cpNNN()`).
 - `docs/plugin-authoring.md`: the `preludePerFile` trait now also routes non-core std modules to shared files;
   the reserved `__polyglot_std_` basename; the new binding keys (`Bytes.*`, bit casts, `superCall`…,
   `checkInt53`, enum casts).
@@ -240,7 +255,9 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
 - `docs/prd/PLAN.md` P42 entry (status, decisions, release notes); CLAUDE.md "Next step".
 - Release notes: two constructors in one class are now an error (they miscompiled); `Meta.member` on an
   inherited member is now an error (it returned `null`); a cast to a class and a type name as a value are now
-  errors (they miscompiled); TS enum `|` works; TS/Python/PHP output gains `__polyglot_std_*` files.
+  errors (they miscompiled); TS enum `|` works; a match no arm fits throws `non-exhaustive match` on every
+  target (C#, PHP threw other exceptions; Python took the last arm); TS/Python/PHP output gains
+  `__polyglot_std_*` files.
 
 ## Slice 10 — end gate (CI)
 
@@ -384,7 +401,7 @@ leg time decide whether a sweep samples or covers every pair.
 
 | ID | File | Pins |
 |---|---|---|
-| T8.1 | `tests/scale/gen-scale-project.ps1` | deterministic generator (seeded): N modules, depth-5 hierarchies, ~5 imports per module, a few 5–10k-line modules, a `-Tops 1` or `-Tops 50` variant; writes into a temp dir, nothing committed but the script |
+| T8.1 | `tests/scale/gen-scale-project.ps1` | deterministic generator (seeded): N modules, depth-5 hierarchies, ~5 imports per module, a few 5–10k-line modules, a `-Tops 1` or `-Tops 50` variant. A third of the modules use P42's per-build features: attributed members whose arguments combine enum flags, a class marker attribute per level, one `Meta.memberGroups` call, and imports from `std.binary` and `std.encoding` (so the D21 std files are produced). Writes into a temp dir; nothing committed but the script |
 | T8.2 | `tests/scale/run-scale.ps1` | `-Target typescript\|csharp`: cold CLI build, no-change rebuild, one-file-touched rebuild (through the MSBuild package when `-NuGet` is given); prints a table; exits non-zero when the 800-module cold build exceeds 60 s or t(800)/t(400) > 2.3 |
 | T8.3 | `ci.yml` legs `scale / typescript`, `scale / csharp` | run T8.2 at N = 400 and 800, one top and 50 tops, on the build artifact, in parallel, under `timeout-minutes: 5`; **blocking** from this PR on |
 | T8.4 | unit `tests_p42_scale.cpp` | through a counting resolver (`test_support`): every module's source is requested **once** per root, however many importers it has |
@@ -399,6 +416,7 @@ leg time decide whether a sweep samples or covers every pair.
 | T9.2 | unit `tests_p42_stdfiles.cpp` | two TS modules reaching `std.binary` emit one `__polyglot_std_binary.ts`, both import it, neither contains `BinaryReader`'s body; the core prelude is still copied per file; on C# no `__polyglot_std_*` file appears |
 | T9.3 | unit, same file | a module using only extern-bound std (`std.strings`) emits no std file and no import; a std module importing another (`cp932` → `encoding`) imports its file |
 | T9.4 | CLI smoke (`tests/cli/run-cli-smoke.ps1`) | a pgconfig with two output directories: TS std files beside the entry; Python gets one copy per directory; the outputs record lists every std file; `polyglot build --check` reports clean after a build |
+| T9.5 | CLI smoke, same script | the browser-build shape: in one output directory, root 1 takes an `Encoding` parameter and imports no page; root 2 imports only `std.encoding.codepages`. Each page file is written **once**, byte-identical to a build of root 2 alone. A Node host script loads `./__polyglot_std_encoding_cp932` with `import()`, passes its `Encoding` to root 1's exported function, which decodes a sample, and checks `instanceof` against the `Encoding` class root 1 imports |
 
 ### D22 — enums (slice 1)
 
@@ -410,17 +428,19 @@ leg time decide whether a sweep samples or covers every pair.
 | T10.4 | refusal `type_name_as_value.pg` | `let c = Color` |
 | T10.5 | refusal `enum_bitwise_mixed.pg` | `Color.Red \| Size.Big`, and `Color.Red \| 1` |
 | T10.6 | unit `tests_p42_enums.cpp` | the TS golden of `a \| b` on an enum (native `\|`, no `.bor`); the C# goldens of both casts; an explicit enum value outside `i32` is refused |
+| T10.7 | `enum_match_undeclared.pg` | `(Color)99` reaching a `match` that covers every declared case without `_`: caught as `Error`, message `non-exhaustive match` printed, on all four targets (Python no longer takes the last arm); the same match with a `_` arm returns the `_` value |
 
 ---
 
 ## Decision log (locked 2026-11-29)
 
-Sources: **#83** = the answer on the issue (comment 7259326399); **Qn** = the grilling round.
+Sources: **#83** = the answer on the issue (comment 7259326399); **Qn** = the grilling round; **#84** = the
+Mercator review on the PR (comment 7259994541).
 
 | ID | Decision | Source |
 |---|---|---|
 | D1 | **One PR** for all eight requests (rule 8), slices committed in order. R7 may drop out under D15's own exit (drops the feature, not a split); R8 stays | #83 |
-| D2 | A dedicated `Bytes` extern type (C# `byte[]`, TS `Uint8Array`, Python `bytearray`, PHP `\ArrayObject`): `Bytes(n)` zero-filled, `length`, `b[i]` as `u8`, native `copyTo(target, targetOffset, sourceOffset, count)`, copying `slice(start, end)`, `fill`; no views; numeric `T[]` never lowers to typed arrays | #83 |
+| D2 | A dedicated `Bytes` extern type (C# `byte[]`, TS `Uint8Array`, Python `bytearray`, PHP `\ArrayObject`): `Bytes(n)` zero-filled, `length`, `b[i]` as `u8`, native `copyTo(target, targetOffset, sourceOffset, count)`, copying `slice(start, end)`, `fill`; no views; numeric `T[]` never lowers to typed arrays. The TS bounds check takes the shape S7 (b) measures fastest | #83, #84 |
 | D3 | `BinaryReader`/`BinaryWriter` written once in `.pg` over bound `Bytes` primitives, with a settable `position` and a growable, back-patching writer; the DWG bit reader stays library code | #83 |
 | D4 | Signed bit casts (`f64` ↔ `i64`, `f32` ↔ `i32`), as the issue proposes; NaN payloads unspecified (a §9 row) | #83 |
 | D5 | Hex text: `toHex(minWidth: i32 = 0)` (uppercase, two's complement at the width, zero-padded to `minWidth`, never truncated), `parseHex`/`tryParseHex` with one strict grammar | #83 |
@@ -433,12 +453,12 @@ Sources: **#83** = the answer on the issue (comment 7259326399); **Qn** = the gr
 | D12 | One constructor per class or record, as an error; default parameters + named `static fn` factories documented; N-constructor lowering rejected | #83 |
 | D13 | `std.sequences` in `.pg`, eager, returning `List`; `countWhere` instead of `count(pred)`; `mapNotNull` added (replaces `OfType`/`Cast`); v1 list in PRD §3.6; `flatMap`, `distinct`, `groupBy`, `toMap`, `skip`/`take` deferred | #83 |
 | D14 | `Set<T: IMapKey>` over `Map<T, bool>`, `Queue<T>` over `List<T>` with compaction, in `std.collections`; `Set` if TS can spell it without shadowing the global (S3), else `HashSet`/`OrderedSet` | #83 |
-| D15 | `i64`/`u64` stay exact `bigint` on TS; the two-word `Long` is rejected and its §9 row removed; a new checked `i53` (bitwise refused in v1). S7 measures Mercator's handle pattern in Node and a browser Worker; R7 drops out if the gain is marginal | #83 |
+| D15 | `i64`/`u64` stay exact `bigint` on TS; the two-word `Long` is rejected and its §9 row removed; a new checked `i53` (bitwise refused in v1). S7 measures Mercator's handle pattern in Node and a browser Worker, with dense handle keys (1..N, plus a few above 2³⁰) and ≥ 200 ms per case; R7 drops out if the gain is marginal | #83, #84 |
 | D16 | Scale: per-root index, bucketed slices, visited-before-read, a per-process content-hashed parse cache shared across tops (keeps P41 D4) and LSP analyses; an Nx target per output, the whole library in one run | #83 |
-| D17 | Scale guard: generator + runner + two parallel `ci.yml` legs (`scale / typescript`, `scale / csharp`); the 800-module cold build fails above **60 s** per target, t(800)/t(400) ≤ 2.3; **blocking from this PR on**; acceptance ≤ 30 s per target, a shortfall goes back to the maintainer; S10 is the baseline | #83, Q8 |
+| D17 | Scale guard: generator + runner + two parallel `ci.yml` legs (`scale / typescript`, `scale / csharp`); the 800-module cold build fails above **60 s** per target, t(800)/t(400) ≤ 2.3; **blocking from this PR on**; acceptance ≤ 30 s per target, a shortfall goes back to the maintainer; S10 is the baseline. A third of the fixture's modules use attributed members with enum-flag arguments, a `memberGroups` call and `std.binary`/`std.encoding` imports | #83, Q8, #84 |
 | D18 | MSBuild stays all-or-nothing (P28); LSP incremental analysis is a separate issue | #83 |
 | D19 | New std modules bind on all four targets (the anti-silent-drop contract), so PHP is correct but slow; the DWG library targets C# and TS; PHP's u64 caveat stands | #83 |
 | D20 | Code pages: **41** — Windows 874, 932, 936, 949, 950, 1250–1258; DOS 437, 720, 737, 775, 850, 852, 855, 857, 860, 861, 863, 864, 865, 866, 869; ISO-8859-1 to -9, -13, -15; Johab 1361 — plus UTF-8, UTF-16LE, ASCII. ISO-8859-10 (28600) has no .NET table; the library falls back to 1252, as ACadSharp does | #83, Q7 |
-| D21 | On `preludePerFile` targets (TS, Python, PHP), each non-core std module with emitted declarations is written once per output directory as `__polyglot_std_<module>` beside the entry and imported like a user module; extern-only modules emit no file; the core prelude stays per file; C# unchanged; P41 D4 dedupe and the outputs record cover it | Q2 |
-| D22 | Enums are `i32` underneath: `(i32)e` and an unchecked `(E)n` are real casts; `E.isDefined(n)`; `\| & ^ ~` on two values of the same enum yield it and fold as constants (valid in attribute arguments); `e.hasFlag(f)`; no `flags` keyword. A cast to a non-scalar, non-enum type and a type name as a value become errors; TS spells enum `\|` natively | Q3 |
+| D21 | On `preludePerFile` targets (TS, Python, PHP), each non-core std module with emitted declarations is written once per output directory as `__polyglot_std_<module>` beside the entry and imported like a user module; extern-only modules emit no file; the core prelude stays per file; C# unchanged; P41 D4 dedupe and the outputs record cover it. A std file holds its whole module (no per-root pruning), so any root produces the same bytes; a page reached only by a second root is written once and shares the first root's `Encoding` class; the basename and page accessors are a stable contract (SPEC §11) | Q2, #84 |
+| D22 | Enums are `i32` underneath: `(i32)e` and an unchecked `(E)n` are real casts; `E.isDefined(n)`; `\| & ^ ~` on two values of the same enum yield it and fold as constants (valid in attribute arguments); `e.hasFlag(f)`; no `flags` keyword. A cast to a non-scalar, non-enum type and a type name as a value become errors; TS spells enum `\|` natively. A match no arm fits throws `non-exhaustive match` on every target (today three different exceptions, and Python takes the last arm); a `_` arm on a fully covered match stays legal | Q3, #84 |
 | D23 | The generator reads .NET 10 (the LTS CI pins); .NET 11.0.0's tables are identical (checked 2026-11-29); `-Verify` catches drift on a future runtime | Q7 follow-up |

@@ -8,6 +8,7 @@
 > Design: `PRD.md`. Plan, spikes still to run, tests, decisions: `PLAN.md`.
 > **Decision round (2026-11-29):** A3 corrected from the maintainer's reading of ACadSharp; A19, B10, B11, D13,
 > D14 and F10 added from probes run while the decisions were settled (.NET 11.0.0, the Debug CLI).
+> **Mercator review on #84 (2026-11-29):** C7 and G2 corrected (dense handle keys); D15 added.
 
 The issue's counts were taken by grep. Leg 5 re-measured how ACadSharp *uses* each feature, because the
 design depends on the use, not on the count. Where the two disagree, this file says so.
@@ -73,7 +74,7 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 | C4 | `f32` is a plain `number` on TS, arithmetic relaxed (SPEC §9) | `typescript:28` |
 | C5 | Std FFI: an `extern class` member is a stub, each manifest maps `"Class.member"` to a template; a `static fn` with a body in an extern block is plain `.pg` everywhere (the `__pgText` parse grammar is the precedent: written once, one native primitive) | `compiler.cpp:357-385,497-510`, `typescript:4815` |
 | C6 | `IMapKey` admits strings and integer scalars, so `i64`/`u64` already work as `Map` keys; JS `Map` compares bigints by value | `sema.cpp:4461-4474` |
-| C7 | **Benchmark** (Node 24.15, 1M entries, keys spread over 53 bits, two runs, noisy): Map insert/lookup **number 433/398 ms, bigint 569/541 ms (~1.3×)**, `"hi:lo"` string 1200/1577 ms, nested Map 825/332 ms. 1M additions: number 1–4 ms, bigint 42–46 ms (~10×), `asIntN` wrap nearly free | `spikes/int64/results.txt` (the 100M/10M lines run different iteration counts; compare only the 1M lines) |
+| C7 | **Benchmark** (Node 24.15, 1M entries, two runs, noisy). Keys spread over 53 bits (V8 heap numbers): Map insert/lookup **number 433–760/398–572 ms, bigint 569–837/541–732 ms (~1.3×)**, `"hi:lo"` string 1200/1577 ms, nested Map 825/332 ms. **Dense keys 0..N (V8 small integers, the shape of DWG handles allocated upward from `$HANDSEED`): number 313–320/93–154 ms, about 2× faster insert and 5× faster lookup than bigint.** *(Corrected after the Mercator review on #84: the first reading compared only the 53-bit case, the worst one for `number`.)* The addition lines prove nothing yet: the 1M runs finish in 1–4 ms, and the 100M/10M lines run different iteration counts; S7 re-measures with ≥ 200 ms per case | `spikes/int64/results.txt`, `spikes/int64/bench.js:8-27` |
 | C8 | A two-word `Long` class would turn every operator into a call, break bigint-by-value `Map` keys (identity), and gain a constant factor at best | leg 1 §6(a) |
 | C9 | Bit casts are exact for ±0, ±∞ and subnormals through `BitConverter` (C#), `DataView` (TS), `struct` (Python), `pack`/`unpack` (PHP; a u64 above 2⁶³ comes out negative, the existing caveat). NaN payloads are not portable | leg 1 §5 |
 | C10 | Indexers on user classes already exist (`operator fn get/set`, SPEC §6.2; TS spells them `.get()`/`.set()`), so a byte buffer can offer `b[i]` without a new feature, if an `extern class` may declare them (spike S4) | SPEC §6.2 |
@@ -96,6 +97,7 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 | D12 | `.pg` has no access modifiers on members and no nested types (SPEC §11 has only a module-level `private` opt-out) | SPEC.md:1139 |
 | D13 | **Bug:** `(Color)4` is not a cast. The parser reads `(Color)` as a parenthesized expression and `4` as a separate expression statement, and sema accepts a type name as a value. Every target miscompiles: C# `var c = Color; _ = 4;`, TS `const c = Color;`, Python `c = Color` then `4`, PHP `$c = $Color; 4;` | Debug-exe probe, decision round |
 | D14 | **Bug:** `Color.Red \| Color.Blue` takes the user-operator path: TS looks `\|` up in its `opMethod` table and emits `Color.bor(Color.Red, Color.Blue)`, which fails at run time (an enum is a plain `number`). C#, Python and PHP emit `\|`. All four targets store an enum as a plain integer (C# a real `enum`) | `typescript:117` (`"\|": "bor"`), Debug-exe probe |
+| D15 | **A match no arm fits behaves differently on each target.** C# appends `_ => throw new InvalidOperationException()`; TS throws `Error("non-exhaustive match")`; PHP's `match (true)` without a default throws `UnhandledMatchError`; Python's ternary chain renders the **last arm unconditionally** (the fold's `seed`), so it silently takes that arm. Unreachable until now, since every enum or union value is a declared case; D22's unchecked `(E)n` makes it reachable | `csharp:1023`, `typescript:1604`, `php:1951`, `python:3073-3105`, `backend_engine.cpp:120-125` |
 
 ## E. Leg 4: sequences and collections
 
@@ -132,9 +134,10 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 1. **Request 4's premise is out of date.** PHP can spell base-member access (`parent::m()`, `parent::prop()`
    through property emulation, D6). What none of the targets but C#/TS spell natively is *assignment* through
    `super` (D7), and ACadSharp needs exactly that (A6).
-2. **Request 7's motivation is weaker than assumed for keys, stronger for arithmetic.** `bigint` Map keys
-   cost ~1.3× (C7); bigint arithmetic ~10×. And `u64` cannot be replaced wholesale: CRC64 needs exact u64
-   (A11).
+2. **Request 7 holds for keys: dense handles make `number` keys ~5× faster to look up than `bigint`** (C7,
+   corrected: the first reading used keys spread over 53 bits, which are heap numbers in V8, and called the gap
+   ~1.3×). The arithmetic gap is not measured reliably yet (S7). And `u64` cannot be replaced wholesale: CRC64
+   needs exact u64 (A11).
 3. **Request 2 understated the fidelity problem.** No target's native codecs match .NET (B4, B5), and .NET's
    default is best-fit, not `?` (B2).
 4. **Request 5 hides a miscompile.** Two constructors today silently merge (D9).
@@ -144,4 +147,5 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
    term is per-file whole-closure work in the emitter (F1), not parsing.
 7. **Not in the issue, needed:** hex text for handles (A10).
 8. **Not in the issue, found in the decision round:** enum casts and enum `|` miscompile (D13, D14), and
-   ACadSharp leans on both (A19); std code is copied into every emitted TS/Python/PHP file (F10).
+   ACadSharp leans on both (A19); std code is copied into every emitted TS/Python/PHP file (F10); a match no arm
+   fits diverges per target (D15), which D22 makes reachable.
