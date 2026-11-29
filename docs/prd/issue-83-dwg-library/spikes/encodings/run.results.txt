@@ -1,0 +1,29 @@
+cp874: Thai (Windows) bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=137
+cp932: Japanese (Shift-JIS) bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=83
+cp936: Chinese Simplified (GB2312) bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=412
+cp949: Korean bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=394
+cp950: Chinese Traditional (Big5) bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=480
+cp1250: Central European (Windows) bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=435
+cp1251: Cyrillic (Windows) bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=383
+cp1252: Western European (Windows) bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=441
+cp1253: Greek (Windows) bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=365
+cp1254: Turkish (Windows) bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=437
+cp1255: Hebrew (Windows) bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=95
+cp1256: Arabic (Windows) bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=287
+cp1257: Baltic (Windows) bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=93
+cp1258: Vietnamese (Windows) bestFitFallback=InternalEncoderBestFitFallback decFallback=InternalDecoderBestFitFallback chars-whose-default-differs-from-'?'-replacement=93
+UTF8 decode lone C3: FFFD
+UTF8 decode C3 28: FFFD 0028
+UTF8 decode E2 82 (trunc): FFFD
+UTF8 decode E2 82 41: FFFD 0041
+UTF8 decode ED A0 80 (surrogate): FFFD FFFD FFFD
+UTF8 decode C0 80 (overlong): FFFD FFFD
+UTF8 decode F4 90 80 80 (>10FFFF): FFFD FFFD FFFD FFFD
+UTF8 decode BOM EF BB BF 41 via GetString: FEFF 0041
+UTF8 encode lone D800: EFBFBD
+UTF8 encode a D800 b: 61EFBFBD62
+UTF16LE decode odd 41 00 42: 0041 FFFD
+UTF16LE decode lone high 00 D8 41 00: FFFD 0041
+UTF16LE decode lone low 00 DC: FFFD
+UTF16LE encode lone D800: FDFF
+UTF16LE decode FF FE 41 00: FEFF 0041

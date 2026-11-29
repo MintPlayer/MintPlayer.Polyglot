@@ -1,0 +1,36 @@
+node v24.15.0 v8 13.6.233.17-node.48
+-- rep 1
+Map<number> insert                    433 ms
+Map<number> lookup                    398 ms
+Map<number small> insert              320 ms
+Map<number small> lookup               93 ms
+Map<bigint> insert                    569 ms
+Map<bigint> lookup                    541 ms
+Map<hi:lo string> insert             1200 ms
+Map<hi:lo string> lookup             1577 ms
+Map<Map hi->lo> insert                825 ms
+Map<Map hi->lo> lookup                332 ms
+-- rep 2
+Map<number> insert                    760 ms
+Map<number> lookup                    572 ms
+Map<number small> insert              313 ms
+Map<number small> lookup              154 ms
+Map<bigint> insert                    837 ms
+Map<bigint> lookup                    732 ms
+Map<hi:lo string> insert             1383 ms
+Map<hi:lo string> lookup             1827 ms
+Map<Map hi->lo> insert                876 ms
+Map<Map hi->lo> lookup                446 ms
+-- addition (x100M... 100000000 iters)
+number add                           1409 ms
+bigint add (no wrap)                  117 ms
+bigint add asIntN(64)                 101 ms
+number add 1M (as asked)                4 ms
+bigint add 1M (as asked)               42 ms
+bigint add 1M asIntN                   44 ms
+number add                           1169 ms
+bigint add (no wrap)                   82 ms
+bigint add asIntN(64)                 108 ms
+number add 1M (as asked)                1 ms
+bigint add 1M (as asked)               45 ms
+bigint add 1M asIntN                   46 ms

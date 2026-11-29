@@ -1,0 +1,100 @@
+cp874 decode: single 31 diffs, pair 0 diffs of 256 | encode(BMP): py vs .NET-replacement diffs=31, py vs .NET-default(bestfit) diffs=168, bestfit-only chars=137
+    dec 81 .NET=0081 py=FFFD
+    dec 82 .NET=0082 py=FFFD
+    dec 83 .NET=0083 py=FFFD
+    dec 84 .NET=0084 py=FFFD
+    enc U+0081 .NET?=81 py=3F
+    enc U+0082 .NET?=82 py=3F
+    enc U+0083 .NET?=83 py=3F
+cp932 decode: single 60 diffs, pair 9716 diffs of 32512 | encode(BMP): py vs .NET-replacement diffs=379, py vs .NET-default(bestfit) diffs=456, bestfit-only chars=83
+    dec 81 .NET=30FB py=FFFD
+    dec 82 .NET=30FB py=FFFD
+    dec 83 .NET=30FB py=FFFD
+    dec 84 .NET=30FB py=FFFD
+    enc U+00A2 .NET?=3F py=8191
+    enc U+00A3 .NET?=3F py=8192
+    enc U+00AC .NET?=3F py=81CA
+cp936 decode: single 128 diffs, pair 10465 diffs of 32512 | encode(BMP): py vs .NET-replacement diffs=2151, py vs .NET-default(bestfit) diffs=2563, bestfit-only chars=412
+    dec 80 .NET=20AC py=FFFD
+    dec 81 .NET=003F py=FFFD
+    dec 82 .NET=003F py=FFFD
+    dec 83 .NET=003F py=FFFD
+    enc U+20AC .NET?=80 py=3F
+    enc U+E000 .NET?=AAA1 py=3F
+    enc U+E001 .NET?=AAA2 py=3F
+cp949 decode: single 128 diffs, pair 15208 diffs of 32512 | encode(BMP): py vs .NET-replacement diffs=190, py vs .NET-default(bestfit) diffs=584, bestfit-only chars=394
+    dec 80 .NET=0080 py=FFFD
+    dec 81 .NET=003F py=FFFD
+    dec 82 .NET=003F py=FFFD
+    dec 83 .NET=003F py=FFFD
+    enc U+0080 .NET?=80 py=3F
+    enc U+E000 .NET?=C9A1 py=3F
+    enc U+E001 .NET?=C9A2 py=3F
+cp950 decode: single 128 diffs, pair 18753 diffs of 32512 | encode(BMP): py vs .NET-replacement diffs=6481, py vs .NET-default(bestfit) diffs=6946, bestfit-only chars=480
+    dec 80 .NET=0080 py=FFFD
+    dec 81 .NET=003F py=FFFD
+    dec 82 .NET=003F py=FFFD
+    dec 83 .NET=003F py=FFFD
+    enc U+0080 .NET?=80 py=3F
+    enc U+00A2 .NET?=3F py=A246
+    enc U+00A3 .NET?=3F py=A247
+cp1250 decode: single 5 diffs, pair 0 diffs of 256 | encode(BMP): py vs .NET-replacement diffs=5, py vs .NET-default(bestfit) diffs=440, bestfit-only chars=435
+    dec 81 .NET=0081 py=FFFD
+    dec 83 .NET=0083 py=FFFD
+    dec 88 .NET=0088 py=FFFD
+    dec 90 .NET=0090 py=FFFD
+    enc U+0081 .NET?=81 py=3F
+    enc U+0083 .NET?=83 py=3F
+    enc U+0088 .NET?=88 py=3F
+cp1251 decode: single 1 diffs, pair 0 diffs of 256 | encode(BMP): py vs .NET-replacement diffs=1, py vs .NET-default(bestfit) diffs=384, bestfit-only chars=383
+    dec 98 .NET=0098 py=FFFD
+    enc U+0098 .NET?=98 py=3F
+cp1252 decode: single 5 diffs, pair 0 diffs of 256 | encode(BMP): py vs .NET-replacement diffs=5, py vs .NET-default(bestfit) diffs=446, bestfit-only chars=441
+    dec 81 .NET=0081 py=FFFD
+    dec 8D .NET=008D py=FFFD
+    dec 8F .NET=008F py=FFFD
+    dec 90 .NET=0090 py=FFFD
+    enc U+0081 .NET?=81 py=3F
+    enc U+008D .NET?=8D py=3F
+    enc U+008F .NET?=8F py=3F
+cp1253 decode: single 17 diffs, pair 0 diffs of 256 | encode(BMP): py vs .NET-replacement diffs=17, py vs .NET-default(bestfit) diffs=382, bestfit-only chars=365
+    dec 81 .NET=0081 py=FFFD
+    dec 88 .NET=0088 py=FFFD
+    dec 8A .NET=008A py=FFFD
+    dec 8C .NET=008C py=FFFD
+    enc U+0081 .NET?=81 py=3F
+    enc U+0088 .NET?=88 py=3F
+    enc U+008A .NET?=8A py=3F
+cp1254 decode: single 7 diffs, pair 0 diffs of 256 | encode(BMP): py vs .NET-replacement diffs=7, py vs .NET-default(bestfit) diffs=444, bestfit-only chars=437
+    dec 81 .NET=0081 py=FFFD
+    dec 8D .NET=008D py=FFFD
+    dec 8E .NET=008E py=FFFD
+    dec 8F .NET=008F py=FFFD
+    enc U+0081 .NET?=81 py=3F
+    enc U+008D .NET?=8D py=3F
+    enc U+008E .NET?=8E py=3F
+cp1255 decode: single 23 diffs, pair 0 diffs of 256 | encode(BMP): py vs .NET-replacement diffs=23, py vs .NET-default(bestfit) diffs=118, bestfit-only chars=95
+    dec 81 .NET=0081 py=FFFD
+    dec 8A .NET=008A py=FFFD
+    dec 8C .NET=008C py=FFFD
+    dec 8D .NET=008D py=FFFD
+    enc U+0081 .NET?=81 py=3F
+    enc U+008A .NET?=8A py=3F
+    enc U+008C .NET?=8C py=3F
+cp1256 decode: single 0 diffs, pair 0 diffs of 256 | encode(BMP): py vs .NET-replacement diffs=0, py vs .NET-default(bestfit) diffs=287, bestfit-only chars=287
+cp1257 decode: single 12 diffs, pair 0 diffs of 256 | encode(BMP): py vs .NET-replacement diffs=12, py vs .NET-default(bestfit) diffs=105, bestfit-only chars=93
+    dec 81 .NET=0081 py=FFFD
+    dec 83 .NET=0083 py=FFFD
+    dec 88 .NET=0088 py=FFFD
+    dec 8A .NET=008A py=FFFD
+    enc U+0081 .NET?=81 py=3F
+    enc U+0083 .NET?=83 py=3F
+    enc U+0088 .NET?=88 py=3F
+cp1258 decode: single 9 diffs, pair 0 diffs of 256 | encode(BMP): py vs .NET-replacement diffs=9, py vs .NET-default(bestfit) diffs=102, bestfit-only chars=93
+    dec 81 .NET=0081 py=FFFD
+    dec 8A .NET=008A py=FFFD
+    dec 8D .NET=008D py=FFFD
+    dec 8E .NET=008E py=FFFD
+    enc U+0081 .NET?=81 py=3F
+    enc U+008A .NET?=8A py=3F
+    enc U+008D .NET?=8D py=3F

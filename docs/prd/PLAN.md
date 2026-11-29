@@ -3639,3 +3639,34 @@ needs no temp. Design in `PRD.md`, evidence in `ANALYSIS.md`, slices, spikes S1�
   pre-P40 it took ~1 min). Fix: split the test TU + build the test binary unoptimized; `ci.yml` builds once and fans
   out a matrix of leg jobs (unit/watch/registry, cli-smoke/refusals/lsp, nuget, conformance if it fits) from one
   artifact, `timeout-minutes: 5` everywhere. The nuget and smoke legs run in no workflow today; they join here.
+
+## P42 — Library-scale port support: bytes, encodings, member metadata, `super`, sequences, `i53`, 800-module builds — 📝 investigated + designed (2026-11-29; issue #83, PRD `docs/prd/issue-83-dwg-library/`, 6-agent investigation, D1–D20 proposed, spikes S1–S12 not yet run)
+
+Mercator (MintPlayer.Spark) wants to write a DWG/DXF library the size of ACadSharp (852 files, 112k lines) in `.pg`,
+with the TS output in a browser Web Worker and the C# output on the server. Issue #83 asks for eight features. The
+investigation re-measured how ACadSharp *uses* each one, ran spikes against .NET 10, Node, Python and PHP, and timed the
+Debug CLI on generated projects. Evidence in `ANALYSIS.md`, design in `PRD.md`, spikes, slices, the test matrix (§T)
+and the decision log in its `PLAN.md`.
+
+- **Two existing miscompiles found:** two constructors in one class silently merge into one (`lower.cpp:838-855`);
+  `Meta.member<Derived, A>("inheritedField")` type-checks and lowers to `null`. Both become errors (D12, D10).
+- **R1 binary:** a `Bytes` extern type (C# `byte[]`, TS `Uint8Array`), `BinaryReader`/`BinaryWriter` written once in
+  `.pg`, signed float bit casts, and hex text (not in the issue; DXF handles need it).
+- **R2 encodings:** no target's native codecs match .NET (Node differs on 8.4k–23.8k DBCS pairs per page), and .NET's
+  default is best-fit. One `.pg` algorithm over tables generated from .NET 10, embedded through a generated Core
+  `.cpp`; conformance goldens come from native .NET, because a four-target differential over shared tables proves
+  agreement, not fidelity.
+- **R3 `Meta.members<T, A, V>()`:** a transpile-time table of `{name, attr, get, set}` with a **user-declared value
+  union** `V` (one converter for ~45 member types), desugared in sema; `memberGroups` walks the chain base first.
+  Spike S5 weighs it against a visitor.
+- **R4 `super`:** PHP does spell `parent::m()`; the gap was an IR shape. A `SuperRef` receiver with manifest
+  templates; writes through `super` are gated on Python if S6 fails.
+- **R5:** one constructor per class, as an error; default parameters + named `static fn` factories cover all 112
+  ACadSharp multi-constructor classes.
+- **R6:** `std.sequences` written once in `.pg` (eager, a stable merge sort, identical comparer call counts), `Set`
+  over `Map`, `Queue` over `List`.
+- **R7:** exact `u64` stays (ACadSharp's CRC64 needs it; bigint Map keys cost only ~1.3×); the two-word `Long` is
+  rejected; a checked `i53` (TS `number`) if S7 shows the gain.
+- **R8:** 400 modules already take more than 3 minutes on the Debug CLI because every emitted file rebuilds a
+  whole-closure index. Hoist the per-root facts, read each module once, cache parses per process, and guard it with a
+  generated-project `scale` leg in `ci.yml`; the absolute budget comes from a Release measurement (S10).
