@@ -48,9 +48,9 @@ void run_p42_stdfiles() {
     // ---- T9.2 (slice 2): a std CLASS is written once too — two TS modules reaching BinaryReader share it ----
     {
         MapModuleResolver res({{"./a", "import { Bytes, BinaryReader } from \"std.binary\"\n"
-                                       "fn open(n: i32): BinaryReader => BinaryReader(Bytes(n))\n"}});
-        EmitResult r = compile("import { BinaryReader } from \"std.binary\"\nimport { open } from \"./a\"\n"
-                               "fn left(): i32 => open(4).remaining\nfn fresh(r: BinaryReader): i32 => r.position\n",
+                                       "fn openReader(n: i32): BinaryReader => BinaryReader(Bytes(n))\n"}});
+        EmitResult r = compile("import { BinaryReader } from \"std.binary\"\nimport { openReader } from \"./a\"\n"
+                               "fn left(): i32 => openReader(4).remaining\nfn fresh(r: BinaryReader): i32 => r.position\n",
                                findTarget("typescript"), &res, LibConfig{}, "main.pg");
         const ModuleFile* bf = stdFile(r, "__polyglot_std_binary");
         const bool once = r.ok && bf && has(bf->code, "export class BinaryReader") && stdFileCount(r) == 1;

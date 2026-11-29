@@ -2481,9 +2481,19 @@ void EmitterBase::emitStmt(const ir::Stmt& s) {
             // `var xs: List<Tree> = [...]` need the contextual type in TS or literal `tag`s widen to
             // string. declDiffers additionally catches non-explicit divergence, belt-and-braces.
             const bool declDiffers = l.init && !l.type.absent() && !sameTypeRef(l.type, l.init->type);
+            // P42: an integer literal whose type the target cannot spell on the literal itself — C# has no
+            // suffix for the sub-32 integers, so `let w = 4660u16` became `var w = 4660`, an int, and a call
+            // taking a ushort failed (CS1503). Manifest table `typedLiteralLocals` (type name -> "typed")
+            // lists those types; absent = every literal carries its own type.
+            const ir::Expr* lit = l.init.get();
+            if (lit && lit->kind == ir::ExprKind::Unary) lit = static_cast<const ir::Unary&>(*lit).operand.get();
+            bool literalUntyped = false;
+            if (lit && lit->kind == ir::ExprKind::Int)
+                if (auto t = spec().tables.find("typedLiteralLocals"); t != spec().tables.end())
+                    literalUntyped = t->second.count(l.init->type.name) > 0;
             std::string init = emitExpr(*l.init);
-            if (uninferable || declDiffers || (l.declExplicit && !l.type.absent())) {
-                std::string ty = renderType(l.type);
+            if (uninferable || declDiffers || (l.declExplicit && !l.type.absent()) || literalUntyped) {
+                std::string ty = renderType(literalUntyped && l.type.absent() ? l.init->type : l.type);
                 if (!ty.empty()) {
                     std::string typed = localDeclTyped(l.name, l.isMutable, ty);
                     if (!typed.empty()) decl = typed;

@@ -141,4 +141,13 @@ void run_p42_binary() {
                   !has(one.code, "__pgBitsView"),
               "P42 T1.12: one Bytes use emits its own helper and not the reader's");
     }
+
+    // C# spells no suffix for the sub-32 integers, so a literal-initialized local declares its type (manifest
+    // table typedLiteralLocals): `var w = 4660` was an int and `w.toHex()` failed with CS1503.
+    {
+        EmitResult cs = compile("fn f(): string {\n  let w = 4660u16\n  var b = -3i8\n  let n = 7\n  return w.toHex() + b.toHex() + n.toHex()\n}\n",
+                                findTarget("csharp"));
+        check(cs.ok && has(cs.code, "ushort w = 4660;") && has(cs.code, "sbyte b = ") && has(cs.code, "var n = 7;"),
+              "P42: a C# sub-32 literal local declares its type; an i32 one stays var");
+    }
 }
