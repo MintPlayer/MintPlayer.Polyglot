@@ -1,21 +1,23 @@
 # P42 — Library-scale port support: bytes, encodings, member metadata, `super`, sequences, `i53`, 800-module builds (issue #83) — PRD
 
-> **Status:** 📝 investigated + designed (2026-11-29). **Decisions D1–D20 await the maintainer** (`PLAN.md`
-> decision log); slice 0 spikes S1–S12 not yet run; nothing built.
+> **Status:** 📝 investigated, designed and **decided** (2026-11-29). D1–D20 were answered on #83 by the
+> Mercator side and settled in a grilling round (Q1–Q8), which added D21–D23 (`PLAN.md` decision log). Slice 0
+> spikes S1–S12 not yet run; nothing built.
 > **Issue:** [#83](https://github.com/MintPlayer/MintPlayer.Polyglot/issues/83).
 > **Evidence:** `ANALYSIS.md` (six-agent investigation against `c58fbbf`; ACadSharp re-measured at
 > `4ef6c6a`; spikes in `spikes/`).
 > **Plan, spikes, tests, decision log:** `PLAN.md`.
 > **Consumer:** Mercator (MintPlayer.Spark `apps/Mercator`) — a DWG/DXF library written in `.pg` following
-> ACadSharp's structure. The TS output reads and writes files in a browser Web Worker; the C# output runs on the
-> server. Both must read the S4 corpus (42 samples × 8 versions + public samples) to the same model and write it
-> back identically.
+> ACadSharp's structure, built into **C# and TS only**. The browser does all import and export on the TS build
+> in a Web Worker, so TS speed and bundle size weigh most; the C# build serves conformance and batch conversion.
+> Both must read the corpus (42 samples × 8 versions + public samples) to the same model and write it back
+> identically.
 
 ## 1. Problem
 
 The issue lists eight requests, measured against ACadSharp (852 files, 112k lines). The investigation confirms
-the need for all eight. It also corrects four of their premises (`ANALYSIS.md` §G) and finds two existing
-miscompiles that a library this size would hit:
+the need for all eight. It also corrects four of their premises (`ANALYSIS.md` §G) and finds five existing
+defects that a library this size would hit:
 
 - **Blockers for the first DWG module:** no compact byte buffer or binary I/O (R1), no text encodings (R2), and
   no way to enumerate attributed members at transpile time (R3).
@@ -25,18 +27,23 @@ miscompiles that a library this size would hit:
 - **Scale (R8):** on the Debug CLI, a synthetic 400-module project already takes more than 3 minutes
   (`ANALYSIS.md` F8), because every emitted file rebuilds a whole-closure index (F1).
 - **Found along the way:** `Meta.member<Derived, A>("inheritedField")` passes the checker and lowers to `null`
-  (D2); std has no hex text, which DXF handles need (A10).
+  (D2); std has no hex text, which DXF handles need (A10); `(Color)4` parses as `(Color)` plus a stray statement
+  and `Color.Red | Color.Blue` calls a nonexistent `Color.bor` on TS (D13, D14); and on TS, Python and PHP every
+  emitted file carries its own copy of the std code it reaches (F10), which P42's std classes would turn into
+  bundle bloat and split class identity.
 
 ## 2. Goals and non-goals
 
 **Goals**
 - G1. A `.pg` module can read and write a DWG/DXF byte stream with the same result on C# and TS (and on Python
-  and PHP within their published caveats): a byte buffer, little/big-endian reads and writes, float bit casts,
-  hex text.
-- G2. Text encodings that give **.NET's** results byte for byte on every target, for UTF-8, UTF-16LE, ASCII and
-  Windows code pages 874, 932, 936, 949, 950, 1250–1258, decode and encode.
+  and PHP within their published caveats): a byte buffer with native block copies, little/big-endian reads and
+  writes, float bit casts, hex text.
+- G2. Text encodings that give **.NET's** results byte for byte on every target, decode and encode, for UTF-8,
+  UTF-16LE, ASCII and the **41 code pages** ACadSharp maps that .NET supports; plus a per-character
+  `canEncode`, so a writer can emit AutoCAD's `\U+XXXX` instead of a best-fit substitute.
 - G3. One attribute declaration is the single source of truth for a DXF group-code map: the compiler turns it
-  into a constant table of names, attribute values, getters and setters. Nothing resolves at run time.
+  into a constant table of names, attribute values, getters and setters, per class or per inheritance level.
+  Nothing resolves at run time.
 - G4. `super.m()` and `super.prop` (read, and write where the target can spell it) work on every target that
   can spell them faithfully, and refuse loudly elsewhere.
 - G5. The constructor rule is stated and enforced: one constructor per class, with the replacement pattern
@@ -44,8 +51,11 @@ miscompiles that a library this size would hit:
 - G6. Eager sequence operations, a stable sort, `Set<T>` and `Queue<T>`, with identical results, call order and
   call counts on all four targets.
 - G7. A fast integer for handles and offsets on TS, without giving up exact `u64`.
-- G8. An 800-module, 100k-line project builds in a budget agreed from a Release measurement, guarded in CI.
-- G9. Every new surface has conformance programs that run on all four targets, plus refusal and unit pins.
+- G8. The 800-module, 100k-line fixture transpiles cold in **≤ 60 s per target** on a CI runner, guarded by
+  blocking CI legs.
+- G9. Enums convert to and from integers and combine as flags, like C#, on every target.
+- G10. A std class has one definition and one identity per output directory in TS, Python and PHP output.
+- G11. Every new surface has conformance programs that run on all four targets, plus refusal and unit pins.
 
 **Non-goals**
 - Porting ACadSharp itself. This milestone delivers the language and std features; the DWG library lives in the
@@ -53,9 +63,9 @@ miscompiles that a library this size would hit:
 - A per-module transpile cache, incremental MSBuild by subset (P28 stands), and LSP incremental analysis (F6:
   file a separate issue, D18).
 - Lazy LINQ-style chains, nested types, partial classes, member hiding with `new`, access modifiers, member
-  overloading, named arguments.
-- Code pages beyond the fourteen named (DOS 437/850, ISO-8859-x, Johab): the generator makes them data-only
-  later.
+  overloading, named arguments, checked enum conversion.
+- ISO-8859-10: .NET has no table for it (`ANALYSIS.md` B10); ACadSharp falls back to its cp1252, and so does the
+  library.
 - Typed-array lowering of numeric `T[]` (D2 records the rejection).
 
 ## 3. Design
@@ -73,35 +83,41 @@ binding that varies by type argument. `Bytes` is an `extern class` in a new `std
 ```pg
 import { Bytes, BinaryReader, BinaryWriter } from "std.binary"
 
-let b = Bytes.alloc(16)            // zero-filled, fixed length
+let b = Bytes(16)                  // zero-filled, fixed length
 b[0] = (u8)0x41                    // indexer: operator fn get/set (SPEC §6.2; spike S4)
 let n = b.length                   // i32
-let part = b.slice(2, 4)           // copy: offset, count
-b.copyTo(dst, dstOffset, srcOffset, count)
+let part = b.slice(2, 6)           // a copy of [start, end)
+b.copyTo(dst, dstOffset, srcOffset, count)   // C# Buffer.BlockCopy, TS Uint8Array.set(subarray)
 b.fill((u8)0)
 let fromList = Bytes.fromList(xs)  // List<u8> <-> Bytes
 ```
 
-**`BinaryReader` / `BinaryWriter` are written once in `.pg`** (D3), over `Bytes` indexing, the way
-`i32.parse` is written once over one native primitive (`ANALYSIS.md` C5). The integer assembly uses the
-existing per-target masking, so it is identical by construction:
+The block operations (`copyTo`, `slice`, `fill`) bind natively on every target: DWG pages are decompressed into
+fixed buffers and copied between them, so a per-byte `.pg` loop would be the hot path. No views (`Span`);
+copies are fine. Every index or range out of bounds throws the same `Error` text on every target (the
+`std.strings` rule, SPEC §8), so the TS binding checks bounds.
+
+**`BinaryReader` / `BinaryWriter` are written once in `.pg`** (D3), over `Bytes`, the way `i32.parse` is
+written once over one native primitive (`ANALYSIS.md` C5). The integer assembly uses the existing per-target
+masking, so it is identical by construction:
 
 ```pg
 let r = BinaryReader(b)            // position 0
 r.readU8(); r.readI16(); r.readU32(); r.readI64(); r.readF64()      // little-endian
 r.readU16BE(); r.readI32BE(); r.readU64BE()                          // big-endian (ACadSharp uses 8)
-r.readBytes(n); r.position; r.seek(p); r.length; r.remaining
+r.readBytes(n); r.length; r.remaining
+r.position = sectionOffset         // settable: DWG section locators jump around
 // a read past the end throws the same Error text on every target
 
 let w = BinaryWriter()             // growable (doubling)
 w.writeU32(x); w.writeF64(d); w.writeBytes(b)
-w.seek(p)                          // back-patch section sizes: writes overwrite, length grows past the end
+w.position = sizeSlot              // back-patch: section sizes and the page map follow their content
 let out = w.toBytes()              // copy of [0, length)
 ```
 
-Only a few things bind per target: the `Bytes` primitives (`alloc`, index get/set, `length`, `slice`,
-`copyTo`, `fill`) and the float bit casts. A per-width native fast path (`DataView`, `BinaryPrimitives`) may
-come later for TS/C#, with the `.pg` body as the reference.
+Only a few things bind per target: the `Bytes` primitives and the float bit casts. A per-width native fast path
+(`DataView`, `BinaryPrimitives`) may come later for TS/C#, with the `.pg` body as the reference. The DWG bit
+reader stays library code.
 
 **Bit casts** (D4), on the scalar `extern class` blocks that already carry `__pgParse`:
 
@@ -114,10 +130,11 @@ Signed results, as the issue proposes: a negative double's bits are a negative `
 a `u64` above 2⁶³ cannot (`ANALYSIS.md` C3, C9). Exact for ±0, ±∞ and subnormals. NaN payloads and the sign of
 a computed NaN are unspecified: a new SPEC §9 / §3.D row.
 
-**Hex text** (D5; not in the issue, needed by DXF handles, `ANALYSIS.md` A10): `x.toHex(): string` on every
-integer scalar (two's complement at the type's width, uppercase, no leading zeros — .NET's `ToString("X")`),
-and `T.parseHex(s): T` / `T.tryParseHex(s): T?` with one strict grammar `[0-9A-Fa-f]+` checked in `.pg`, the
-same discipline as `i32.parse` (SPEC §3).
+**Hex text** (D5; not in the issue, needed by DXF handles, `ANALYSIS.md` A10): `x.toHex(minWidth: i32 = 0):
+string` on every integer scalar — two's complement at the type's width, uppercase, no leading zeros beyond
+`minWidth` (default: .NET's `ToString("X")`, which DXF group code 5 uses; `minWidth` zero-pads class ids and
+GUID text, since `std.strings` has no `padStart`). `T.parseHex(s): T` / `T.tryParseHex(s): T?` use one strict
+grammar `[0-9A-Fa-f]+` checked in `.pg`, the same discipline as `i32.parse` (SPEC §3).
 
 **File bytes:** `std.io` gains `readBytes(path): Bytes` and `writeBytes(path, Bytes)` (`expect`/`actual`,
 like `readText`). The DWG library itself takes `Bytes`, so it works in a Web Worker without a file system.
@@ -129,80 +146,108 @@ page and has no encoder; Python and PHP differ too (`ANALYSIS.md` B4, B5). So ev
 algorithm over generated tables:
 
 - The **algorithm** (UTF-8, UTF-16LE, ASCII, single-byte and DBCS decoders and encoders, best-fit, the
-  invalid-pair rule) lives in an embedded `std.encoding` module.
-- The **tables** are generated from .NET 10's own behaviour by a checked-in script
-  (`scripts/gen-encoding-tables.ps1` driving a small `dotnet` program). Each page is a string constant
-  (base64 of a run-length-packed table) unpacked once at first use. String constants keep the AST tiny and
-  compile fast in all four target compilers. They go into a **generated** Core source file
-  (`std_encoding_tables.cpp`), registered next to the std modules, so `compiler.cpp` stays readable. MSVC's
-  string-literal limits shape the exact format (spike S8).
+  invalid-pair rule, `canEncode`) lives in an embedded `std.encoding` module.
+- The **tables** are generated from .NET 10's own behaviour (the LTS that CI pins; .NET 11 produces identical
+  tables, `ANALYSIS.md` B11) by a checked-in script (`scripts/gen-encoding-tables.ps1` driving a small `dotnet`
+  program). Each page is a string constant (base64 of a run-length-packed table) unpacked once at first use.
+  String constants keep the AST tiny and compile fast in all four target compilers. They go into a
+  **generated** Core source file (`std_encoding_tables.cpp`), registered next to the std modules, so
+  `compiler.cpp` stays readable. MSVC's string-literal limits shape the exact format (spike S8).
+- **41 pages** (D20): Windows 874, 932, 936, 949, 950, 1250–1258; DOS 437, 720, 737, 775, 850, 852, 855, 857,
+  860, 861, 863, 864, 865, 866, 869; ISO-8859-1 to -9, -13 and -15; Johab (1361). That is every page in
+  ACadSharp's `$DWGCODEPAGE` map that .NET supports. ISO-8859-10 is the one .NET lacks (B10).
+- **Each page is its own module** (`std.encoding.cp932`, …), importing only `std.encoding` and never another
+  page (D7). Under D21 each module is emitted as its own file on TS, so a browser loads a drawing's code page on
+  demand with a dynamic `import()`, and a 1252 drawing never downloads the CJK tables.
 - The **semantics are .NET's** (`ANALYSIS.md` B2, B3, B6): best-fit encode by default with a strict `'?'`
   option; an invalid DBCS pair consumes both bytes and yields one page-specific substitute (U+30FB on 932,
   `?` elsewhere); C1/PUA single-byte decodes; maximal-subpart U+FFFD for UTF-8; no BOM stripping in `decode`
-  (a separate `skipBom`); UTF-16LE odd trailing byte → U+FFFD. The table header records ".NET 10".
+  (a separate `skipBom`); UTF-16LE odd trailing byte → U+FFFD. The table header records the .NET version.
+- **`canEncode(codePoint: i32): bool`** (D6) is true when the code point has an exact encoding — best-fit
+  substitutions do not count. Astral code points are false on every code page; lone surrogates are false
+  everywhere; UTF-8 and UTF-16LE are true for every scalar value. Pre-R2007 DWG/DXF writes a character its
+  code page cannot hold as `\U+XXXX`; the writer finds those with `canEncode` and encodes the runs between.
 
 ```pg
 import { Encoding } from "std.encoding"
-import { windowsCodePage } from "std.encoding.windows"      // all 14 pages (D7)
+import { codePage } from "std.encoding.codepages"   // the 41-page dispatcher (D7; imports every page)
 
 let utf8 = Encoding.utf8()
 let s = utf8.decode(bytes)                     // also decodeRange(bytes, offset, count) for fixed-width fields
 let back = utf8.encode(s)
-let ansi = windowsCodePage(dwgCodePage) ?? windowsCodePage(1252)!   // the file's $DWGCODEPAGE, at run time
+let ansi = codePage(dwgCodePage) ?? codePage(1252)!    // the file's $DWGCODEPAGE, at run time
+if !ansi.canEncode(0x0151) { /* write "\U+0151" */ }
 let strict = ansi.withReplacementFallback()    // '?' instead of best-fit
 ```
 
-Per-page modules (`std.encoding.cp932`, …) let a program import one page. The `$DWGCODEPAGE` name map
-(`ansi_1252` → 1252, fallback 1252) is library data, not std.
+The dispatcher statically imports all 41 pages, so a browser build that wants on-demand loading skips it and
+imports one page module per drawing. The `$DWGCODEPAGE` name map (`ansi_1252` → 1252, fallback 1252) is
+library data, not std.
 
 **Fidelity check (the oracle problem).** All four targets run the same `.pg` tables, so a plain differential
 run proves agreement but not .NET fidelity. The generator also writes the conformance goldens from **native
-.NET** (`System.Text.Encoding`): full sweeps hashed (FNV over code points / bytes) plus explicit edge vectors.
-The C# leg then checks the `.pg` algorithm against real .NET, and TS/Python/PHP against the C# leg.
+.NET** (`System.Text.Encoding`): full sweeps hashed (FNV over code points / bytes) plus explicit edge vectors;
+`canEncode` goldens come from .NET's replacement-fallback encoder (encodable = does not come out as `?`, or is
+`?`). The C# leg then checks the `.pg` algorithm against real .NET, and TS/Python/PHP against the C# leg.
 
 ### 3.3 R3 — `Meta.members<T, A, V>()`: a constant table with typed getters and setters
 
 The issue proposes entries `{ name, attr, get: (T) => V, set }`. `.pg` has no top type and no anonymous
-unions (`ANALYSIS.md` D3), so the question is what `V` is. The investigation weighed five options; the two that
-survive are:
+unions (`ANALYSIS.md` D3), so `V` is a **union the library declares once** (D8, option F), and one converter
+serves every class:
 
-- **F — a user-declared value union (recommended, D8).** The caller names `V`, a union whose cases each carry
-  one payload. Each attributed member's type must equal exactly one case's payload type, or the query is a
-  compile error naming the member. The library declares `V` once, so one converter serves every class:
+```pg
+attribute DxfCodeValue(codes: i32[], ref: DxfReferenceType = DxfReferenceType.None)
+union DxfValue { F64(f64), I32(i32), I16(i16), Bool(bool), Str(string), Xyz(XYZ), Xy(XY), Color(Color),
+                 Obj(CadObject?) }
 
-  ```pg
-  attribute DxfCodeValue(codes: i32[], ref: DxfRef = DxfRef.None)
-  union DxfValue { F64(f64), I32(i32), I16(i16), Bool(bool), Str(string), Xyz(XYZ), Xy(XY), Color(Color) }
+let lineMap = Meta.members<Line, DxfCodeValue, DxfValue>()
+// List<MetaMember<Line, DxfCodeValue, DxfValue>>, in declaration order
+for m in lineMap {
+  print(m.name + " " + m.attr.codes[0].toString())
+  let v = m.get(line)                        // DxfValue.F64(0.25)
+  let set = m.set                            // null for read-only members
+  if set != null { set!(line, DxfValue.F64(1.0)) }   // a wrong case throws
+}
+```
 
-  let lineMap = Meta.members<Line, DxfCodeValue, DxfValue>()
-  // List<MetaMember<Line, DxfCodeValue, DxfValue>>, in declaration order
-  for m in lineMap {
-    print(m.name + " " + m.attr.codes[0].toString())
-    let v = m.get(line)                        // DxfValue.F64(0.25)
-    let set = m.set                            // null for read-only members
-    if set != null { set!(line, DxfValue.F64(1.0)) }   // a wrong case throws
-  }
-  ```
+**Matching a member to a case of `V`** (D8, settled in the grilling):
+- A case whose payload type **equals** the member's type wins.
+- Otherwise the member matches the **single** case whose payload is a class the member's type extends; the
+  setter downcasts with a checked `as` and throws one `Error` text on a wrong subtype. Zero or several such
+  cases is a compile error naming the member.
+- **Nullability must match** (a `Layer?` member needs a `CadObject?` case).
+- Scalars and generic types (`List<Vertex>`; `List` is invariant) match exactly only.
+- An **enum** matches the `i32` case: the getter is `(i32)e`, the setter the unchecked `(E)n` (D22). One case
+  serves ACadSharp's ~35 enum types.
+- An interface-typed member matches only exactly when a configured target lacks `interfaces:runtimeIdentity`
+  (the downcast is impossible there).
 
-  `MetaMember<T, A, V>` is one generic class in the core prelude, written in `.pg` (name, attribute, getter,
-  optional setter), so the compiler synthesizes no declarations. The intrinsic desugars **in sema, to ordinary
-  AST** (a list literal of `MetaMember(…)` constructions with lambdas), so lambda lowering, capture, PHP's
-  property-as-method stamping and the block-lambda capability all apply unchanged. The result is a pure function
-  of `T`'s declarations, so P41's per-module determinism holds.
-
-- **D — a visitor** (`Meta.forEachMember<T, A>(visitor)`, unrolled into one generic `visit<V>` call per
-  member). No allocation and no union, but no single stored table: the consumer re-erases into its own map.
+`MetaMember<T, A, V>` (`name`, `attr`, `get`, `set`) and `MetaGroup<T, A, V, C>` are generic classes written in
+`.pg` in a `std.meta` module, which the desugaring reaches without a user import and which D21 emits once. The
+compiler synthesizes no declarations: the intrinsic desugars **in sema, to ordinary AST** (a list literal of
+`MetaMember(…)` constructions with lambdas), so lambda lowering, capture, PHP's property-as-method stamping and
+the block-lambda capability all apply unchanged. The result is a pure function of `T`'s declarations, so P41's
+per-module determinism holds.
 
 Rejected: a union **synthesized per query** (the union differs per `T`, so the library cannot write one converter
 for ~45 member types, `ANALYSIS.md` A2); a new top type (a scope-line move toward reflection); one list per member
-type (loses the declaration order). Enums are the open cost of F: ~35 enum types would need ~35 cases unless a
-rule maps an enum onto an integer case. Spike S5 ports four ACadSharp classes under F and D and decides.
+type (loses the declaration order); a visitor (`Meta.forEachMember`, no stored table — the runner-up). Spike S5
+still ports four ACadSharp classes, now to validate the ergonomics rather than to choose.
 
-**Inherited walk** (D9): a separate intrinsic, because the result type differs and call arguments carry no
-names (D4): `Meta.memberGroups<T, A, V>(): List<MetaGroup<T, A, V>>`, one group per class in `T`'s chain,
-**base first** (ACadSharp's order), each with `typeName` and its members; empty groups kept (ACadSharp folds
-"empty subclass" markers into the parent itself); extern bases skipped; generic bases refused in v1. The 251
-`[CadSystemVariable]` header entries use the plain form.
+**Inherited walk** (D9): `Meta.memberGroups<T, A, V, C>(): List<MetaGroup<T, A, V, C>>`, a separate intrinsic
+because the result type differs and call arguments carry no names (D4). One group per class in `T`'s chain,
+**base first**, each `{ typeName, classAttr: C?, members }`:
+- `classAttr` is the **whole** attribute value of that level's class (`[DxfSubClass]` carries `ClassName` and
+  `IsEmpty`), or `null` on a level without `C`.
+- **Every level arrives**, empty ones and marker-less ones included, in a fixed order. ACadSharp's rules — an
+  `IsEmpty` level folds its members into the next more-derived level's map, a marker-less level's members are
+  ignored, the root `CadObject` level goes into the top map — are library rules applied over the groups. The
+  per-level maps feed the DXF **reader** (a group-code-100 marker selects that level's map, `ANALYSIS.md` A3).
+- Extern bases are skipped; generic bases are refused in v1.
+
+The 251 `[CadSystemVariable]` header entries use the plain form. A caller with no class marker is not supported
+by the four-argument form; a three-argument form can be added later without breaking anything.
 
 **Bug fix** (D10): `Meta.member` checks members with the base-walking lookup but lowers with the exact one.
 SPEC §4.7 says queries are exact-type, so sema switches to the exact lookup and refuses an inherited member with
@@ -217,7 +262,8 @@ P40 D6 refused base-member access "because PHP's `parent::` differs". PHP does s
 The missing piece was an IR shape:
 
 - **IR:** a `SuperRef` receiver on `MethodCall` and `Member`, carrying the class whose base is meant. Each
-  manifest spells it as data (`superMember` / `superCall` templates); the Core compares no target names.
+  manifest spells it as data (`superCall` / `superMember` / `superMemberSet` templates); the Core compares no
+  target names.
 - **Spellings:**
 
 | | C# | TS | Python | PHP |
@@ -228,11 +274,11 @@ The missing piece was an IR shape:
 
 - **Gating** (D11): if S6 shows the Python setter form is not faithful, `super.p = v` gets a capability
   `super:propertySet`, declared unsupported by that manifest, refused only when such a target is configured
-  (the `interfaces:runtimeIdentity` mechanism, `ANALYSIS.md` D8). ACadSharp needs writes (21 sites, A6), so
-  a C#+TS build must accept them.
+  (the `interfaces:runtimeIdentity` mechanism, `ANALYSIS.md` D8). Mercator builds C# and TS only, so its 21
+  writes (A6) are accepted either way.
 - **Still refused:** bare `super` as a value (`super_value.pg` stays); `super` in a static member; `super` to
   an abstract member (C# CS0205); a member found nowhere in the base chain; `super.field` on a stored field
-  (it is `this.field`).
+  (an inherited field reads through `this`; TS `super.field` would read `undefined`).
 
 ### 3.5 R5 — one constructor per class
 
@@ -264,18 +310,21 @@ class Line : Entity {
   `List.Sort`, a checked LINQ `Sum` against `.pg`'s wrapping `+`, lazy `Select`, `FirstOrDefault` returning 0
   (`ANALYSIS.md` E4). Written once, the order and number of lambda calls are identical everywhere. The pattern
   is already proven (`extension_generic.pg`).
-- **v1 surface on `List<T>`** (and `Iterable<T>` / `T[]` if spike S2 passes): `map<U>`, `filter`, `any`,
-  `all`, `firstOrNull`, `lastOrNull`, `countWhere` (not `count(pred)`: it clashes with the `count` property,
-  E7, spike S3), `contains`, `fold`, `sum` / `min` / `max` per numeric type, `sortWith(cmp)` (a stable merge
-  sort returning a new list; the comparer returns a negative, zero or positive `i32`), `toList`, `toArray`.
-  Chosen from the issue plus ACadSharp's measured use (A14). Deferred, the port writes loops: `flatMap`,
-  `distinct`, `groupBy`, `toMap`, `skip`/`take`, `reverse`.
+- **v1 surface on `List<T>`** (and `Iterable<T>` / `T[]` if spike S2 passes): `map<U>`, `mapNotNull<U>(f: (T)
+  => U?)`, `filter`, `any`, `all`, `firstOrNull`, `lastOrNull`, `countWhere` (not `count(pred)`: it clashes with
+  the `count` property, E7, spike S3), `contains`, `fold`, `sum` / `min` / `max` per numeric type,
+  `sortWith(cmp)` (a stable merge sort returning a new list; the comparer returns a negative, zero or positive
+  `i32`), `toList`, `toArray`.
+  - `mapNotNull` replaces `OfType<T>`/`Cast<T>` (18 + 4 uses), which cannot be generic on TS because there is
+    no runtime `T`: `items.mapNotNull(x => x as Line)` does the type test and the cast in one pass.
+  - Deferred; the port writes loops: `flatMap`, `distinct`, `groupBy`, `toMap`, `skip`/`take`, `reverse`.
 - **`Set<T: IMapKey>`** (D14): a `.pg` class over `Map<T, bool>`, inheriting `Map`'s pinned insertion order
   (C# `OrderedDictionary`), its key restriction and PHP's key-prefix handling. `add(x): bool`, `has`,
   `remove(x): bool`, `clear`, `count`, `toList()`.
 - **`Queue<T>`**: a `.pg` class over `List<T>` with a head index and compaction (amortised O(1); TS has no
   native queue). `enqueue`, `dequeue(): T?`, `peek(): T?`, `count`, `isEmpty`, `clear`, `toList()`.
-- Whether a class named `Set` may shadow the JS global in TS output decides the final names (spike S3).
+- `Set` is the preferred name if the TS output can spell it without shadowing the global `Set`; otherwise
+  `HashSet` or `OrderedSet` (spike S3). Both live in `std.collections`, emitted once per D21.
 
 ### 3.7 R7 — keep exact `i64`/`u64`; add a checked `i53`
 
@@ -289,17 +338,21 @@ class Line : Entity {
   64-bit-ish type that is.
   - **v1 operations:** `+ - * / %`, comparisons, unary `-`, `++`/`--`, casts (`(i53)u64` checks; `i32`→`i53`
     and `i53`→`i64` widen implicitly), `parse`/`parseHex`/`toHex`, and `Map`/`Set` keys (`IMapKey`).
-  - **Bitwise operators and shifts are refused on `i53` in v1:** handles never use them (A10), and on JS numbers
-    they would need hi/lo shims. The message says to cast to `i64`/`u64`.
+  - **Bitwise operators and shifts are refused on `i53` in v1:** handles are assembled as `h * 256 + b`, and on
+    JS numbers bit operations would need hi/lo shims. The message says to cast to `i64`/`u64`.
 - **Manifest data:** a `scalarType` per target plus a `checkInt53` template per target (TS
   `Number.isSafeInteger`-based). The Core gains a numeric kind with width 53 and a `checked` flag — data, not a
   target branch.
-- Spike S7 measures checked-`number` arithmetic against bigint and runs the Map benchmark in a browser too,
-  before the type is built. If the gain is marginal, D15 falls back to "no new type".
+- **Spike S7 measures Mercator's pattern** before the type is built, in a browser Worker and in Node: assemble a
+  handle from up to 8 bytes as `h * 256 + b`, add or subtract an offset (`DwgStreamReaderBase.cs:985-1001`),
+  and a `Map` get and set — several times per entity over 1M entities, the arithmetic that costs ~10× as
+  `bigint`. If the gain is marginal, R7 drops out of P42 (D15's own exit; the PR is not split).
 
 ### 3.8 R8 — 800-module builds
 
-Principled fixes, in order of measured weight (`ANALYSIS.md` F1–F5):
+The CLI already compiles only the inputs no other input imports (`main.cpp:1200`), so Mercator's
+whole-library build compiles the top modules, not 800 roots. The remaining cost is in each compile. Principled
+fixes, in order of measured weight (`ANALYSIS.md` F1–F5):
 
 1. **Hoist the closure-wide facts out of the per-file loop.** `crossModuleReferences` gets one index and one
    owner/declaredIn map per root, computed with the other whole-module facts (`compiler.cpp:1736-1798`). Per
@@ -308,27 +361,71 @@ Principled fixes, in order of measured weight (`ANALYSIS.md` F1–F5):
 3. **`loadImports` checks `visited` before resolving and reading**: one read per module per root.
 4. **Parse the std core, std modules and lib prelude once per process** and share the immutable ASTs (or a
    cheap clone) across compiles, roots and LSP analyses.
-5. **Many roots** (D16): N roots over a shared closure cost O(N × closure) front-end work (F3). The options are
-   a per-process parse cache keyed by canonical path + content hash (keeps P41 D4's per-root compiles), or
-   compiling all roots as one closure (re-opens P41 D4). Recommendation: the cache, which needs no semantic
-   change.
+5. **Many tops** (D16): N top modules over a shared closure cost O(N × closure) front-end work (F3). A
+   per-process parse cache keyed by canonical path + content hash keeps P41 D4's per-root compiles and needs no
+   semantic change.
 6. **Guard** (D17): `tests/scale/gen-scale-project.ps1` (a generated fixture, nothing committed but the
-   generator: depth-5 hierarchies, ~5 imports per module, a few 5–10k-line modules, 1 root and a 50-root
-   variant) and `tests/scale/run-scale.ps1` (cold CLI build, a no-change rebuild, and a one-file-touched rebuild
-   through the MSBuild package). It runs as a `scale` leg in `ci.yml`, reusing the build artifact, under
-   `timeout-minutes: 5`. The leg asserts a machine-independent ratio, t(400)/t(200) ≤ 2.6, and reports absolute
-   times. It is non-blocking until two weeks of data exist. The absolute 800-module budget is set from a
-   **Release** measurement on a CI runner (spike S10), not from the Debug numbers.
+   generator: depth-5 hierarchies, ~5 imports per module, a few 5–10k-line modules, a single-top and a 50-top
+   variant) and `tests/scale/run-scale.ps1`. Two parallel `ci.yml` legs, `scale / typescript` and
+   `scale / csharp`, on the build artifact under `timeout-minutes: 5`: each builds the 800-module fixture cold
+   and **fails above 60 s**, and runs N = 400 to assert t(800)/t(400) ≤ 2.3 (linear is 2.0). **Blocking from
+   P42's own PR on.** Acceptance: the PR's runs show ≤ 30 s per target (2× headroom for runner noise); a
+   shortfall goes back to the maintainer (more scale work here, or a looser number), never a silent loosening.
+   Spike S10 measures the Release baseline on a CI runner first.
 
-MSBuild stays all-or-nothing (P28's correctness argument stands); the CLI gets fast instead. LSP incremental
-analysis becomes a separate issue (D18).
+MSBuild stays all-or-nothing (P28's correctness argument stands; Nx skips the unchanged case); the CLI gets fast
+instead. LSP incremental analysis becomes a separate issue (D18).
 
-### 3.9 Bugs fixed in this milestone
+### 3.9 Std modules as shared output files (D21)
+
+On targets whose modules share no link root (TS, Python, PHP; manifest `preludePerFile`), the prelude and every
+std declaration a file reaches are copied into **each** emitted file today (`ANALYSIS.md` F10). That is harmless
+for helpers and tag-dispatched unions, but P42 adds the first `.pg`-bodied std **classes** (`BinaryReader`,
+`BinaryWriter`, `Encoding`, `Set`, `Queue`, `MetaMember`, `MetaGroup`): copied, they would bloat the bundle
+(bundlers do not merge identical code across modules), split class identity (an `Encoding` made in one file
+fails `is Encoding` in another), and keep each code page from being its own loadable file.
+
+- **Rule:** on such targets, every **non-core** std module with emitted declarations is written **once per
+  output directory** as its own file under a reserved basename (`__polyglot_std_<module>`, e.g.
+  `__polyglot_std_binary.ts`, `__polyglot_std_encoding_cp932.ts`) beside the entry, the way the C# prelude file
+  follows the entry (P40 B7). User files import it like a user module. A std module with nothing to emit
+  (extern bindings only, such as `std.strings`) produces no file and no import.
+- **Unchanged:** the core prelude (`std.core`: `Option`, the wrap and parse helpers) stays copied per file; C#
+  keeps std declarations in the entry or its shared prelude file (one link root, no duplication).
+- **Driver:** a std file is produced at most once per target, path and build (P41 D4's `producedModules`), and
+  recorded in the outputs record so the deletion invariant covers it. Python and PHP cannot import across
+  directories, so roots routed to several output directories get one copy per directory.
+- **Data, not a target branch:** the reserved basename and the import spelling reuse the user-module import
+  path; the trigger is the existing `preludePerFile` trait.
+
+### 3.10 Enums ↔ integers, and flags (D22)
+
+ACadSharp has 42 `[Flags]` enums, 297 `HasFlag` calls, flag combinations inside attribute arguments, and ~245
+unchecked int → enum casts with no `Enum.IsDefined` (`ANALYSIS.md` A19). All four targets already store an enum
+as a plain integer (D13). `.pg` adopts C#'s model:
+
+- An enum is **`i32` underneath**; explicit values must fit `i32`.
+- `(i32)e` and **`(E)n` are real casts**; `(E)n` is **unchecked** and keeps any value, as in C# and ACadSharp.
+  `E.isDefined(n): bool` is there for code that wants to validate.
+- `| & ^ ~` are defined on two operands of the **same** enum and yield that enum (C#'s rule; no `flags`
+  keyword, since `.pg` refuses printing an enum and `[Flags]` would change nothing else). They fold as
+  constants, so `DxfReferenceType.Handle | DxfReferenceType.Optional` is a valid attribute argument.
+  `e.hasFlag(f)` is `(e & f) == f`.
+- **Miscompiles fixed:** a cast to a type that is neither a scalar nor an enum is an error (today `(Color)4`
+  parses as the expression `(Color)` plus a stray statement `4`, on every target); a type name used as a value
+  is an error; an enum's bitwise operator lowers as an integer operator, not through the user-operator path
+  that makes TS emit `Color.bor`.
+- The trap, accepted: an undeclared value travels silently into an enum field and surfaces later as
+  "non-exhaustive match" wherever it is matched, not at the read.
+
+### 3.11 Bugs fixed in this milestone
 
 | Bug | Fix | Pins |
 |---|---|---|
 | Two constructors merge silently (`lower.cpp:838-855`) | §3.5 error | refusal fixtures + unit |
 | `Meta.member` over an inherited member lowers to `null` (`sema.cpp:1663` vs `lower.cpp:1730`) | §3.3 exact lookup + refusal | refusal fixture + unit |
+| `(Color)4` parses as `(Color)` + a stray `4`; a type name passes as a value | §3.10 real enum cast; errors otherwise | conformance + refusal fixtures |
+| `Color.Red \| Color.Blue` calls a nonexistent `Color.bor` on TS | §3.10 native enum bitwise ops | conformance + unit golden |
 
 ## 4. Scope-contract check (PRD §3)
 
@@ -342,6 +439,8 @@ analysis becomes a separate issue (D18).
 | One constructor | §3.B-style rule | Turns a miscompile into a diagnostic |
 | Sequences, `Set`, `Queue` | §3.A | Written once; identical call sequences |
 | `i53` | §3.C faithful-by-default | Checked identically on every target; no relaxation |
+| Enum casts and flags | §3.A (enums) | C#'s model; identical integer results on every target; two miscompiles become errors or correct code |
+| Std shared files | — | Output layout only; one definition per class restores `is`/`as` across files |
 | Scale | — | Performance only; output bytes unchanged (P41 G1) |
 
 No new refusal is relaxed silently. The SPEC §9 table gains rows for bit-cast NaN payloads, `i53`, and the
@@ -351,27 +450,30 @@ encoding semantics, and loses the two-word `Long` row.
 
 - **Conformance programs** (`tests/conformance/programs/*.pg` + `.expected`, the four-target differential
   runner): every width at its extremes through reader and writer, bit casts for ±0/±∞/subnormals, hex
-  round-trips, encodings (with .NET-generated goldens), `Meta.members` round-trips and group order, the `super`
-  chain three deep, the constructor pattern, every sequence operation including sort stability **and comparer
-  call counts**, `Set` order after removals, `Queue` across compaction, `i53` edges and Map keys.
+  round-trips with padding, all 41 pages plus UTF-8/UTF-16LE/ASCII and `canEncode` (with .NET-generated
+  goldens), `Meta.members` round-trips, case matching and group order, the `super` chain three deep, the
+  constructor pattern, every sequence operation including sort stability **and comparer call counts**, `Set`
+  order after removals, `Queue` across compaction, `i53` edges and Map keys, enum casts and flag operations, and
+  a multi-module program proving std class identity across files.
 - **Refusal fixtures** (`tests/refusals/fixtures/`): two constructors, inherited `Meta.member`, `Meta.members`
-  with a member type missing from `V`, a type-parameter `T`, a generic base in `memberGroups`, `super` value,
-  static, abstract and missing-member cases, `super.p = v` on a target lacking it (if gated), `i53` bitwise
-  operators, `Set<f64>`.
+  with an unmatched or ambiguous member, a type-parameter `T`, a generic base in `memberGroups`, `super` value,
+  static, abstract, missing-member and field cases, `super.p = v` on a target lacking it (if gated), `i53`
+  bitwise operators, `Set<f64>`, a cast to a class, a type name as a value, bitwise ops across two enums.
   `super_method.pg` moves from refusals to conformance.
 - **Unit tests** (`tests/MintPlayer.Polyglot.Tests/src/tests_p42_*.cpp`, one area file per request, the P41
   split convention): per-target spelling goldens, the manifest anti-silent-drop contract for every new binding
-  key, sema rules (`i53` widening, `IMapKey`, the constructor error text), the scale fix's index built once per
-  root.
-- **Scale leg** (`tests/scale/`): generator + runner + ratio assertion in `ci.yml`.
+  key, sema rules (`i53` widening, `IMapKey`, the constructor error text, case matching), the std shared-file
+  layout, the scale fix's one read per module per root.
+- **Scale legs** (`tests/scale/`): generator + runner + two blocking `ci.yml` legs (60 s per target, ratio).
 - **Encoding oracle**: the generator's `-Verify` mode re-derives the tables from .NET and fails on drift.
 - CI is the gate (repo rule: no local builds or tests).
 
 ## 6. Decisions
 
-D1–D20 with recommendations are in `PLAN.md` (decision log). The ones that change the shape of the work:
-**D1** (one PR or split), **D8** (the `Meta.members` value type), **D15** (whether `i53` is worth a new
-scalar), **D16** (many-roots strategy) and **D19** (PHP's role for the DWG library).
+All locked; the log is in `PLAN.md`. The ones that shaped the work: **D1** one PR (R7 may drop out under D15's
+own exit; R8 stays), **D8** a library-declared value union with exact-then-base-class matching, **D15** `i53`
+kept pending Mercator's benchmark pattern, **D17** a blocking 60 s per-target budget, **D21** std modules as
+shared output files, **D22** C#'s enum model.
 
 ## 7. Recorded, no request
 

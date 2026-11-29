@@ -6,6 +6,8 @@
 > Nothing was built. Spikes ran throwaway scripts (Node 24.15, .NET 10.0.15, Python 3.13.3, PHP 8.5.8) and
 > the **already-built** `x64\Debug` CLI; scripts and raw results are in `spikes/`.
 > Design: `PRD.md`. Plan, spikes still to run, tests, decisions: `PLAN.md`.
+> **Decision round (2026-11-29):** A3 corrected from the maintainer's reading of ACadSharp; A19, B10, B11, D13,
+> D14 and F10 added from probes run while the decisions were settled (.NET 11.0.0, the Debug CLI).
 
 The issue's counts were taken by grep. Leg 5 re-measured how ACadSharp *uses* each feature, because the
 design depends on the use, not on the count. Where the two disagree, this file says so.
@@ -22,7 +24,7 @@ types: 178 enums, 32 interfaces, 12 structs, 21 generic classes. 119 files hold 
 |---|---|---|---|
 | A1 | `[DxfCodeValue]` 1,234 uses in 166 files. 188 carry several codes (almost all XY/XYZ components, index `(code/10)%10-1`), 185 carry a `DxfReferenceType` flag (IsAngle, Handle, Name, Count, Optional) | `Attributes/DxfCodeValueAttribute.cs:6`, `DxfPropertyBase.cs:~165` | The metadata is arrays + an enum flag: Tier 2 already allows both (SPEC §4.7) |
 | A2 | Member types under the attribute: double 260, XYZ 148, bool 138, int 85, string 84, short 42, Color 36, XY 30, ~35 enums (~110 uses), lists ~25, Matrix4 7, object refs ~15, byte[]/ushort/int?/ulong ~20 | leg 5 histogram | A per-member getter/setter needs a value type that spans ~45 types. Drives the `Meta.members` typing decision (PRD §3.3) |
-| A3 | The map is built by reflection (`GetProperties(DeclaredOnly)` + `GetCustomAttribute`), `Inherited=false`, and the class chain is walked **by hand**, base subclass first; 8 "empty subclass" markers fold into the parent | `DxfMapBase.cs:28-49`, `DxfMap.cs:35-110`, `DxfClassMap.cs:~100` | The map is a pure function of the declared types: transpile-time metadata can produce it |
+| A3 | The map is built by reflection (`GetProperties(DeclaredOnly)` + `GetCustomAttribute`), `Inherited=false`, and the class chain is walked **by hand**, base first. 161 `[DxfSubClass]` uses; the 10 `IsEmpty` levels (8 written `[DxfSubClass(null, true)]`) fold their members into the **next more-derived** level's map. The per-level maps feed the DXF **reader**: a group-code-100 marker selects that level's map. The writer writes the markers by hand and calls `DxfClassMap.Create<T>()` only for statically known types. *(Corrected in the decision round; the first pass said the markers fold into the parent.)* | `DxfMapBase.cs:28-49`, `DxfMap.cs:35-110` (marker selection 55-85, folding 67-76), `DxfClassMap.cs:104-108`, `DxfObjectsSectionReader.cs`, `DxfBlockSectionReader.cs`, `DxfSectionWriterBase.Entities.cs:939` | The map is a pure function of the declared types: transpile-time metadata can produce it. `memberGroups` must deliver every level with its whole marker value; folding is library logic (PRD §3.3, D9) |
 | A4 | The **reader** uses the map to set values, as the fallback after ~525 hand-written `case` labels; the **writer** uses it only for the `Optional`/`IsAngle` flags | `DxfSectionReaderBase.cs:659-724`, `DxfStreamWriterBase.cs:36-56` | Setters are needed; writer-side entries can be metadata-only |
 | A5 | A second reflection map: 251 `[CadSystemVariable]` on `CadHeader`, read through expression-compiled getters/setters | `Header/CadHeader.cs:3261,3288`, `PropertyReflection.cs` | Same mechanism, one class, no inheritance |
 | A6 | 253 `base.` accesses: 219 method calls (`build` 55, `Clone` 48, `Assign/UnassignDocument` 58), 34 property accesses (21 writes, 13 reads), **all inside an override's accessor on a virtual property**; none in a constructor | `PolyLine3D.cs:20` (`get => base.Flags \| …; set => base.Flags = value`), `Layout.cs:128-132` | `super.prop = v` is needed, not only reads |
@@ -38,6 +40,7 @@ types: 178 enums, 32 interfaces, 12 structs, 21 generic classes. 119 files hold 
 | A16 | Flat namespace: only **2** top-level name clashes (`DimensionAssociation`, `ShadowMode`); ~20 nested types share bare names (`Hatch.BoundaryPath.Arc/Line/…`, three `Vertex`, three `Entry`); no `List`/`Map`/`Set`/`Queue`/`Error` | leg 5 §9 | Not a blocker. Polyglot has no nested types, so the port prefixes ~20 names |
 | A17 | Interface type tests: 10 `is`/`as` against one of the 32 interfaces (5 × `IHandledCadObject`) | grep in this session | Refused on a TS build (`interfaces:runtimeIdentity` false). Small port cost, no request |
 | A18 | Shape: deepest chain 5 (`CadObject > Entity > Dimension > DimensionAligned > DimensionLinear`), typical 3–4; biggest file `DwgObjectReader.cs` 7,288 lines (a 3-file partial class); ~2 `using`s per file | leg 5 §8 | The scale fixture uses depth 5, a few imports per module, and a few 5–10k-line modules |
+| A19 | Enums as integers: 42 `[Flags]` enums, 297 `HasFlag` calls, ~245 int → enum casts (heuristic grep), **0** `Enum.IsDefined`, 7 `DxfReferenceType` `\|` combinations inside `[DxfCodeValue]` arguments | grep in the decision round | C#'s model is needed: unchecked casts both ways, same-enum bitwise operators that fold as constants, `hasFlag` (PRD §3.10, D22) |
 
 ---
 
@@ -57,6 +60,8 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 | B7 | Sizes: DBCS ~69k valid pairs (932 ~9.8k, 936 ~24.1k, 949 ~17.4k, 950 ~17.7k); single-byte ~255 each. Estimated 25–40 KB packed per DBCS page (not measured) |
 | B8 | Best-fit matters only when a pre-R2007 file is **written** with characters outside its code page; R2007+ DWG is UTF-16LE and DXF R2007+ is UTF-8 (general format knowledge, not re-verified) |
 | B9 | Open: ACadSharp's hand-written `TextEncoding.Windows1252` (A13) may differ from .NET's cp1252; the port must follow whichever ACadSharp actually calls on each path (spike S9) |
+| B10 | ISO-8859-10 (28600) is the one page in ACadSharp's `$DWGCODEPAGE` map that .NET lacks: `GetEncoding(28600)` throws `NotSupportedException` on .NET 10 and 11. ACadSharp catches it and returns its own `TextEncoding.Windows1252()` (`CadUtils.cs:226-232`) |
+| B11 | **.NET 11.0.0's tables are identical to .NET 10's** (checked 2026-11-29): the dumps of the 14 pages (28 files) and the UTF edge cases hash the same. The 27 further pages tested (the 15 DOS pages, ISO-8859-1 to -9, -13, -15, Johab 1361) exist on both runtimes with best-fit, giving D20's 41 pages; 28600 fails on both (B10) |
 
 ## C. Leg 1: binary data and 64-bit integers
 
@@ -89,6 +94,8 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 | D10 | Default parameters exist but must be constants (SPEC §5, "literal, `null`, enum case, folded float"); no named call arguments; member overloading refused (#53) | |
 | D11 | `ctor_open_call*` refuse calling an overridable member, or leaking `this`, from a constructor of a class that can be subclassed (SPEC §4.4) | `tests/refusals/fixtures/ctor_open_call*.pg` |
 | D12 | `.pg` has no access modifiers on members and no nested types (SPEC §11 has only a module-level `private` opt-out) | SPEC.md:1139 |
+| D13 | **Bug:** `(Color)4` is not a cast. The parser reads `(Color)` as a parenthesized expression and `4` as a separate expression statement, and sema accepts a type name as a value. Every target miscompiles: C# `var c = Color; _ = 4;`, TS `const c = Color;`, Python `c = Color` then `4`, PHP `$c = $Color; 4;` | Debug-exe probe, decision round |
+| D14 | **Bug:** `Color.Red \| Color.Blue` takes the user-operator path: TS looks `\|` up in its `opMethod` table and emits `Color.bor(Color.Red, Color.Blue)`, which fails at run time (an enum is a plain `number`). C#, Python and PHP emit `\|`. All four targets store an enum as a plain integer (C# a real `enum`) | `typescript:117` (`"\|": "bor"`), Debug-exe probe |
 
 ## E. Leg 4: sequences and collections
 
@@ -109,13 +116,14 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 |---|---|---|
 | F1 | Per root: one parse/check over the merged unit (O(closure)), one lowering (P41 D13), then per emitted file `crossModuleReferences(whole, origin)`, which rebuilds a whole-closure name index and owner/declaredIn maps — **O(files × decls) per root**, string-keyed; C# skips it (`linksWithoutImports`) | `compiler.cpp:1816-1818`, `reachability.cpp:37-59,433-470` |
 | F2 | `ModuleSlice(whole, keep)` scans every decl vector per file: O(files × decls), cheap constant | `compiler.cpp:1819,1490-1510` |
-| F3 | P41 D4's `producedModules` skips a module **after** `compile()` has parsed, checked, lowered and emitted the whole closure: N roots over a shared closure cost O(N × closure) | `main.cpp:665-670,1197-1206` |
+| F3 | P41 D4's `producedModules` skips a module **after** `compile()` has parsed, checked, lowered and emitted the whole closure: N roots over a shared closure cost O(N × closure). The CLI already skips an input that another input imports (`main.cpp:1200`), so N counts the **top** modules, not every input | `main.cpp:665-670,1197-1206` |
 | F4 | `loadImports` resolves and copies the source **before** the `visited` check: a module with K importers is read K times per root | `compiler.cpp:1025-1050` |
 | F5 | The std core and lib prelude are re-lexed and re-parsed on every `compile()` | `compiler.cpp:1000-1030,1138` |
 | F6 | LSP: full-text sync; every `didChange` re-analyzes every open document's whole closure, no debounce | `main.cpp:2016,2399-2406` |
 | F7 | MSBuild: one stamp output (P28, deliberate), so touching one `.pg` re-transpiles the whole set in one CLI call; the CLI has no cache | `MintPlayer.Polyglot.MSBuild.targets:~205-241` |
 | F8 | **Measured** (Debug CLI, TS, one root, depth-5 hierarchy, 5 imports/module, ~121 lines/module; `spikes/scale/`): 10 modules 5.6 s; **100 modules (12.1k lines) 30.9 s cold, 25.8 s no-change rebuild; 400 modules (48.6k lines) > 180 s** (killed). 4× the modules cost > 5.8× the time. Release CLI not measured (the local one is stale) | `spikes/scale/results.txt` |
 | F9 | Existing scale test: one generated ~1000-line module (`tests/conformance/gen-scale.ps1`) | |
+| F10 | On `preludePerFile` targets (TS, Python, PHP) every emitted file carries its own copy of the prelude and of every std declaration it reaches: in a two-module probe both `a.ts` and `b.ts` contain `_pg_i32_parse` and the ~50-line prelude (PHP guards duplicates with `function_exists`). Harmless for helpers and tag-dispatched unions; for P42's std **classes** it would mean bundle bloat and one class identity per file | Debug-exe probe, decision round; PRD §3.9, D21 |
 
 ---
 
@@ -135,3 +143,5 @@ every BMP scalar; `diff.mjs`/`diff2.mjs` compare Node's `TextDecoder`; `pydiff.p
 6. **Request 8 is real today**: 400 modules already exceed 3 minutes on the Debug CLI (F8); the dominant
    term is per-file whole-closure work in the emitter (F1), not parsing.
 7. **Not in the issue, needed:** hex text for handles (A10).
+8. **Not in the issue, found in the decision round:** enum casts and enum `|` miscompile (D13, D14), and
+   ACadSharp leans on both (A19); std code is copied into every emitted TS/Python/PHP file (F10).

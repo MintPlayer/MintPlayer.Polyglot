@@ -194,7 +194,7 @@ merged (PR #75, approved by the Spark session after 10 review rounds; `docs/prd/
 
 **Next step:** P42 (issue #83, library-scale port support for a DWG/DXF library: bytes, encodings,
 `Meta.members`, `super`, constructors, sequences, `i53`, 800-module builds; `docs/prd/issue-83-dwg-library/`):
-investigated + designed, D1–D20 await the maintainer, then the slice-0 spikes S1–S12, then the build. After that
+investigated, designed and decided (D1–D23 locked 2026-11-29); next the slice-0 spikes S1–S12, then the build. After that
 issue #74, P23 verification, or the P22 tail.
 
 To verify a build: `pwsh scripts/build-and-test.ps1` (build → unit tests → differential C#/TS/Python
