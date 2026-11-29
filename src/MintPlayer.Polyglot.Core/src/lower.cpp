@@ -187,16 +187,21 @@ public:
         }
         // P40 B3: an `extern class` static with a .pg body (std `string.fromCodePoint`, a guard) is emitted as a
         // prelude free function `_pg_<Type>__<name>`; `Type.name(args)` calls it.
+        // P42 slice 2: an INSTANCE method with a .pg body (std `Bytes.copyTo`, a range guard over an unchecked bound
+        // primitive) is emitted the same way, with the receiver as a leading `self` parameter, like a std extension
+        // guard: the native type has no class to hold the method, and the check is written once, not per target.
+        // Unlike an extension it is a member of the type, so a caller that can name the type can call it.
         for (const auto& c : unit.classes) {
             if (!c.isExtern) continue;
             for (const auto& mem : c.members) {
                 if (mem.kind != MemberKind::Method || !mem.bindings.empty() || mem.body.empty()) continue; // block bodies (free fns emit blocks)
                 bool isStatic = false;
                 for (const auto& mod : mem.modifiers) if (mod == "static") isStatic = true;
-                if (!isStatic) continue;
                 const std::string fn = "_pg_" + c.name + "__" + mem.name;
-                claimFreeName(fn, "the static '" + c.name + "." + mem.name + "'", mem.namePos.fileId != 0 ? mem.namePos : mem.pos);
-                staticRedirect_[c.name + "." + mem.name] = fn;
+                claimFreeName(fn, std::string(isStatic ? "the static '" : "the method '") + c.name + "." + mem.name + "'",
+                              mem.namePos.fileId != 0 ? mem.namePos : mem.pos);
+                if (isStatic) staticRedirect_[c.name + "." + mem.name] = fn;
+                else instanceRedirect_[c.name + "." + mem.name] = {fn, &mem.params};
                 freeFns_.insert(fn);
             }
         }
@@ -493,17 +498,37 @@ public:
         for (const auto& c : unit.classes) { // P40 B3: .pg-bodied extern statics -> prelude free functions
             if (!c.isExtern) continue;
             for (const auto& mem : c.members) {
-                auto rd = staticRedirect_.find(c.name + "." + mem.name);
-                if (rd == staticRedirect_.end()) continue;
+                const std::string key = c.name + "." + mem.name;
+                auto rd = staticRedirect_.find(key);
+                auto ird = instanceRedirect_.find(key); // P42 slice 2: .pg-bodied extern instance methods
+                if (rd == staticRedirect_.end() && ird == instanceRedirect_.end()) continue;
+                const bool instance = rd == staticRedirect_.end();
+                const std::string& fnName = instance ? ird->second.fn : rd->second;
                 ir::Function f;
                 f.pos = mem.namePos.fileId != 0 ? mem.namePos : mem.pos;
-                f.name = rd->second;
-                f.mangledName = rd->second;
+                f.name = fnName;
+                f.mangledName = fnName;
                 f.generics = generics(mem.generics);
                 f.returnType = mem.returnType;
                 beginBody(); // P41 D1
+                if (instance) { // the receiver leads, as in an extension; a generic class's parameters join the fn's
+                    std::vector<ir::GenericParam> own = generics(c.generics);
+                    f.generics.insert(f.generics.begin(), own.begin(), own.end());
+                    TypeRef self;
+                    self.kind = TypeRef::Kind::Named;
+                    self.name = c.name;
+                    for (const auto& g : own) {
+                        TypeRef a;
+                        a.kind = TypeRef::Kind::Named;
+                        a.name = g.name;
+                        self.args.push_back(std::move(a));
+                    }
+                    f.params.push_back({"self", std::move(self)});
+                }
                 for (const auto& p : mem.params) f.params.push_back(irParam(p));
+                inExtension_ = instance; // `this` denotes the receiver -> `self`
                 f.body = block(mem.body);
+                inExtension_ = false;
                 f.tempsUsed = endBody();
                 f.originModule = c.originModule;
                 f.globalRefs = scanGlobalRefs(moduleGlobals_, mem.params, mem.body, mem.exprBody.get());
@@ -632,6 +657,8 @@ private:
     std::unordered_map<std::string, std::string> extEmitName_;    // "Recv.method" -> emitted name (std .pg guards)
     std::unordered_map<std::string, std::string> extFreeName_;    // "Recv.method" -> free-function name (r6: a shared name)
     std::unordered_map<std::string, std::string> staticRedirect_; // "Type.member" -> prelude free fn (extern static with a body)
+    struct InstanceRedirect { std::string fn; const std::vector<Param>* params = nullptr; };
+    std::unordered_map<std::string, InstanceRedirect> instanceRedirect_; // "Type.member" -> free fn (extern instance method with a body)
     std::unordered_set<std::string> freeFns_;                                     // top-level function names
     std::unordered_set<std::string> typeNames_;
     std::unordered_set<std::string> recordNames_;                    // user records (structural `==`)
@@ -694,6 +721,14 @@ private:
         if (auto b = bases_.find(typeName); b != bases_.end())
             for (const auto& base : b->second)
                 if (auto r = findIndexerBinding(base, op)) return r;
+        return nullptr;
+    }
+    // P42 slice 2: a .pg-bodied instance method of an extern class (or of one of its bases).
+    const InstanceRedirect* findInstanceRedirect(const std::string& typeName, const std::string& member) const {
+        if (auto it = instanceRedirect_.find(typeName + "." + member); it != instanceRedirect_.end()) return &it->second;
+        if (auto b = bases_.find(typeName); b != bases_.end())
+            for (const auto& base : b->second)
+                if (auto r = findInstanceRedirect(base, member)) return r;
         return nullptr;
     }
 
@@ -1260,6 +1295,16 @@ private:
                     if (rt.kind == TypeRef::Kind::Named) { // bound std/core method (List.add / List.removeAll / inherited)
                         if (auto arms = findBinding(rt.name, e.lhs->text))
                             return makeBound(e.type, e.pos, e.lhs->lhs.get(), *arms, &e.args);
+                        // P42 slice 2: a .pg-bodied extern instance method — a free function, the receiver is argument 0.
+                        if (auto rd = findInstanceRedirect(rt.name, e.lhs->text)) {
+                            auto call = std::make_unique<ir::Call>(e.pos, e.type, rd->fn, /*isPrint=*/false);
+                            call->isFree = true;
+                            call->mangledCallee = rd->fn;
+                            call->args.push_back(expr(*e.lhs->lhs));
+                            for (const auto& a : e.args) call->args.push_back(expr(*a));
+                            if (rd->params) appendDefaults(*rd->params, e.args.size(), call->args);
+                            return call;
+                        }
                     }
                     if (rt.kind == TypeRef::Kind::Named && extensions_.count(rt.name) &&
                         extensions_.at(rt.name).count(e.lhs->text))

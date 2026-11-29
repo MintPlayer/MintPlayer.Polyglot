@@ -83,7 +83,7 @@ void run_p40_manifest() {
         // synthesized expect-fn actual (Extern) — and ONLY where something calls it.
         std::string pyReq = replaceOnce(py, sqrtArm,
                                         "\"Math.sqrt\": { \"template\": \"_pg_sq($0)\", \"requires\": [\"sq\"] }", f);
-        pyReq = replaceOnce(pyReq, "\"readText\": \"__import__('pathlib').Path(path).read_text()\"",
+        pyReq = replaceOnce(pyReq, "\"readText\": \"__import__('pathlib').Path(path).read_bytes().decode('utf-8', 'replace')\"",
                             "\"readText\": { \"template\": \"_pg_rd(path)\", \"requires\": [\"rd\"] }", f);
         pyReq = replaceOnce(pyReq, "\"preludes\": {",
                             "\"preludes\": { \"sq\": \"def _pg_sq(x):\\n    return x ** 0.5\\n\", "

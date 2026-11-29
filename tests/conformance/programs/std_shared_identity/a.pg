@@ -1,0 +1,4 @@
+// Makes the std objects; b.pg and entry.pg test their class identity (T9.1).
+import { Bytes, BinaryReader } from "std.binary"
+
+fn makeReader(n: i32): BinaryReader? => BinaryReader(Bytes(n))

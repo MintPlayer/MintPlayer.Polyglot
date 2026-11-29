@@ -229,6 +229,37 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
 - Manifests: the four `polyglot-plugin.json` gain the `Bytes.*`, bit-cast and `std.io` bytes keys; the
   load-time contract proves every key exists on every target.
 - Tests: T1.1–T1.12, T9.1 (first case).
+- **Built (2026-11-29).** Settled while building it (PRD §3.9 "Settled while building slice 2"):
+  - **Bodied extern instance methods** are a Core capability now (`copyTo`, `slice`, `toHex`): lowering
+    redirects them to `_pg_<Type>__<name>(self, …)` like the bodied statics, with defaults filled at the call.
+    The guards call unchecked `__pg…` primitives once the range is proven.
+  - The **index and length texts are .NET's own** (`Index was outside the bounds of the array.`, `Arithmetic
+    operation resulted in an overflow.`). C# keeps the native `byte[]` subscript and `new byte[n]`, whose
+    exceptions already are the std `Error`, so it needs no helper; the other three throw the same texts.
+  - **`position` is a plain field**, not a validating setter: PHP has no property setters
+    (`propertySetters: false`). The reader validates it at the next read and leaves it unchanged on failure;
+    `remaining` can go negative. The writer zero-fills a gap. It doubles from at least 16 bytes, up to 2³⁰.
+  - **TS multi-byte reads** assemble integers from bytes (`>>> 0` for u32, two u32 halves into a bigint) and
+    read floats through one module-level scratch `DataView`, not a `DataView` per call or per buffer: no
+    allocation per read, and the reader already proved the range. C# uses `BinaryPrimitives`, Python
+    `struct.unpack_from`, PHP shift-or assembly and `unpack('g'/'G'/'e'/'E')`.
+  - **Hex text** is members on the scalar extern classes; `parseHex` follows .NET's `HexNumber` (leading zeros
+    free, at most width/4 significant digits, the bits reinterpreted at the width). `hex64` uses a counted
+    16-nibble loop because PHP shifts a u64 at or above 2⁶³ arithmetically.
+  - **PHP u64 at or above 2⁶³** keeps its bit pattern (SPEC §9 row). Its decimal text is the negative int's,
+    so the tests print such values through `toHex`.
+  - **std.io links std.binary**, so `Bytes`/`BinaryReader`/`BinaryWriter` join the namespace of every std.io
+    program (SPEC §11). `extern_indexer.pg`'s own `Bytes` became `ByteCells`, and sema's duplicate-type
+    message now names the cause. A std module that is only linked, not imported and not reached, gets no
+    output file (std.io alone writes no `__polyglot_std_binary`).
+  - **T1.11 is a per-use refusal, not a load failure.** No load-time check covers std keys: capability
+    checking refuses each use of a missing binding, naming the key and the target. A plugin can then lag a
+    std addition and still build every program that does not touch it.
+  - **PHP std classes** get the `class_exists` guard (through a `phpClassBody` helper rule), like the
+    functions' `function_exists`.
+  - **Python text IO** (found along the way): `readText`/`writeText`/`appendText` used the locale encoding
+    and translated newlines. They now encode/decode UTF-8 explicitly with no newline translation (C#'s
+    behaviour; `file_bytes.pg` pins it).
 
 ## Slice 3 — R2: `std.encoding` (D6, D7, D20, D23)
 

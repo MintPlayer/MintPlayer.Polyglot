@@ -2,6 +2,7 @@
 // the bound templates on every target; TS/Python/PHP used to spell `b.get(i)`/`b.set(i, v)` (on TS a silent
 // no-op or a RangeError from Uint8Array.prototype.set). A compound `b[i] op= v` is `set(i, get(i) op v)` with
 // the index evaluated once — through a user class's indexer too, which used to call `idx()` twice.
+// (The class is `ByteCells`, not `Bytes`: std.io links std.binary, whose `Bytes` takes the name — SPEC §11.)
 import "std.io"
 import { List } from "std.collections"
 
@@ -14,7 +15,7 @@ class Cells {
   operator fn set(i: i32, x: i32) { this.v[i] = x }
 }
 
-extern class Bytes {
+extern class ByteCells {
   type {
     actual(csharp) extern("byte[]")
     actual(typescript) extern("Uint8Array")
@@ -62,7 +63,7 @@ fn idx(): i32 {
 }
 
 fn main() {
-  var b = Bytes(4)
+  var b = ByteCells(4)
   b[0] = (u8)7
   b[3] = (u8)255
   b[1] += (u8)2

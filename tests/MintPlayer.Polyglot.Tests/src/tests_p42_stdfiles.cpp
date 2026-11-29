@@ -45,6 +45,22 @@ void run_p42_stdfiles() {
               "P42 D21: neither user file carries its own copy of the guard");
     }
 
+    // ---- T9.2 (slice 2): a std CLASS is written once too — two TS modules reaching BinaryReader share it ----
+    {
+        MapModuleResolver res({{"./a", "import { Bytes, BinaryReader } from \"std.binary\"\n"
+                                       "fn open(n: i32): BinaryReader => BinaryReader(Bytes(n))\n"}});
+        EmitResult r = compile("import { BinaryReader } from \"std.binary\"\nimport { open } from \"./a\"\n"
+                               "fn left(): i32 => open(4).remaining\nfn fresh(r: BinaryReader): i32 => r.position\n",
+                               findTarget("typescript"), &res, LibConfig{}, "main.pg");
+        const ModuleFile* bf = stdFile(r, "__polyglot_std_binary");
+        check(r.ok && bf && has(bf->code, "export class BinaryReader") && stdFileCount(r) == 1,
+              "P42 D21: TS writes BinaryReader once, in __polyglot_std_binary");
+        const std::string a = moduleCode(r, "a");
+        check(has(a, "from \"./__polyglot_std_binary\"") && has(r.code, "from \"./__polyglot_std_binary\"") &&
+                  !has(a, "class BinaryReader") && !has(r.code, "class BinaryReader"),
+              "P42 D21: both user files import BinaryReader; neither carries the class");
+    }
+
     // ---- T9.3: the shared file's bytes never depend on the root that wrote it ----
     // Root A reaches only charAt, root B only substring: the file holds the whole module either way, so two
     // roots writing into one directory dedupe instead of conflicting.

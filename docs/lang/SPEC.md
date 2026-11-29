@@ -95,6 +95,19 @@ Nothing else is a number: no surrounding whitespace, no `_` separators, no `0x`/
 `i32.parse` throw `Error("i32.parse: '12a' is not a valid i32")` and `i32.tryParse` return `null`, identically
 on C#, TS, Python and PHP (std.strings' `s.toI32()` is `i32.parse(s)`). Parsing is culture-free (§8).
 
+**Hex text and bit casts (P42 R1).** Every integer scalar also has `x.toHex(minWidth = 0)` and the static
+`parseHex(s)` / `tryParseHex(s)`, written in std.core's `.pg`, so the four targets agree:
+- `toHex` is .NET's `ToString("X<n>")`: uppercase, the two's complement at the type's width (`(i8)(-1)` is
+  `FF`, `-1` is `FFFFFFFF`), padded with zeros to `minWidth` and never truncated;
+- `parseHex` is .NET's `NumberStyles.HexNumber` without its whitespace: `[0-9A-Fa-f]+`, any number of leading
+  zeros, at most width/4 significant digits, the bits read at the width (`i8.parseHex("80")` is `-128`).
+  Anything else, including a `0x` prefix or a sign, throws `Error("i32.parseHex: '0x1F' is not a valid i32
+  hex number")`, and `tryParseHex` returns `null`.
+
+`f32.toBits(x): i32`, `f32.fromBits(b)`, `f64.toBits(x): i64` and `f64.fromBits(b)` reinterpret the IEEE-754
+bits (.NET's `BitConverter.SingleToInt32Bits` and friends). They are exact for every non-NaN value, ±0 and
+the infinities included; a NaN stays a NaN, but its payload is target-defined (§9).
+
 Converting `char`→number is **not** a cast either — a char is a native char only on C# but a
 one-character string on TS/Python/PHP, so `(i32)c` cannot be honored uniformly (it printed 65 on C#, 0 on
 TS/PHP, and dropped the cast on Python before it was refused — issue #34). The portable ordinal accessor
@@ -1058,6 +1071,39 @@ well-formed operands — and switch to the same UTF-16 view as `indexOf` when an
 (P40 review B2), so a lone half never matches differently from one search to the next or from C#/TS.
 Printing a lone surrogate writes U+FFFD on every target.
 
+**Binary data (`import { Bytes, BinaryReader, BinaryWriter } from "std.binary"`, P42 R1).** `Bytes` is a
+fixed-length, zero-filled byte buffer: C# `byte[]`, TS `Uint8Array`, Python `bytearray`, PHP an `\ArrayObject`
+of ints. Every operation is checked on every target, and a failure throws an `Error` with the same text
+everywhere:
+
+| Operation | Result | Throws `Error` when |
+|---|---|---|
+| `Bytes(n)`, `b.length` | `n` zero bytes; the length | `n < 0` (`Arithmetic operation resulted in an overflow.`) |
+| `b[i]`, `b[i] = v` | the `u8` at `i`; store one | `i < 0` or `i >= length` (`Index was outside the bounds of the array.`) — Python never wraps `b[-1]` |
+| `b.fill(v)` | every byte set to `v` | — |
+| `b.toList()`, `Bytes.fromList(xs)` | a copy as `List<u8>` / from one | — |
+| `b.copyTo(target, targetOffset, sourceOffset, count)` | `count` bytes copied; an overlapping copy within one buffer behaves as `memmove` | any offset or `count` negative, or either range past its buffer's end |
+| `b.slice(start, end)` | a **copy** of `[start, end)` (never a view) | `start < 0`, `end > length` or `start > end` |
+
+The index and length texts are .NET's own: C# keeps the native `byte[]`, whose exceptions are the std `Error`,
+and the other three targets' checked helpers throw those texts. `copyTo` and `slice` are guarded in
+std.binary's `.pg`, so their message names the whole range.
+
+`BinaryReader(data)` reads `u8`/`i8` and, for 16, 32 and 64 bits, `readU16`/`readI16`/… (little-endian) and
+`readU16BE`/… (big-endian), `readF32`/`readF64` (+`BE`) and `readBytes(n)` (a copy). It has `length`,
+`remaining` and a plain `position` field: setting it is never refused (PHP has no property setters), and the
+next read throws `Error("BinaryReader: cannot read 4 byte(s) at position 2 of 3")` when the value does not fit,
+leaving `position` unchanged. `remaining` is `length - position`, so it can be negative.
+
+`BinaryWriter(capacity = 256)` writes the same widths and orders plus `writeBytes(b)`, and `toBytes()` returns
+a copy of the `length` bytes written. The buffer doubles as it fills (at least 16 bytes), up to 2³⁰ bytes.
+Moving `position` back overwrites in place; moving it past the end and writing zero-fills the gap. A capacity
+outside `[0, 2³⁰]` or a write at a negative position throws.
+
+`std.io`'s `readBytes(path): Bytes` / `writeBytes(path, data)` move whole files with no text mode. Because they
+take `Bytes`, std.io links std.binary, so `Bytes`, `BinaryReader` and `BinaryWriter` share the namespace of every
+program that imports std.io (§11). std.binary gets no output file unless something reaches it.
+
 ---
 
 ## 9. Faithful-by-default & the published relaxation list (PRD §3.C)
@@ -1078,9 +1124,11 @@ relaxation is **opt-in and named**, never silent:
 | `Math.round` half values | **half-to-even** (banker's — the .NET default) on every target; TS and PHP carry shims (their natives are half-up / half-away) | — |
 | shifts | count masked (`& 31` / `& 63`, the .NET rule) and result wrapped to the operand width on every target | — |
 | float `%` | C-style `fmod` (result takes the DIVIDEND's sign — the .NET/JS behavior); Python emits `math.fmod`, PHP `fmod()` | — |
-| PHP 64-bit wrap | **published caveat:** PHP has no i64/u64 wrap emulation (no GMP dependency) — i64 arithmetic is faithful only while intermediates stay inside ±2⁶³ (beyond it PHP promotes to float, so an overflowing i64 product prints as a float such as `9223372036854776000` where C# prints the wrapped value); u64 values above 2⁶³−1 are not representable | a GMP-backed strict mode could be offered later |
+| PHP 64-bit wrap | **published caveat:** PHP has no i64/u64 wrap emulation (no GMP dependency) — i64 arithmetic is faithful only while intermediates stay inside ±2⁶³ (beyond it PHP promotes to float, so an overflowing i64 product prints as a float such as `9223372036854776000` where C# prints the wrapped value); u64 values above 2⁶³−1 have no decimal PHP int and are held as their bit pattern (the row below) | a GMP-backed strict mode could be offered later |
 | string index units | **faithful**: `len`/`charAt`/`codePointAt`/`substring`/`indexOf` count **UTF-16 code units** on every target — natively on C#/TS, through helpers on Python and PHP (§8; PHP requires `ext-iconv`). `"é".len()` is 1 and `"a😀b".len()` is 4 everywhere; `compareOrdinal` orders by code unit everywhere (an astral character sorts before U+E000–U+FFFF) | — |
 | lone surrogates | a `substring`/`charAt` that splits a pair holds the lone half faithfully (its `len`, `codePointAt` and printed U+FFFD agree everywhere), and every std search matches it by UTF-16 code unit on every target: `indexOf`, `contains`, `startsWith`, `endsWith`, `replaceAll` and `split` agree (`"a\u{1F600}".contains(hi)` is true and `split(hi)` gives 2 parts on all four; Python/PHP switch to the UTF-16 view only when an operand holds a lone half) | **published caveat:** on Python and PHP, two lone halves joined by `+` are not re-paired for `==` (`"\u{1F600}".substring(0, 1) + "\u{1F600}".substring(1, 2) == "\u{1F600}"` is true on C#/TS, false on Python/PHP); `print` still shows the paired character |
+| float bit casts | `f32/f64.toBits`/`fromBits` are exact for every non-NaN value (±0 and the infinities included), and binary reads/writes of floats go through them | **published caveat:** a NaN's payload is target-defined: JS engines may canonicalize a NaN written through a `DataView`, and C#'s `double.NaN` is a different bit pattern from JS's. A NaN stays a NaN everywhere |
+| PHP `u64` at or above 2⁶³ | a `u64` read from bytes, parsed by `parseHex` or produced by a bit cast keeps its **bit pattern** (a negative PHP int), so writing it back, `toHex` and the bitwise operators agree with C# | **published caveat:** its decimal text and ordering comparisons on PHP are those of the negative int (print it through `toHex`) |
 | `codePoints()` | iterates code points on every target | **published caveat:** a lone surrogate is U+FFFD on C# (`EnumerateRunes`) and kept as is on TS/Python; PHP's `preg_split('//u')` fails on the ill-formed string |
 
 **Determinism honesty (PRD §3.D):** only `+ − × ÷ √` are reproducible across .NET and JS (at matched
@@ -1236,7 +1284,9 @@ itself (using the returned list without naming its type needs no import). The `l
 (`pgconfig.json` / `--lib`) is visible everywhere, and `std.core` (`Error`, `Option`, `Iterable`, …) always
 is. A name used without the import that makes it visible is a compile error naming the import to add. The
 merged closure still shares one namespace, so two modules of one closure may not declare the same name
-(a collision is an error, never a silent pick) — per-module namespaces are a later step. A bare import emits
+(a collision is an error, never a silent pick) — per-module namespaces are a later step. That includes the std
+modules other std modules link: `std.io` links `std.binary` (its `readBytes` returns `Bytes`), so a program that
+imports std.io cannot declare its own `Bytes`, `BinaryReader` or `BinaryWriter`. A bare import emits
 real target imports for every name (TS `import { … }`, Python `from x import *`), so an extension-only module
 links. A target's imports are completed from what each file's **lowered** code references, not only from its
 source imports (P40 review r6): a record or extension default filled in at a call site in another module names the

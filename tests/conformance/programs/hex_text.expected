@@ -1,0 +1,46 @@
+A
+0A
+000A
+0
+000
+FF
+FFFE
+FFFFFFFF
+00FFFFFFFF
+FFFFFFFF
+FFFFFFFFFFFFFFFF
+123456789ABCDEF
+0123456789ABCDEF
+FFFFFFF0
+1234
+00000000000000000000
+FEDCBA9876543210
+255
+255
+2147483647
+-1
+18
+128
+-128
+-32768
+65535
+3735928559
+-9223372036854775808
+0
+FFFFFFFFFFFFFFFF
+i32 '' threw: i32.parseHex: '' is not a valid i32 hex number
+i32 '0x1F' threw: i32.parseHex: '0x1F' is not a valid i32 hex number
+i32 '-1' threw: i32.parseHex: '-1' is not a valid i32 hex number
+i32 '+1' threw: i32.parseHex: '+1' is not a valid i32 hex number
+i32 ' 1' threw: i32.parseHex: ' 1' is not a valid i32 hex number
+i32 '1 ' threw: i32.parseHex: '1 ' is not a valid i32 hex number
+i32 'G' threw: i32.parseHex: 'G' is not a valid i32 hex number
+i32 '100000000' threw: i32.parseHex: '100000000' is not a valid i32 hex number
+i32 '1_0' threw: i32.parseHex: '1_0' is not a valid i32 hex number
+u8 '100' threw: u8.parseHex: '100' is not a valid u8 hex number
+u8 '00FF' = 255
+i64 17 digits threw: i64.parseHex: '10000000000000000' is not a valid i64 hex number
+3735928559
+absent
+-2
+absent

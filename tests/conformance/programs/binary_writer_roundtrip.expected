@@ -1,0 +1,38 @@
+84
+84
+[AB FE 34 12 12 34 D4 FE FE D4 78 56 34 12 FF FF]
+[FF F0 FE FF FF FF ED CB A9 88 EF CD AB 89 67 45]
+[23 01 FE DC BA 98 76 54 32 10 FE FF FF FF FF FF]
+[FF FF FE DC BA 98 76 54 32 11 00 00 C0 3F C0 10]
+[00 00 00 00 00 00 00 00 02 C0 3F F8 00 00 00 00]
+[00 00 DE AD]
+171
+-2
+4660
+4660
+-300
+-300
+305419896
+4294967280
+-2
+-305419896
+81985529216486895
+FEDCBA9876543210
+-2
+-81985529216486895
+1.5
+-2.25
+-2.25
+1.5
+[DE AD]
+0
+20
+20
+2
+23
+[FF FF 02 03]
+[10 11 12 13 00 00 09]
+255
+capacity -1 threw: BinaryWriter: capacity -1 is out of range [0, 1073741824]
+capacity 0 = 0
+write at -1 threw: BinaryWriter: cannot write 1 byte(s) at position -1

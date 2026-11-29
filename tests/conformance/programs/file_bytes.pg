@@ -1,0 +1,56 @@
+// P42 slice 2 (T1.9): std.io's binary file surface — writeBytes/readBytes round-trip every byte value
+// unchanged (no text mode: CR, LF, NUL and the high half survive), an empty file reads as zero bytes, and
+// writeText's UTF-8 (no BOM, no newline translation) is visible byte for byte through readBytes.
+
+import "std.io"
+import { Bytes, BinaryWriter } from "std.binary"
+
+fn dump(b: Bytes): string {
+  var s = ""
+  for i in 0..b.length {
+    if i > 0 {
+      s = s + " "
+    }
+    s = s + b[i].toHex(2)
+  }
+  return "[" + s + "]"
+}
+
+fn main() {
+  let path = "pg_bytes_scratch.bin"
+  let w = BinaryWriter()
+  w.writeU32(305419896u32)
+  w.writeU8(0u8)
+  w.writeU8(255u8)
+  writeBytes(path, w.toBytes())
+  print(fileExists(path))      // true
+  let back = readBytes(path)
+  print(back.length)           // 6
+  print(dump(back))            // [78 56 34 12 00 FF]
+
+  let all = Bytes(256)
+  for i in 0..256 {
+    all[i] = (u8)i
+  }
+  writeBytes(path, all)
+  let again = readBytes(path)
+  print(again.length)          // 256
+  var same = 0
+  for i in 0..again.length {
+    if again[i] == all[i] {
+      same += 1
+    }
+  }
+  print(same)                  // 256
+
+  writeBytes(path, Bytes(0))
+  print(readBytes(path).length)  // 0
+
+  writeText(path, "A\u{E9}\r\n")
+  print(dump(readBytes(path)))   // [41 C3 A9 0D 0A]
+  appendText(path, "\n")
+  print(dump(readBytes(path)))   // [41 C3 A9 0D 0A 0A]
+  print(readText(path) == "A\u{E9}\r\n\n")   // true
+  deleteFile(path)
+  print(fileExists(path))      // false
+}

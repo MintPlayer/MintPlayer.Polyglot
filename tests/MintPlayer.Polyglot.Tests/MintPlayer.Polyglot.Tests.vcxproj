@@ -99,6 +99,7 @@
     <ClCompile Include="src\tests_p42_ctor.cpp" />
     <ClCompile Include="src\tests_p42_enums.cpp" />
     <ClCompile Include="src\tests_p42_stdfiles.cpp" />
+    <ClCompile Include="src\tests_p42_binary.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\test_support.hpp" />

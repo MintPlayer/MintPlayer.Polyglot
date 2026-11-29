@@ -1413,7 +1413,12 @@ private:
             if (!externOnBuiltin) diags_.error(pos, "'" + name + "' shadows a builtin type");
             return;
         }
-        if (!typeNames_.insert(name).second) diags_.error(pos, "duplicate type '" + name + "'");
+        // P42: the merged closure shares one namespace (SPEC §11), std modules a std module imports included
+        // (`std.io` links `std.binary` for `readBytes`), so say why a name the user never imported is taken.
+        if (!typeNames_.insert(name).second)
+            diags_.error(pos, "duplicate type '" + name + "' — the modules of one closure share one namespace, "
+                              "including the std modules another std module links (std.io links std.binary); "
+                              "rename one (SPEC §11)");
     }
     void collectTypeNames(const CompilationUnit& u) {
         for (const auto& d : u.records)    { declareType(d.name, d.pos); recordNames_.insert(d.name); }

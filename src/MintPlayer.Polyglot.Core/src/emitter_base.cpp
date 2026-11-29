@@ -1244,6 +1244,7 @@ std::string ClassDeclCtx::get(const std::string& path) const {
     }
     if (path == "decl.name")             return c_.name;
     if (path == "decl.isPrelude")        return ir::isPreludeOrigin(c_.originModule) ? "true" : "false"; // P40 §0
+    if (path == "decl.isStd")            return ir::isStdOrigin(c_.originModule) ? "true" : "false"; // P42 D21
     if (path == "decl.bases.count")      return std::to_string(c_.bases.size());
     if (path == "decl.methods.count")    return std::to_string(c_.methods.size());
     if (path == "decl.fields.count")     return std::to_string(c_.fields.size());

@@ -152,6 +152,21 @@ grammar `[0-9A-Fa-f]+` checked in `.pg`, the same discipline as `i32.parse` (SPE
 **File bytes:** `std.io` gains `readBytes(path): Bytes` and `writeBytes(path, Bytes)` (`expect`/`actual`,
 like `readText`). The DWG library itself takes `Bytes`, so it works in a Web Worker without a file system.
 
+**Settled while building slice 2 (2026-11-29)** — the itemized list is `PLAN.md` slice 2; the user-visible rules are
+SPEC §3 (hex, bit casts), §8 (std.binary), §9 (NaN payload, PHP u64 bit pattern) and §11:
+
+- Three points differ from the design above, each forced by a target:
+  - `position` is a plain field that the next read validates, not a setter that throws (PHP has no property
+    setters).
+  - TS multi-byte reads assemble bytes and use one scratch `DataView`, not a `DataView` per read.
+  - A missing std binding is refused **per use**, not at plugin load (T1.11): no load-time check covers std
+    keys.
+- The index and length errors use **.NET's own texts**, so C# keeps the native `byte[]` with no helper.
+- Bodied extern **instance** methods became a Core capability (`copyTo`, `slice`, `toHex` are `.pg` guards over
+  unchecked `__pg…` primitives), the counterpart of slice 1b's bodied statics.
+- `std.io` now links `std.binary`, so its three names share every std.io program's namespace. A linked-only std
+  module gets no output file.
+
 ### 3.2 R2 — `std.encoding`: .NET-exact tables, written once
 
 **No native codecs on any target** (D6). Node's `TextDecoder` differs from .NET on 8.4k–23.8k DBCS pairs per
@@ -482,8 +497,8 @@ fails `is Encoding` in another), and keep each code page from being its own load
   their module's file.
 - **PHP guards std functions** with `function_exists`, as it guards prelude functions. Copies in two output
   directories can be loaded into one process, and an unguarded second definition is a fatal redeclaration.
-  The manifest reads the new `decl.isStd` context path. The std classes of slice 2 need the same guard with
-  `class_exists`.
+  The manifest reads the new `decl.isStd` context path. The std classes of slice 2 take the same guard with
+  `class_exists` (built in slice 2).
 - **Reserved prefix.** A user module whose basename starts with `__polyglot_std_` is refused.
 - **Third-party lib preludes.** A third-party lib's prelude function that calls a std function imports that
   function's std file, as a user file would. A target template that names a std function in raw text does not;

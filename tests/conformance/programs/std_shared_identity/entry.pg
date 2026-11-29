@@ -1,0 +1,19 @@
+// P42 D21 (T9.1, slice 2 case): a std class has ONE runtime identity across a program's modules. A
+// BinaryReader made in a.pg passes `is BinaryReader` in b.pg and here — on TS/Python/PHP that holds only
+// because every module imports the class from the one shared `__polyglot_std_binary` file instead of
+// carrying its own copy (two copies are two classes, and `instanceof`/`isinstance` would say false).
+// Slice 3 adds the `Encoding` case.
+import { BinaryReader } from "std.binary"
+import { makeReader } from "./a"
+import { describe } from "./b"
+
+fn main() {
+  let r = makeReader(3)
+  print(describe(r))                  // reader of 3
+  print(r is BinaryReader)            // true
+  let none: BinaryReader? = null
+  print(describe(none))               // not a reader
+  print(none is BinaryReader)         // false
+  let back = r as BinaryReader
+  print(back?.remaining ?? -1)        // 3
+}

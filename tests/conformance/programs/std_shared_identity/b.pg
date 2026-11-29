@@ -1,0 +1,9 @@
+// Tests an object a.pg made: only one BinaryReader class may exist at runtime (T9.1).
+import { BinaryReader } from "std.binary"
+
+fn describe(r: BinaryReader?): string {
+  if r is BinaryReader br {
+    return "reader of ${br.length}"
+  }
+  return "not a reader"
+}

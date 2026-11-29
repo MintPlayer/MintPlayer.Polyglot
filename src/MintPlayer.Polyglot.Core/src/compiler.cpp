@@ -76,8 +76,12 @@ extern class Map<K: IMapKey, V> {
 // A top-level `actual` `extern("…")` is emitted verbatim, so the template references the function's
 // parameters BY NAME (`path`, `content`) — they emit unchanged to both targets. Unit-returning bindings
 // use a block body `{ extern("…") }` (an `=> extern` expression-body would expect a value). File IO is not
-// on the §3.B refuse-list, so it's permitted.
+// on the §3.B refuse-list, so it's permitted. `readBytes`/`writeBytes` (P42 R1) take std.binary's `Bytes`, so
+// this module links std.binary: its names share every std.io closure's namespace (SPEC §11), but it gets no
+// output file unless something reaches it (moveStdModulesOutOfPrelude).
 const char* STD_IO = R"PG(
+import { Bytes } from "std.binary"
+
 expect fn print<T>(x: T)
 
 expect fn readText(path: string): string
@@ -89,6 +93,10 @@ expect fn appendText(path: string, content: string)
 expect fn fileExists(path: string): bool
 
 expect fn deleteFile(path: string)
+
+expect fn readBytes(path: string): Bytes
+
+expect fn writeBytes(path: string, data: Bytes)
 )PG";
 
 // std.math — the Math namespace as a native-backed `extern class` (preserving the `Math.sqrt(x)` / `Math.PI`
@@ -302,6 +310,283 @@ extension fn string.split(separator: string): List<string> {
 }
 )PG";
 
+// std.binary — binary data (P42 R1, D2/D3). The same three layers as std.strings:
+//   * `Bytes`, a fixed-length byte buffer bound per target (C# `byte[]`, TS `Uint8Array`, Python `bytearray`,
+//     PHP an `\ArrayObject` of ints). `b[i]` is checked everywhere and fails with .NET's own texts, so the four
+//     targets print the same message: C# keeps the native subscript and `new byte[n]` (whose exceptions ARE the
+//     std `Error`), the other three call a checked helper that throws those texts;
+//   * unchecked primitives (`__pg…`) the guards below call with plain identifiers once the range is proven:
+//     the block copy and slice, and one native read per multi-byte width (S7: a value costs one check);
+//   * the guards and the reader/writer, written once here in .pg, so the range checks, the messages, the
+//     growth rule and the integer assembly cannot drift between the plugins.
+// `position` is a plain field (PHP has no property setters): a reader validates it at the next read, and a
+// writer writing past its end zero-fills the gap. A writer holds at most 2^30 bytes.
+const char* STD_BINARY = R"PG(
+import { List } from "std.collections"
+
+extern class Bytes {
+  type {
+  }
+  constructor(n: i32) {
+  }
+  let length: i32 {
+  }
+  operator fn get(i: i32): u8 {
+  }
+  operator fn set(i: i32, v: u8) {
+  }
+  fn fill(value: u8) {
+  }
+  fn toList(): List<u8> {
+  }
+  static fn fromList(xs: List<u8>): Bytes {
+  }
+  fn __pgCopyTo(target: Bytes, targetOffset: i32, sourceOffset: i32, count: i32) {
+  }
+  fn __pgSlice(start: i32, end: i32): Bytes {
+  }
+  fn __pgU16(pos: i32, le: bool): u16 {
+  }
+  fn __pgU32(pos: i32, le: bool): u32 {
+  }
+  fn __pgU64(pos: i32, le: bool): u64 {
+  }
+  fn __pgF32(pos: i32, le: bool): f32 {
+  }
+  fn __pgF64(pos: i32, le: bool): f64 {
+  }
+  fn copyTo(target: Bytes, targetOffset: i32, sourceOffset: i32, count: i32) {
+    let n = this.length
+    let m = target.length
+    if count < 0 || sourceOffset < 0 || targetOffset < 0 || sourceOffset > n - count || targetOffset > m - count {
+      throw Error("copyTo: ${count} byte(s) from offset ${sourceOffset} of ${n} to offset ${targetOffset} of ${m} is out of range")
+    }
+    this.__pgCopyTo(target, targetOffset, sourceOffset, count)
+  }
+  fn slice(start: i32, end: i32): Bytes {
+    let n = this.length
+    if start < 0 || end > n || start > end {
+      throw Error("slice: range [${start}, ${end}) is out of range for length ${n}")
+    }
+    return this.__pgSlice(start, end)
+  }
+}
+
+class BinaryReader {
+  let data: Bytes
+  var position: i32
+  constructor(data: Bytes) {
+    this.data = data
+    this.position = 0
+  }
+  let length: i32 => this.data.length
+  let remaining: i32 => this.data.length - this.position
+  fn _pg_take(n: i32): i32 {
+    let p = this.position
+    let len = this.data.length
+    if n < 0 || p < 0 || p > len - n {
+      throw Error("BinaryReader: cannot read ${n} byte(s) at position ${p} of ${len}")
+    }
+    this.position = p + n
+    return p
+  }
+  fn readU8(): u8 {
+    let p = this._pg_take(1)
+    return this.data[p]
+  }
+  fn readI8(): i8 {
+    return (i8)this.readU8()
+  }
+  fn readU16(): u16 {
+    let p = this._pg_take(2)
+    return this.data.__pgU16(p, true)
+  }
+  fn readU16BE(): u16 {
+    let p = this._pg_take(2)
+    return this.data.__pgU16(p, false)
+  }
+  fn readI16(): i16 {
+    return (i16)this.readU16()
+  }
+  fn readI16BE(): i16 {
+    return (i16)this.readU16BE()
+  }
+  fn readU32(): u32 {
+    let p = this._pg_take(4)
+    return this.data.__pgU32(p, true)
+  }
+  fn readU32BE(): u32 {
+    let p = this._pg_take(4)
+    return this.data.__pgU32(p, false)
+  }
+  fn readI32(): i32 {
+    return (i32)this.readU32()
+  }
+  fn readI32BE(): i32 {
+    return (i32)this.readU32BE()
+  }
+  fn readU64(): u64 {
+    let p = this._pg_take(8)
+    return this.data.__pgU64(p, true)
+  }
+  fn readU64BE(): u64 {
+    let p = this._pg_take(8)
+    return this.data.__pgU64(p, false)
+  }
+  fn readI64(): i64 {
+    return (i64)this.readU64()
+  }
+  fn readI64BE(): i64 {
+    return (i64)this.readU64BE()
+  }
+  fn readF32(): f32 {
+    let p = this._pg_take(4)
+    return this.data.__pgF32(p, true)
+  }
+  fn readF32BE(): f32 {
+    let p = this._pg_take(4)
+    return this.data.__pgF32(p, false)
+  }
+  fn readF64(): f64 {
+    let p = this._pg_take(8)
+    return this.data.__pgF64(p, true)
+  }
+  fn readF64BE(): f64 {
+    let p = this._pg_take(8)
+    return this.data.__pgF64(p, false)
+  }
+  fn readBytes(n: i32): Bytes {
+    let p = this._pg_take(n)
+    return this.data.__pgSlice(p, p + n)
+  }
+}
+
+class BinaryWriter {
+  var _pg_buf: Bytes
+  var _pg_len: i32
+  var position: i32
+  constructor(capacity: i32 = 256) {
+    if capacity < 0 || capacity > 1073741824 {
+      throw Error("BinaryWriter: capacity ${capacity} is out of range [0, 1073741824]")
+    }
+    this._pg_buf = Bytes(capacity)
+    this._pg_len = 0
+    this.position = 0
+  }
+  let length: i32 => this._pg_len
+  fn _pg_room(n: i32): i32 {
+    let p = this.position
+    if p < 0 || p > 1073741824 - n {
+      throw Error("BinaryWriter: cannot write ${n} byte(s) at position ${p}")
+    }
+    let end = p + n
+    var cap = this._pg_buf.length
+    if end > cap {
+      if cap < 16 {
+        cap = 16
+      }
+      while cap < end {
+        cap = cap * 2
+      }
+      let grown = Bytes(cap)
+      this._pg_buf.__pgCopyTo(grown, 0, 0, this._pg_len)
+      this._pg_buf = grown
+    }
+    if end > this._pg_len {
+      this._pg_len = end
+    }
+    this.position = end
+    return p
+  }
+  fn _pg_store(p: i32, v: u32, n: i32, le: bool) {
+    var k = 0
+    while k < n {
+      var shift = 8 * k
+      if !le {
+        shift = 8 * (n - 1 - k)
+      }
+      this._pg_buf[p + k] = (u8)(v >> shift)
+      k += 1
+    }
+  }
+  fn _pg_store64(v: u64, le: bool) {
+    let p = this._pg_room(8)
+    let lo = (u32)v
+    let hi = (u32)(v >> 32)
+    if le {
+      this._pg_store(p, lo, 4, true)
+      this._pg_store(p + 4, hi, 4, true)
+    } else {
+      this._pg_store(p, hi, 4, false)
+      this._pg_store(p + 4, lo, 4, false)
+    }
+  }
+  fn writeU8(v: u8) {
+    let p = this._pg_room(1)
+    this._pg_buf[p] = v
+  }
+  fn writeI8(v: i8) {
+    this.writeU8((u8)v)
+  }
+  fn writeU16(v: u16) {
+    this._pg_store(this._pg_room(2), (u32)v, 2, true)
+  }
+  fn writeU16BE(v: u16) {
+    this._pg_store(this._pg_room(2), (u32)v, 2, false)
+  }
+  fn writeI16(v: i16) {
+    this._pg_store(this._pg_room(2), (u32)(u16)v, 2, true)
+  }
+  fn writeI16BE(v: i16) {
+    this._pg_store(this._pg_room(2), (u32)(u16)v, 2, false)
+  }
+  fn writeU32(v: u32) {
+    this._pg_store(this._pg_room(4), v, 4, true)
+  }
+  fn writeU32BE(v: u32) {
+    this._pg_store(this._pg_room(4), v, 4, false)
+  }
+  fn writeI32(v: i32) {
+    this._pg_store(this._pg_room(4), (u32)v, 4, true)
+  }
+  fn writeI32BE(v: i32) {
+    this._pg_store(this._pg_room(4), (u32)v, 4, false)
+  }
+  fn writeU64(v: u64) {
+    this._pg_store64(v, true)
+  }
+  fn writeU64BE(v: u64) {
+    this._pg_store64(v, false)
+  }
+  fn writeI64(v: i64) {
+    this._pg_store64((u64)v, true)
+  }
+  fn writeI64BE(v: i64) {
+    this._pg_store64((u64)v, false)
+  }
+  fn writeF32(v: f32) {
+    this._pg_store(this._pg_room(4), (u32)f32.toBits(v), 4, true)
+  }
+  fn writeF32BE(v: f32) {
+    this._pg_store(this._pg_room(4), (u32)f32.toBits(v), 4, false)
+  }
+  fn writeF64(v: f64) {
+    this._pg_store64((u64)f64.toBits(v), true)
+  }
+  fn writeF64BE(v: f64) {
+    this._pg_store64((u64)f64.toBits(v), false)
+  }
+  fn writeBytes(b: Bytes) {
+    let n = b.length
+    let p = this._pg_room(n)
+    b.__pgCopyTo(this._pg_buf, p, 0, n)
+  }
+  fn toBytes(): Bytes {
+    return this._pg_buf.__pgSlice(0, this._pg_len)
+  }
+}
+)PG";
+
 // The core prelude — `extern class`es always linked into every compilation (no import: `throw`/typed
 // `catch`/`Error`/`yield`/`Iterable` are core language surface, not std). They declare their per-target
 // type spelling (and, for Error, construction + the `message` property) via the binding mechanism, so the
@@ -445,6 +730,124 @@ extern class __pgText {
     }
     return i == n
   }
+  // Hex text (P42 D5): uppercase, two's complement at the type's width, no leading zeros beyond `minWidth`
+  // (.NET's ToString("X")/("X<n>")). Parsing is .NET's NumberStyles.HexNumber without its whitespace:
+  // `[0-9A-Fa-f]+`, leading zeros free, at most width/4 significant digits, the bits read at the width.
+  static fn hexValue(c: i32): i32 {
+    if c >= 48 && c <= 57 {
+      return c - 48
+    }
+    if c >= 65 && c <= 70 {
+      return c - 55
+    }
+    if c >= 97 && c <= 102 {
+      return c - 87
+    }
+    return -1
+  }
+  static fn hexDigit(d: i32): string {
+    if d < 10 {
+      return "${d}"
+    } else if d == 10 {
+      return "A"
+    } else if d == 11 {
+      return "B"
+    } else if d == 12 {
+      return "C"
+    } else if d == 13 {
+      return "D"
+    } else if d == 14 {
+      return "E"
+    }
+    return "F"
+  }
+  static fn padHex(s: string, minWidth: i32): string {
+    var r = s
+    var n = __pgText.rawLen(s)
+    if n == 0 {
+      r = "0"
+      n = 1
+    }
+    while n < minWidth {
+      r = "0" + r
+      n += 1
+    }
+    return r
+  }
+  static fn hex32(v: u32, minWidth: i32): string {
+    var s = ""
+    var x = v
+    while x != 0u32 {
+      s = __pgText.hexDigit((i32)(x & 15u32)) + s
+      x = x >> 4
+    }
+    return __pgText.padHex(s, minWidth)
+  }
+  // A counted loop, not `while x != 0`: PHP holds a u64 at or above 2^63 as a negative int and shifts it
+  // arithmetically (SPEC §9 PHP caveat), so it never reaches zero. Nibble k reads bits 4k..4k+3 either way.
+  static fn hex64(v: u64, minWidth: i32): string {
+    var top = 1
+    var k = 0
+    while k < 16 {
+      if ((v >> (4 * k)) & 15u64) != 0u64 {
+        top = k + 1
+      }
+      k += 1
+    }
+    var width = top
+    if minWidth > width {
+      width = minWidth
+    }
+    var s = ""
+    var i = width - 1
+    while i >= 0 {
+      if i >= 16 {
+        s = s + "0"
+      } else {
+        s = s + __pgText.hexDigit((i32)((v >> (4 * i)) & 15u64))
+      }
+      i -= 1
+    }
+    return s
+  }
+  static fn isHex(s: string, maxDigits: i32): bool {
+    let n = __pgText.rawLen(s)
+    if n == 0 {
+      return false
+    }
+    var i = 0
+    while i < n {
+      if __pgText.hexValue(__pgText.rawCode(s, i)) < 0 {
+        return false
+      }
+      i += 1
+    }
+    var k = 0
+    while k < n - 1 && __pgText.rawCode(s, k) == 48 {
+      k += 1
+    }
+    return n - k <= maxDigits
+  }
+  static fn hexBits32(s: string): u32 {
+    let n = __pgText.rawLen(s)
+    var v = 0u32
+    var i = 0
+    while i < n {
+      v = (v << 4) | (u32)__pgText.hexValue(__pgText.rawCode(s, i))
+      i += 1
+    }
+    return v
+  }
+  static fn hexBits64(s: string): u64 {
+    let n = __pgText.rawLen(s)
+    var v = 0u64
+    var i = 0
+    while i < n {
+      v = (v << 4) | (u64)(u32)__pgText.hexValue(__pgText.rawCode(s, i))
+      i += 1
+    }
+    return v
+  }
 }
 extern class i8 {
   static fn __pgParse(s: string): i8 {
@@ -460,6 +863,21 @@ extern class i8 {
       return null
     }
     return i8.__pgParse(s)
+  }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex32((u32)(u8)this, minWidth)
+  }
+  static fn parseHex(s: string): i8 {
+    if !__pgText.isHex(s, 2) {
+      throw Error("i8.parseHex: '${s}' is not a valid i8 hex number")
+    }
+    return (i8)(u8)__pgText.hexBits32(s)
+  }
+  static fn tryParseHex(s: string): i8? {
+    if !__pgText.isHex(s, 2) {
+      return null
+    }
+    return (i8)(u8)__pgText.hexBits32(s)
   }
 }
 extern class i16 {
@@ -477,6 +895,21 @@ extern class i16 {
     }
     return i16.__pgParse(s)
   }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex32((u32)(u16)this, minWidth)
+  }
+  static fn parseHex(s: string): i16 {
+    if !__pgText.isHex(s, 4) {
+      throw Error("i16.parseHex: '${s}' is not a valid i16 hex number")
+    }
+    return (i16)(u16)__pgText.hexBits32(s)
+  }
+  static fn tryParseHex(s: string): i16? {
+    if !__pgText.isHex(s, 4) {
+      return null
+    }
+    return (i16)(u16)__pgText.hexBits32(s)
+  }
 }
 extern class i32 {
   static fn __pgParse(s: string): i32 {
@@ -492,6 +925,21 @@ extern class i32 {
       return null
     }
     return i32.__pgParse(s)
+  }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex32((u32)this, minWidth)
+  }
+  static fn parseHex(s: string): i32 {
+    if !__pgText.isHex(s, 8) {
+      throw Error("i32.parseHex: '${s}' is not a valid i32 hex number")
+    }
+    return (i32)__pgText.hexBits32(s)
+  }
+  static fn tryParseHex(s: string): i32? {
+    if !__pgText.isHex(s, 8) {
+      return null
+    }
+    return (i32)__pgText.hexBits32(s)
   }
 }
 extern class i64 {
@@ -509,6 +957,21 @@ extern class i64 {
     }
     return i64.__pgParse(s)
   }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex64((u64)this, minWidth)
+  }
+  static fn parseHex(s: string): i64 {
+    if !__pgText.isHex(s, 16) {
+      throw Error("i64.parseHex: '${s}' is not a valid i64 hex number")
+    }
+    return (i64)__pgText.hexBits64(s)
+  }
+  static fn tryParseHex(s: string): i64? {
+    if !__pgText.isHex(s, 16) {
+      return null
+    }
+    return (i64)__pgText.hexBits64(s)
+  }
 }
 extern class u8 {
   static fn __pgParse(s: string): u8 {
@@ -524,6 +987,21 @@ extern class u8 {
       return null
     }
     return u8.__pgParse(s)
+  }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex32((u32)this, minWidth)
+  }
+  static fn parseHex(s: string): u8 {
+    if !__pgText.isHex(s, 2) {
+      throw Error("u8.parseHex: '${s}' is not a valid u8 hex number")
+    }
+    return (u8)__pgText.hexBits32(s)
+  }
+  static fn tryParseHex(s: string): u8? {
+    if !__pgText.isHex(s, 2) {
+      return null
+    }
+    return (u8)__pgText.hexBits32(s)
   }
 }
 extern class u16 {
@@ -541,6 +1019,21 @@ extern class u16 {
     }
     return u16.__pgParse(s)
   }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex32((u32)this, minWidth)
+  }
+  static fn parseHex(s: string): u16 {
+    if !__pgText.isHex(s, 4) {
+      throw Error("u16.parseHex: '${s}' is not a valid u16 hex number")
+    }
+    return (u16)__pgText.hexBits32(s)
+  }
+  static fn tryParseHex(s: string): u16? {
+    if !__pgText.isHex(s, 4) {
+      return null
+    }
+    return (u16)__pgText.hexBits32(s)
+  }
 }
 extern class u32 {
   static fn __pgParse(s: string): u32 {
@@ -556,6 +1049,21 @@ extern class u32 {
       return null
     }
     return u32.__pgParse(s)
+  }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex32(this, minWidth)
+  }
+  static fn parseHex(s: string): u32 {
+    if !__pgText.isHex(s, 8) {
+      throw Error("u32.parseHex: '${s}' is not a valid u32 hex number")
+    }
+    return __pgText.hexBits32(s)
+  }
+  static fn tryParseHex(s: string): u32? {
+    if !__pgText.isHex(s, 8) {
+      return null
+    }
+    return __pgText.hexBits32(s)
   }
 }
 extern class u64 {
@@ -573,9 +1081,29 @@ extern class u64 {
     }
     return u64.__pgParse(s)
   }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex64(this, minWidth)
+  }
+  static fn parseHex(s: string): u64 {
+    if !__pgText.isHex(s, 16) {
+      throw Error("u64.parseHex: '${s}' is not a valid u64 hex number")
+    }
+    return __pgText.hexBits64(s)
+  }
+  static fn tryParseHex(s: string): u64? {
+    if !__pgText.isHex(s, 16) {
+      return null
+    }
+    return __pgText.hexBits64(s)
+  }
 }
 extern class f32 {
   static fn __pgParse(s: string): f32 {
+  }
+  // Bit casts (P42 D4): exact for ±0, ±∞ and subnormals; a NaN's payload and sign are unspecified (SPEC §9).
+  static fn toBits(x: f32): i32 {
+  }
+  static fn fromBits(b: i32): f32 {
   }
   static fn parse(s: string): f32 {
     if !__pgText.isFloat(s) {
@@ -592,6 +1120,10 @@ extern class f32 {
 }
 extern class f64 {
   static fn __pgParse(s: string): f64 {
+  }
+  static fn toBits(x: f64): i64 {
+  }
+  static fn fromBits(b: i64): f64 {
   }
   static fn parse(s: string): f64 {
     if !__pgText.isFloat(s) {
@@ -613,6 +1145,7 @@ extern class f64 {
 // resolution across files is future work.
 struct StdModule { const char* path; const char* source; };
 const StdModule STD_MODULES[] = {
+    {"std.binary", STD_BINARY},
     {"std.collections", STD_COLLECTIONS},
     {"std.io", STD_IO},
     {"std.math", STD_MATH},
@@ -1204,13 +1737,22 @@ std::string embeddedModuleSource(const std::string& name) {
 // AST for tooling). Bails between passes on the first error. `model`/`req` are forwarded to `check` so the
 // LSP path can request a semantic model; `compile` passes nullptr and pays nothing.
 bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfig& lib, DiagnosticBag& diags,
-                 SemanticModel* model, const SemanticRequest* req, SourceMap* src, ImportGraph* graph = nullptr) {
+                 SemanticModel* model, const SemanticRequest* req, SourceMap* src, ImportGraph* graph = nullptr,
+                 std::set<std::string>* importedStd = nullptr) {
     ScopeRec scope;
     scope.userModules.insert(""); // the entry
     std::set<std::string> ambient;
     const int coreFile = linkCoreModule(unit, diags, src); if (diags.hasErrors()) return false; // Error/Iterable (no import)
     linkModules(unit, resolver, diags, src, graph, &scope); if (diags.hasErrors()) return false; // imported std + user modules
     linkLibModules(unit, lib, resolver, diags, src, &ambient); if (diags.hasErrors()) return false; // ambient prelude (not recorded)
+    if (importedStd) { // P42: what the USER side asks for — a module only another std module imports is not in it
+        for (const auto& [importer, imports] : scope.edges)
+            if (scope.userModules.count(importer))
+                for (const auto& imp : imports)
+                    if (imp.canon.rfind("std.", 0) == 0) importedStd->insert(imp.canon);
+        for (const auto& a : ambient)
+            if (a.rfind("std.", 0) == 0) importedStd->insert(a);
+    }
     // P40 review A8: sema resolves overloads against the calling module's D16 view (needs the file ids).
     ModuleVisibility vis;
     std::map<int, std::string> canonOf;
@@ -1339,15 +1881,57 @@ static std::string moduleBasename(const std::string& canon) {
 // copy. Sema and lowering ran with these declarations still prelude (the `_pg_` guard naming depends on it);
 // only emission partitions differently. Every std module is lexed under its own fileId, so a declaration's
 // module is its source file. Returns the modules that now have declarations of their own.
-static std::set<std::string> moveStdModulesOutOfPrelude(ir::Module& m, const SourceMap& sources) {
+//
+// WHICH modules get a file (P42 slice 2): a module a user module (or the lib config) imports, and every module
+// whose declarations the emitted code reaches — user code, or the whole of a module that has a file. A module
+// linked only because another std module imports one of its types (std.io names std.binary's `Bytes`) and
+// reached by nothing stays prelude: its declarations are pruned like any unreached prelude, so a program that
+// reads text files carries no `BinaryReader`. Reach is computed on the whole closure, so a module's existence
+// depends on what the root uses or imports, never its bytes.
+static std::set<std::string> moveStdModulesOutOfPrelude(ir::Module& m, const SourceMap& sources,
+                                                        const std::set<std::string>& imported) {
+    auto moduleOf = [&](const auto& d) -> std::string {
+        if (!ir::isPreludeOrigin(d.originModule)) return std::string();
+        const std::string& file = sources.canon(d.pos.fileId);
+        return isStdModuleName(file) ? file : std::string(); // std.core, a third-party lib, no position: none
+    };
+    // Every name a reference can use for a std module's declaration -> the modules declaring it (a function name
+    // may repeat across modules; a name in two modules keeps both, which can only add a file, never drop one).
+    std::map<std::string, std::set<std::string>> owners;
+    auto own = [&](const auto& decls) {
+        for (const auto& d : decls)
+            if (const std::string mod = moduleOf(d); !mod.empty()) owners[d.name].insert(mod);
+    };
+    auto ownFns = [&](const std::vector<ir::Function>& decls) {
+        for (const auto& d : decls) {
+            const std::string mod = moduleOf(d);
+            if (mod.empty()) continue;
+            owners[d.name].insert(mod);
+            if (!d.mangledName.empty()) owners[d.mangledName].insert(mod);
+        }
+    };
+    own(m.enums); own(m.unions); own(m.records); own(m.classes); own(m.interfaces); own(m.globals);
+    ownFns(m.functions); ownFns(m.extensions);
+    std::set<std::string> filed;
+    for (const auto& mod : imported)
+        if (isStdModuleName(mod)) filed.insert(mod);
+    for (;;) { // fixpoint: a module that gets a file is emitted whole, so its declarations are roots too
+        std::set<std::string> forced;
+        for (const auto& [name, mods] : owners)
+            for (const auto& mod : mods)
+                if (filed.count(mod)) forced.insert(name);
+        const std::size_t before = filed.size();
+        for (const auto& name : preludeReach(m, &forced))
+            if (auto it = owners.find(name); it != owners.end()) filed.insert(it->second.begin(), it->second.end());
+        if (filed.size() == before) break;
+    }
     std::set<std::string> moved;
     auto rehome = [&](auto& decls) {
         for (auto& d : decls) {
-            if (!ir::isPreludeOrigin(d.originModule)) continue;
-            const std::string& file = sources.canon(d.pos.fileId);
-            if (!isStdModuleName(file)) continue; // std.core, a third-party lib, or no position: stays prelude
-            d.originModule = file;
-            moved.insert(file);
+            const std::string mod = moduleOf(d);
+            if (mod.empty() || !filed.count(mod)) continue;
+            d.originModule = mod;
+            moved.insert(mod);
         }
     };
     rehome(m.enums);
@@ -1641,7 +2225,11 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
 
     ImportGraph importGraph; // §4.5: user cross-module import edges, keyed by importer ("" = entry)
-    if (!runFrontEnd(unit, resolver, lib, diags, nullptr, nullptr, &result.sources, &importGraph)) { result.diagnostics = diags.items(); return result; }
+    std::set<std::string> importedStd; // P42: the std modules a user module or the lib config imports
+    if (!runFrontEnd(unit, resolver, lib, diags, nullptr, nullptr, &result.sources, &importGraph, &importedStd)) {
+        result.diagnostics = diags.items();
+        return result;
+    }
 
     injectStdOverlays(unit, *target.backend()); // the plugin's std arms land on the skeletons (P19 s9b)
 
@@ -1740,7 +2328,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // P42 D21: where every file carries its own prelude (manifest `preludePerFile`), each non-core std module with
     // emitted declarations becomes a shared file of its own; C# keeps them in the entry or the shared prelude.
     const std::set<std::string> stdOrigins = target.backend()->preludePerFile() && !sharedOnly
-                                                 ? moveStdModulesOutOfPrelude(whole, result.sources)
+                                                 ? moveStdModulesOutOfPrelude(whole, result.sources, importedStd)
                                                  : std::set<std::string>();
 
     // Empty user and std origins => a single-file program: take the exact historical path (byte-identical output).

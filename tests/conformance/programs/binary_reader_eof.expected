@@ -1,0 +1,19 @@
+u16 = 513
+u16 short threw: BinaryReader: cannot read 2 byte(s) at position 2 of 3
+2
+1
+u8 = 3
+u8 eof threw: BinaryReader: cannot read 1 byte(s) at position 3 of 3
+bytes 0 at eof = 0
+bytes -1 threw: BinaryReader: cannot read -1 byte(s) at position 3 of 3
+u8 at -1 threw: BinaryReader: cannot read 1 byte(s) at position -1 of 3
+-2
+u8 past end threw: BinaryReader: cannot read 1 byte(s) at position 5 of 3
+bytes 4 threw: BinaryReader: cannot read 4 byte(s) at position 0 of 3
+bytes 3 = 3
+u64 on 7 threw: BinaryReader: cannot read 8 byte(s) at position 0 of 7
+f64 on 7 threw: BinaryReader: cannot read 8 byte(s) at position 0 of 7
+u32 on 7 = 0
+i32 on 3 left threw: BinaryReader: cannot read 4 byte(s) at position 4 of 7
+4
+empty i8 threw: BinaryReader: cannot read 1 byte(s) at position 0 of 0

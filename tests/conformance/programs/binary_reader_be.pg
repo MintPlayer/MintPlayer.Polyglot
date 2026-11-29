@@ -1,0 +1,45 @@
+// P42 slice 2 (T1.4): BinaryReader, big-endian — the same values as binary_reader_le, byte order reversed,
+// so a target that ignored the flag (or read one half of a u64 in the wrong order) prints a different number.
+
+import "std.io"
+import { List } from "std.collections"
+import { Bytes, BinaryReader } from "std.binary"
+
+fn bytesOf(xs: List<i32>): Bytes {
+  let b = Bytes(xs.count)
+  for i in 0..xs.count {
+    b[i] = (u8)xs[i]
+  }
+  return b
+}
+
+fn main() {
+  let r = BinaryReader(bytesOf([
+    0x12, 0x34, 0xFF, 0xFE,
+    0x12, 0x34, 0x56, 0x78, 0xFF, 0xFF, 0xFF, 0xFE, 0xFF, 0xFF, 0xFF, 0xF0,
+    0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF,
+    0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10,
+    0x3F, 0xC0, 0x00, 0x00,
+    0xC0, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
+  print(r.length)              // 52
+  print(r.readU16BE())         // 4660
+  print(r.readI16BE())         // -2
+  print(r.readU32BE())         // 305419896
+  print(r.readI32BE())         // -2
+  print(r.readU32BE())         // 4294967280
+  print(r.readU64BE())         // 81985529216486895
+  print(r.readI64BE())         // -9223372036854775808
+  print(r.readU64BE().toHex()) // FEDCBA9876543210
+  r.position = r.position - 8
+  print(r.readI64BE())         // -81985529216486896
+  print(r.readF32BE())         // 1.5
+  print(r.readF64BE())         // -2.25
+  print(r.remaining)           // 0
+
+  // the same four bytes, both orders
+  r.position = 4
+  print(r.readU32BE().toHex()) // 12345678
+  r.position = 4
+  print(r.readU32().toHex())   // 78563412
+}

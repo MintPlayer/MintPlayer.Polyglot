@@ -69,9 +69,14 @@
       "pgNoMatch": "def _pg_no_match():\n    # a match no arm fits (an undeclared enum value): the std Error, as on every target (P42 D22)\n    raise builtins.Exception(\"non-exhaustive match\")\n",
       "fstr": "def _pg_str(x):\n    if x is None:\n        return \"null\"\n    if builtins.isinstance(x, builtins.bool):\n        return \"true\" if x else \"false\"\n    if not builtins.isinstance(x, builtins.float):\n        return builtins.str(x)\n    if x != x:\n        return \"NaN\"\n    if x in (builtins.float(\"inf\"), builtins.float(\"-inf\")):\n        return \"Infinity\" if x > 0 else \"-Infinity\"\n    if x == 0:\n        return \"0\"\n    s = builtins.repr(x)\n    neg = s[0] == \"-\"\n    if neg:\n        s = s[1:]\n    m, _, e = s.partition(\"e\")\n    i, _, f = m.partition(\".\")\n    d = (i + f).lstrip(\"0\")\n    n = builtins.len(i) + (builtins.int(e) if e else 0) - (builtins.len(i) + builtins.len(f) - builtins.len(d))\n    d = d.rstrip(\"0\")\n    k = builtins.len(d)\n    if k <= n <= 21:\n        r = d + \"0\" * (n - k)\n    elif 0 < n <= 21:\n        r = d[:n] + \".\" + d[n:]\n    elif -6 < n <= 0:\n        r = \"0.\" + \"0\" * -n + d\n    else:\n        r = d[0] + (\".\" + d[1:] if k > 1 else \"\") + \"e\" + (\"+\" if n >= 1 else \"-\") + builtins.str(builtins.abs(n - 1))\n    return \"-\" + r if neg else r\n",
       "pgAbsent": "_PG_ABSENT = builtins.object()  # Map.remove's pop sentinel: never a stored value\n",
-      "pgAscii": "_PG_UPPER = builtins.str.maketrans(\"abcdefghijklmnopqrstuvwxyz\", \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\")\n_PG_LOWER = builtins.str.maketrans(\"ABCDEFGHIJKLMNOPQRSTUVWXYZ\", \"abcdefghijklmnopqrstuvwxyz\")\n"
+      "pgAscii": "_PG_UPPER = builtins.str.maketrans(\"abcdefghijklmnopqrstuvwxyz\", \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\")\n_PG_LOWER = builtins.str.maketrans(\"ABCDEFGHIJKLMNOPQRSTUVWXYZ\", \"abcdefghijklmnopqrstuvwxyz\")\n",
+      "pgBytes": "def _pg_bytes_new(n):\n    # std.binary Bytes (P42 R1): checked like C#'s byte[], with .NET's own texts (a bytearray would wrap -1)\n    if n < 0:\n        raise builtins.Exception(\"Arithmetic operation resulted in an overflow.\")\n    return builtins.bytearray(n)\ndef _pg_byte_at(b, i):\n    if 0 <= i < builtins.len(b):\n        return b[i]\n    raise builtins.Exception(\"Index was outside the bounds of the array.\")\ndef _pg_byte_set(b, i, v):\n    if 0 <= i < builtins.len(b):\n        b[i] = v\n        return\n    raise builtins.Exception(\"Index was outside the bounds of the array.\")\ndef _pg_bytes_fill(b, v):\n    b[:] = builtins.bytes((v,)) * builtins.len(b)\ndef _pg_bytes_copy(s, t, to, so, n):\n    # the source slice is a copy, so an overlapping copy within one buffer moves like memmove\n    t[to:to + n] = s[so:so + n]\n",
+      "pgStruct": "_PG_STRUCT = __import__('struct')\n",
+      "pgBinRead": "def _pg_bin_get(b, p, le, f):\n    # std.binary multi-byte reads (P42 R1): one struct read per value; the reader proved the range\n    return _PG_STRUCT.unpack_from(('<' if le else '>') + f, b, p)[0]\n"
     },
     "preludeRequires": {
+      "pgBytes": ["pyBuiltins"],
+      "pgBinRead": ["pgStruct"],
       "pgU16": ["pyBuiltins"],
       "fdiv": ["pyBuiltins"],
       "pgInt": ["pyBuiltins"],
@@ -3986,11 +3991,30 @@
     },
     "std.io": {
       "print": { "template": "__import__('builtins').print(_pg_out16(_pg_str(x)))", "requires": ["fstr", "pgOut16"] },
-      "readText": "__import__('pathlib').Path(path).read_text()",
-      "writeText": "__import__('pathlib').Path(path).write_text(content)",
-      "appendText": { "template": "builtins.open(path, 'a').write(content)", "requires": ["pyBuiltins"] },
+      "readText": "__import__('pathlib').Path(path).read_bytes().decode('utf-8', 'replace')",
+      "writeText": { "template": "__import__('pathlib').Path(path).write_bytes(_pg_out16(content).encode('utf-8'))", "requires": ["pgOut16"] },
+      "appendText": { "template": "builtins.open(path, 'ab').write(_pg_out16(content).encode('utf-8'))", "requires": ["pyBuiltins", "pgOut16"] },
       "fileExists": "__import__('os').path.exists(path)",
-      "deleteFile": "__import__('os').remove(path)"
+      "deleteFile": "__import__('os').remove(path)",
+      "readBytes": { "template": "builtins.bytearray(__import__('pathlib').Path(path).read_bytes())", "requires": ["pyBuiltins"] },
+      "writeBytes": "__import__('pathlib').Path(path).write_bytes(data)"
+    },
+    "std.binary": {
+      "Bytes.type": "bytearray",
+      "Bytes.constructor": { "template": "_pg_bytes_new($0)", "requires": ["pgBytes"] },
+      "Bytes.length": { "template": "builtins.len($this)", "requires": ["pyBuiltins"] },
+      "Bytes.get": { "template": "_pg_byte_at($this, $0)", "requires": ["pgBytes"] },
+      "Bytes.set": { "template": "_pg_byte_set($this, $0, $1)", "requires": ["pgBytes"] },
+      "Bytes.fill": { "template": "_pg_bytes_fill($this, $0)", "requires": ["pgBytes"] },
+      "Bytes.toList": { "template": "builtins.list($this)", "requires": ["pyBuiltins"] },
+      "Bytes.fromList": { "template": "builtins.bytearray($0)", "requires": ["pyBuiltins"] },
+      "Bytes.__pgCopyTo": { "template": "_pg_bytes_copy($this, $0, $1, $2, $3)", "requires": ["pgBytes"] },
+      "Bytes.__pgSlice": "$this[$0:$1]",
+      "Bytes.__pgU16": { "template": "_pg_bin_get($this, $0, $1, 'H')", "requires": ["pgBinRead"] },
+      "Bytes.__pgU32": { "template": "_pg_bin_get($this, $0, $1, 'I')", "requires": ["pgBinRead"] },
+      "Bytes.__pgU64": { "template": "_pg_bin_get($this, $0, $1, 'Q')", "requires": ["pgBinRead"] },
+      "Bytes.__pgF32": { "template": "_pg_bin_get($this, $0, $1, 'f')", "requires": ["pgBinRead"] },
+      "Bytes.__pgF64": { "template": "_pg_bin_get($this, $0, $1, 'd')", "requires": ["pgBinRead"] }
     },
     "std.math": {
       "Math.PI": "__import__('math').pi",
@@ -4066,7 +4090,11 @@
       "u32.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
       "u64.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
       "f32.__pgParse": { "template": "_pg_f32(builtins.float($0))", "requires": ["pgF32", "pyBuiltins"] },
-      "f64.__pgParse": { "template": "builtins.float($0)", "requires": ["pyBuiltins"] }
+      "f64.__pgParse": { "template": "builtins.float($0)", "requires": ["pyBuiltins"] },
+      "f32.toBits": { "template": "_PG_STRUCT.unpack('<i', _PG_STRUCT.pack('<f', $0))[0]", "requires": ["pgStruct"] },
+      "f32.fromBits": { "template": "_PG_STRUCT.unpack('<f', _PG_STRUCT.pack('<i', $0))[0]", "requires": ["pgStruct"] },
+      "f64.toBits": { "template": "_PG_STRUCT.unpack('<q', _PG_STRUCT.pack('<d', $0))[0]", "requires": ["pgStruct"] },
+      "f64.fromBits": { "template": "_PG_STRUCT.unpack('<d', _PG_STRUCT.pack('<q', $0))[0]", "requires": ["pgStruct"] }
     }
   },
   "fileExtension": ".py",
