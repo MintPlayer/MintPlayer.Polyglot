@@ -518,7 +518,8 @@ name, so every name a file imports or defines must be unique where the files mee
   both. Today the two copies are byte-identical or the sink refused them (one directory), so this only bites
   across directories built with different options. It applies to user modules in the same way (`from util
   import …`), because Python output uses top-level imports, not package-relative ones. The principled fix
-  is package-relative imports for the Python target, which is its own issue.
+  is package-relative imports for the Python target, tracked in
+  [#85](https://github.com/MintPlayer/MintPlayer.Polyglot/issues/85).
 
 ### 3.10 Enums ↔ integers, and flags (D22)
 
@@ -585,6 +586,7 @@ as a plain integer (D13). `.pg` adopts C#'s model:
 | Found while building slice 1: `Meta.member` on a record's **positional field** lowers to `null` (lowering searched only the body members) | Lowering searches the positional fields first | conformance program |
 | Found while building slice 1: a compound assignment through a **user** indexer evaluates an impure index twice (`g[next()] += 1` → `g.set(next(), g.get(next()) + 1)`; sema only requires a simple receiver) | The indices are evaluated once first, as for every other compound target | conformance program |
 | Found while building slice 1: an undeclared enum case (`Color.Purple`) passes sema; two arms for one enum value (an alias, or a repeated name) pass sema and fail the C# compile (CS8510) | Errors at the source (§3.10) | unit |
+| PR #84 review: the S4 fix looked up any bound member named `get`/`set`, so `m[k]` / `m[k] = v` on a `Map` (ordinary methods `get` and `set`) would lower to `Map.get`/`Map.set`. Underneath, sema never refused indexing a type with no indexer: the element type was unknown and a native `m[k]` was emitted (on TS a property of the Map object) | The bound path takes only an `operator fn get`/`set` (its own binding map, inherited through bases). Sema refuses a subscript on a known type with no indexer, naming the `get` method when there is one; a type parameter or an unknown type stays lenient | refusal fixture `map_index.pg` |
 
 ## 4. Scope-contract check (PRD §3)
 

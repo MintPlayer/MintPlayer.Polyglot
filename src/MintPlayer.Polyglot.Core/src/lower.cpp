@@ -203,12 +203,21 @@ public:
         for (const auto& fn : unit.functions) freeFns_.insert(fn.name); // top-level fns -> C# qualifies as Program.fn
         // Per-target FFI bindings on std types (e.g. List.add): keyed "Type.member" so a call/access on a
         // receiver of that type lowers to a substituted template instead of a member call.
+        // A bound `operator fn get`/`set` (an extern class's indexer) is ALSO keyed apart, in indexerBindings_: the
+        // `recv[i]` paths must find the indexer, never an ordinary method that happens to be named `get` or `set`
+        // (`Map.get`), which shares its "Type.member" key here.
         for (const auto& c : unit.classes)
             for (const auto& mem : c.members)
-                if (!mem.bindings.empty()) bindings_[c.name + "." + mem.name] = {&mem.bindings, &mem.params};
+                if (!mem.bindings.empty()) {
+                    bindings_[c.name + "." + mem.name] = {&mem.bindings, &mem.params};
+                    if (mem.kind == MemberKind::Operator) indexerBindings_[c.name + "." + mem.name] = {&mem.bindings, &mem.params};
+                }
         for (const auto& r : unit.records)
             for (const auto& mem : r.members)
-                if (!mem.bindings.empty()) bindings_[r.name + "." + mem.name] = {&mem.bindings, &mem.params};
+                if (!mem.bindings.empty()) {
+                    bindings_[r.name + "." + mem.name] = {&mem.bindings, &mem.params};
+                    if (mem.kind == MemberKind::Operator) indexerBindings_[r.name + "." + mem.name] = {&mem.bindings, &mem.params};
+                }
         // A bound extension method (`extension fn string.toUpper() { actual… }`): a method on an existing
         // type — keyed like any member binding, so a call `s.toUpper()` lowers to the substituted template.
         for (const auto& e : unit.extensions)
@@ -616,6 +625,7 @@ private:
     std::unordered_set<std::string> moduleGlobals_; // top-level let/const names (PHP `global` fact)
     std::unordered_map<std::string, std::unordered_set<std::string>> extensions_; // receiver type -> method names
     std::unordered_map<std::string, BindingEntry> bindings_; // "Type.member" -> FFI arms
+    std::unordered_map<std::string, BindingEntry> indexerBindings_; // "Type.get"/"Type.set" -> a bound `operator fn`'s arms
     std::unordered_map<std::string, BindingEntry> ctorBindings_; // "Type" -> ctor FFI arms
     std::unordered_map<std::string, const std::vector<Param>*> recordParams_; // record -> positional fields (defaults, r5 #11)
     std::unordered_map<std::string, const std::vector<Param>*> extParams_; // "Recv.method" -> extension params (defaults)
@@ -675,6 +685,15 @@ private:
         if (auto b = bases_.find(typeName); b != bases_.end())
             for (const auto& base : b->second)
                 if (auto r = findBinding(base, member)) return r;
+        return nullptr;
+    }
+    // The bound indexer half (`op` = "get" or "set") of `recv[i]` / `recv[i] = v`: an `operator fn`, never a
+    // method of that name (PR #84 review: `Map.get`/`Map.set` are methods, and `m[k]` must not become them).
+    const BindingEntry* findIndexerBinding(const std::string& typeName, const std::string& op) const {
+        if (auto it = indexerBindings_.find(typeName + "." + op); it != indexerBindings_.end()) return &it->second;
+        if (auto b = bases_.find(typeName); b != bases_.end())
+            for (const auto& base : b->second)
+                if (auto r = findIndexerBinding(base, op)) return r;
         return nullptr;
     }
 
@@ -1326,7 +1345,7 @@ private:
                 // P42 S4: an extern class's `operator fn get` is a bound template (`$this[$0]`): fill it, as a bound
                 // method call does. The user-indexer path below spelled `b.get(i)` on TS/Python/PHP.
                 if (e.lhs->type.kind == TypeRef::Kind::Named)
-                    if (const BindingEntry* get = findBinding(e.lhs->type.name, "get"))
+                    if (const BindingEntry* get = findIndexerBinding(e.lhs->type.name, "get"))
                         return makeBound(e.type, e.pos, e.lhs.get(), *get, &e.args);
                 auto ix = std::make_unique<ir::Index>(e.pos, e.type, expr(*e.lhs));
                 if (!e.args.empty())
@@ -1678,7 +1697,7 @@ private:
         if (s.op == "??=" || !s.target || s.target->kind != ExprKind::Index || !s.target->lhs ||
             s.target->lhs->type.kind != TypeRef::Kind::Named)
             return nullptr;
-        const BindingEntry* set = findBinding(s.target->lhs->type.name, "set");
+        const BindingEntry* set = findIndexerBinding(s.target->lhs->type.name, "set");
         if (!set) return nullptr;
         const bool compound = s.op != "=";
         std::vector<const Expr*> hoisted = compound ? hoistTargetParts(s) : valueFirstHoist(s);

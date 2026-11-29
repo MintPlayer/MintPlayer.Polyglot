@@ -898,6 +898,10 @@ method calls (TS index signatures can't take multiple keys, so the call form is 
 parameter of an indexer `set` (or a property setter) may be named `value`, as above: on C# it is then the
 accessor's own implicit `value` (P40 review r7 — it was re-declared, CS0136).
 
+Only a `List`, an array, an `Iterable`, or a type that declares (or inherits) an `operator fn get` can be subscripted. `m[k]`
+on any other type is an error, a `Map` included: call its `get` and `set` methods (P42). A method that happens
+to be named `get` is not an indexer.
+
 A computed property may be **static** (`static let level: i32 => Cfg.base * 2`, P40 review r6): C# and TS emit
 a static property / static getter; Python and PHP emit a static method that every read calls (`Cfg.level()` /
 `Cfg::level()`). A static property **setter** is native on C#/TS and refused on Python (capability

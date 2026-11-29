@@ -225,6 +225,7 @@ $cases = [ordered]@{
     "enum_bitwise_mixed.pg"     = @("found 'Color' and 'Size'", "found 'Color' and 'i32'")
     "extension_member_collision.pg" = @("extension 'List.count' collides with the member 'count' of 'List<T>'",
                                         "extension 'Box.size' collides with the member 'size' of 'Box'")
+    "map_index.pg"              = @("has no indexer (``operator fn get``), so it cannot be indexed", "call its 'get' method instead")
 }
 
 foreach ($fx in $cases.Keys) {

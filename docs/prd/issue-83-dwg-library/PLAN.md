@@ -160,7 +160,7 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
     - Module basenames and the reserved names compare case-folded.
     - The CLI refuses an entry or `include` output that takes a reserved name.
     - Python's process-wide `sys.modules` cache is a known residual. It needs package-relative imports, which
-      is a separate issue.
+      is issue #85.
   - **PHP guards std functions** with `function_exists`, like prelude functions (new `decl.isStd` context
     path), because copies in two output directories can be loaded into one process. Std classes (slice 2)
     need the same with `class_exists`.
@@ -286,6 +286,14 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
   results in a new `List`, including `mapNotNull<U>(f: (T) => U?)`; `sortWith` is a stable top-down merge sort
   written once, so the comparer call sequence is identical on every target; `min`/`max` on an empty list throw
   one `Error` text.
+- **One generic extension per receiver type, never one per element type** (PR #84 review). A bodied std
+  extension is emitted as `_pg_<Receiver>__<name>`, and the receiver is the type's NAME without its arguments
+  (`T[]` is `Array<T>`). So `Array<i32>.sum` and `Array<f64>.sum` would both be `_pg_Array__sum`, which the
+  slice 1b collision check refuses. `sum`, `min` and `max` are therefore written once per receiver as generic
+  extensions (`extension fn List<T>.sum(): T`, and the same on `T[]`, with whatever numeric bound on `T` the
+  slice settles). Writing them per element
+  type would need the element type in the emitted name. That would be a new naming rule, and nothing in v1
+  calls for it.
 - `std.collections`: `Set<T: IMapKey>` over `Map<T, bool>`; `Queue<T>` over `List<T>` with a head index and
   compaction when the head passes half the list. Named `Set` and `Queue` (S3: user classes with these names run
   on all four targets, and no manifest emits a global `Set`/`Map`). D21 emits the module once.

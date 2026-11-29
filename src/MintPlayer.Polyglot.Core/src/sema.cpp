@@ -3872,13 +3872,15 @@ private:
         return tUnknown();
     }
 
-    // Arity-check a subscript against its target's indexer (issue #42). Native collections take exactly one
-    // index; a user `operator fn get(...)` takes as many as it declares. Lenient when the receiver type is
-    // unknown or has no resolvable indexer (a bare `recv[]` degrading to `0` also passes).
-    void checkIndexArity(const Expr& e, const TypeRef& recv) {
-        if (e.args.empty() || recv.kind != TypeRef::Kind::Named) return;
+    // Check a subscript's target. Native collections take exactly one index; a user `operator fn get(...)` takes
+    // as many as it declares (issue #42; a bare `recv[]` degrading to `0` passes the count). A known type with NO
+    // indexer is refused (PR #84 review): `m[k]` on a `Map` used to pass with an unknown element type and emit a
+    // native `m[k]` — on TS a property of the Map object — and a scalar or `string` subscript would read bytes on
+    // PHP and code points on Python. Lenient only where the type is unknown (already reported) or a type parameter.
+    void checkIndexTarget(const Expr& e, const TypeRef& recv) {
+        if (recv.kind != TypeRef::Kind::Named || recv.name.empty()) return;
         if (recv.name == "List" || recv.name == "Array" || recv.name == "Iterable") {
-            if (e.args.size() != 1)
+            if (!e.args.empty() && e.args.size() != 1)
                 diags_.error(e.pos, "indexing '" + recv.name + "' takes exactly one index, got " +
                                         std::to_string(e.args.size()));
             return;
@@ -3886,12 +3888,18 @@ private:
         if (auto it = types_.find(recv.name); it != types_.end())
             for (const auto& m : it->second.members)
                 if (m.kind == MemberKind::Operator && m.name == "get") {
-                    if (e.args.size() != m.params.size())
+                    if (!e.args.empty() && e.args.size() != m.params.size())
                         diags_.error(e.pos, "indexer 'get' on '" + recv.name + "' expects " +
                                                 std::to_string(m.params.size()) + " index argument(s), got " +
                                                 std::to_string(e.args.size()));
                     return;
                 }
+        const MemberHit hit = findMemberOn(recv, "get");
+        if (hit.m && hit.m->kind == MemberKind::Operator) return; // an indexer inherited from a base
+        if (!types_.count(recv.name) && !isBuiltinType(recv.name)) return;
+        const bool getMethod = hit.m && hit.m->kind == MemberKind::Method;
+        diags_.error(e.pos, "'" + showTy(recv) + "' has no indexer (`operator fn get`), so it cannot be indexed" +
+                                (getMethod ? std::string("; call its 'get' method instead") : std::string()));
     }
 
     // P40 review r5 item 18: an index flows into its slot like an argument — a native collection's index is an
@@ -3973,7 +3981,7 @@ private:
                 return tUnknown();
             case ExprKind::Call:      return nullSafeCallResult(e, checkCall(e));
             case ExprKind::Member:    return checkMember(e);
-            case ExprKind::Index:     { TypeRef recv = checkExpr(*e.lhs); for (auto& a : e.args) checkExpr(*a); checkIndexArity(e, recv); convertIndexArgs(e, recv); noteOperatorRun(recv, "get", e.pos); return elementType(recv); }
+            case ExprKind::Index:     { TypeRef recv = checkExpr(*e.lhs); for (auto& a : e.args) checkExpr(*a); checkIndexTarget(e, recv); convertIndexArgs(e, recv); noteOperatorRun(recv, "get", e.pos); return elementType(recv); }
             case ExprKind::NullAssert:{
                 TypeRef t = checkExpr(*e.lhs);
                 if (t.kind == TypeRef::Kind::Named && t.name == "Option") // `opt!` (P40 D12): the element type
