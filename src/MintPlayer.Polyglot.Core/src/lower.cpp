@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cctype>
 #include <functional>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -117,16 +118,48 @@ public:
         for (const auto& e : unit.extensions) { extensions_[e.receiver.name].insert(e.name); extParams_[e.receiver.name + "." + e.name] = &e.params; }
         for (const auto& r : unit.records) recordParams_[r.name] = &r.fields; // review r5 #11: omitted positional defaults
         // P40 B3: a std (prelude) extension written in .pg — a guard over unchecked primitives — is emitted
-        // under the reserved name `_pg_<name>`. On the targets where an extension is a free function
-        // (TS/Python/PHP) its plain name (`contains`, `split`, …) would share the user's function namespace
-        // and silently shadow a user `fn contains`; the `_pg_` prefix is refused in user code, so it cannot.
+        // under a reserved `_pg_` name. On the targets where an extension is a free function (TS/Python/PHP)
+        // its plain name (`contains`, `split`, …) would share the user's function namespace and silently shadow
+        // a user `fn contains`; the `_pg_` prefix is refused in user code, so it cannot.
         // P40 review B10: and it is lowered as a plain prelude FREE function whose first parameter is the
-        // receiver (`s.charAt(1)` -> `_pg_charAt(s, 1)`), not as an extension: on C# an extension is a `this`
-        // method that every assembly granted InternalsVisibleTo saw on `string`. An internal guard is not API.
+        // receiver (`s.charAt(1)` -> `_pg_string__charAt(s, 1)`), not as an extension: on C# an extension is a
+        // `this` method that every assembly granted InternalsVisibleTo saw on `string`. An internal guard is not API.
+        // P42 D21: the name is `_pg_<Receiver>__<name>`, the shape a .pg-bodied extern static has too
+        // (`_pg_<Type>__<name>`, below). It is a function of the declaration alone, never of what else the unit
+        // holds, so a std module's shared file has the same bytes whichever root writes it, and same-named guards
+        // on two receivers (`i32.toHex`, `i64.toHex`) stay two functions. They used to share `_pg_toHex`: one
+        // file defines it twice, or two std files export it, and a file importing both binds one of them (TS
+        // refuses the duplicate import; Python rebinds the name silently; PHP's function_exists keeps the first).
+        // The double underscore keeps these names apart from the target plugins' own prelude helpers, which are
+        // `_pg_<name>` without one (`_pg_u16_has`, the Python/PHP UTF-16 `contains`, would otherwise be what a
+        // library's `u16.has` emits as); the plugin loader refuses a prelude that spells one (backend_spec_json),
+        // and user code can declare neither shape. Two declarations that still meet on one name (a static and an
+        // extension of one member, or names that themselves hold `__`) are refused here, never emitted. Compared
+        // ASCII case-folded: PHP function names are case-insensitive, so `String.charAt` beside `string.charAt` would
+        // meet there, and a library compiles for every target.
+        // folded emitted name -> {the declaration that claimed it, the name as emitted}
+        std::map<std::string, std::pair<std::string, std::string>> freeNameOwner;
+        auto claimFreeName = [&](const std::string& emitted, const std::string& owner, const SourcePos& pos) {
+            std::string folded = emitted;
+            for (char& ch : folded)
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            auto [it, fresh] = freeNameOwner.emplace(folded, std::make_pair(owner, emitted));
+            if (fresh || it->second.first == owner) return;
+            const std::string& prior = it->second.second;
+            failures_.push_back({pos, "", owner + " and " + it->second.first +
+                                              (prior == emitted ? " would both be emitted as the function '" + emitted + "'"
+                                                                : " would be emitted as the functions '" + emitted +
+                                                                      "' and '" + prior +
+                                                                      "', which differ only in case (PHP function names "
+                                                                      "are case-insensitive)") +
+                                              "; rename one of them"});
+        };
         for (const auto& e : unit.extensions)
             if (e.bindings.empty() && ir::isPreludeOrigin(e.originModule) && (!e.body.empty() || e.exprBody)) {
-                extEmitName_[e.receiver.name + "." + e.name] = "_pg_" + e.name;
-                freeFns_.insert("_pg_" + e.name);
+                const std::string fn = "_pg_" + e.receiver.name + "__" + e.name;
+                claimFreeName(fn, "the extension '" + e.receiver.name + "." + e.name + "'", e.pos);
+                extEmitName_[e.receiver.name + "." + e.name] = fn;
+                freeFns_.insert(fn);
             }
         // P40 review r6 (part 2): where an extension is a free function in the module scope (TS/Python/PHP), a user
         // extension whose name is also another extension's (`i32.twice` and `string.twice`) or a top-level
@@ -153,7 +186,7 @@ public:
             }
         }
         // P40 B3: an `extern class` static with a .pg body (std `string.fromCodePoint`, a guard) is emitted as a
-        // prelude free function `_pg_<Type>_<name>`; `Type.name(args)` calls it.
+        // prelude free function `_pg_<Type>__<name>`; `Type.name(args)` calls it.
         for (const auto& c : unit.classes) {
             if (!c.isExtern) continue;
             for (const auto& mem : c.members) {
@@ -161,7 +194,8 @@ public:
                 bool isStatic = false;
                 for (const auto& mod : mem.modifiers) if (mod == "static") isStatic = true;
                 if (!isStatic) continue;
-                const std::string fn = "_pg_" + c.name + "_" + mem.name;
+                const std::string fn = "_pg_" + c.name + "__" + mem.name;
+                claimFreeName(fn, "the static '" + c.name + "." + mem.name + "'", mem.namePos.fileId != 0 ? mem.namePos : mem.pos);
                 staticRedirect_[c.name + "." + mem.name] = fn;
                 freeFns_.insert(fn);
             }

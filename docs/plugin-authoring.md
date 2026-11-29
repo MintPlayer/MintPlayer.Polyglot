@@ -273,7 +273,12 @@ called with plain identifiers (a template that reads `$0` twice cannot double-ev
 `startsWith`, `endsWith`, `contains`, `trimAscii`, `compareOrdinal`, …) stay ordinary templates. Every index
 is a UTF-16 code unit: a target whose strings are not UTF-16 routes `len` and the index primitives through
 helper preludes and declares `"utf16Strings:index": "emulated"` (§3.2). The emitted guards are named
-`_pg_<name>`; user code may neither declare nor reference a `__pg`/`_pg_` name.
+`_pg_<Receiver>__<name>` (`_pg_string__charAt`; a std static with a body, `_pg_<Type>__<name>`); user code may
+neither declare nor reference a `__pg`/`_pg_` name. **That double-underscore shape is the compiler's:** your own
+prelude helpers are `_pg_<name>` without a `__` (`_pg_u16_has`, `_pg_str`), and `loadBackend` refuses a prelude
+that spells a `_pg_…__…` name. A std module's file exports its guards by name and the files using them import
+them beside their own preludes, so a helper of the compiler's shape would silently replace a guard (Python
+rebinds the name; PHP's `function_exists` keeps whichever loads first).
 
 **A binding that needs a helper** (P40) uses the object form and names the helper's
 `spec.preludes` key(s):

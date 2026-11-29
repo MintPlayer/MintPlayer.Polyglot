@@ -88,6 +88,12 @@ struct ModuleFile {
     bool stdModule = false;
 };
 
+// P42 D21: whether a file stem (no directory, no extension) takes the reserved prefix of the std modules' shared
+// files, `__polyglot_std_`. ASCII case-insensitive, because a case-insensitive filesystem (Windows, the macOS
+// default) would let `__POLYGLOT_STD_io` overwrite `__polyglot_std_io`. The compiler refuses a user module with such
+// a basename; a host refuses an entry or a routed output file with such a name.
+bool isReservedStdBasename(const std::string& basename);
+
 // P40 §0 / S15: which prelude declarations a compile reached, and which std modules it linked — the inputs
 // to the shared prelude's second phase. `names` holds declaration names (source and mangled spellings).
 struct PreludeReach {

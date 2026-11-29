@@ -1252,10 +1252,13 @@ uses one of its declarations imports it like a user module. A module with only e
 `std.collections`) has no file. A module linked by `--lib` / pgconfig `lib` gets its file even when nothing
 calls it. `std.core` stays copied into each file, and C# keeps std in the entry or its shared prelude file.
 Host code may name these files, so **the basename `__polyglot_std_<module>` is a stable contract**: changing
-it is a breaking change with a release note. The prefix `__polyglot_std_` is reserved, and a user module whose
-file name starts with it is refused. Roots that write into one output directory share its std files, so they
-must agree on the closure-scoped target options that shape them (the PHP namespace). A disagreement is a
-build error, not a silent overwrite.
+it is a breaking change with a release note. The prefix `__polyglot_std_` is reserved, in any letter case
+(a case-insensitive filesystem would merge `__POLYGLOT_STD_io` with `__polyglot_std_io`): a user module whose
+file name starts with it is refused, and so is an entry file or an `include` rule output that would take such
+a name. Module basenames must also differ in more than letter case (`Util.pg` and `sub/util.pg` cannot share a
+closure). Roots that write into one output directory share its std files, so they must agree on the
+closure-scoped target options that shape them (the PHP namespace). A disagreement is a build error, not a
+silent overwrite.
 
 Platform/SDK/environment APIs (`window`, `System.Windows.Forms`, …) are **not** in the core language at
 all: the core is a pure translator + a declarative emit engine, and all such APIs — plus the **target

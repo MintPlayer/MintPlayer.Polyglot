@@ -1,6 +1,8 @@
 #include "mintplayer/polyglot/backend_spec_json.hpp"
 
 #include <algorithm>
+#include <string>
+#include <vector>
 
 #include "mintplayer/polyglot/backend.hpp" // kPluginSchemaVersion: a missing required key names the schema
 #include "mintplayer/polyglot/json.hpp"
@@ -17,6 +19,23 @@ constexpr const char* kBlockColon  = "colonIndent";
 void loadStringMap(const json::Value& obj, std::unordered_map<std::string, std::string>& out) {
     for (const auto& kv : obj.members)
         if (kv.second.kind == json::Value::Kind::String) out[kv.first] = kv.second.asString();
+}
+
+// P42 D21: the first identifier in `text` that is in the Core's generated space — `_pg_` followed by a name holding a
+// double underscore (`_pg_string__charAt`, the free function of a std/library bodied extension or static) — or "".
+// Purely lexical (identifier characters are [A-Za-z0-9_] on every target), so it stays language-agnostic.
+std::string coreGeneratedNameIn(const std::string& text) {
+    auto ident = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    };
+    for (std::size_t i = text.find("_pg_"); i != std::string::npos; i = text.find("_pg_", i + 1)) {
+        if (i > 0 && ident(text[i - 1])) continue; // inside a longer identifier (`__pg_t1`, `x_pg_y`)
+        std::size_t j = i + 4;
+        while (j < text.size() && ident(text[j])) ++j;
+        const std::string id = text.substr(i, j - i);
+        if (id.find("__", 3) != std::string::npos) return id;
+    }
+    return {};
 }
 } // namespace
 
@@ -49,6 +68,19 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
     loadStringMap(doc["binaryOp"], r.spec.binaryOp);
     loadStringMap(doc["wrapInt"], r.spec.wrapInt);
     loadStringMap(doc["preludes"], r.spec.preludes);
+    // P42 D21: a std module's file exports its guards by those generated names and the files using them import them
+    // beside their own preludes, so a prelude helper of that shape would silently replace one (Python rebinds the
+    // name; PHP's function_exists guard keeps whichever loads first). A plugin's helpers are `_pg_<name>`, no `__`.
+    {
+        std::vector<std::string> ids;
+        for (const auto& kv : r.spec.preludes) ids.push_back(kv.first);
+        std::sort(ids.begin(), ids.end()); // deterministic error order
+        for (const auto& id : ids)
+            if (const std::string hit = coreGeneratedNameIn(r.spec.preludes[id]); !hit.empty())
+                r.errors.push_back("backend spec: prelude '" + id + "' spells '" + hit +
+                                   "', a name of the shape the compiler generates (`_pg_<Owner>__<member>`); name the "
+                                   "helper without a double underscore");
+    }
     { // review r5: prelude -> the preludes it needs; every name must be a declared prelude (anti-silent-drop)
         const json::Value& pr = doc["preludeRequires"];
         if (pr.kind == json::Value::Kind::Object) {

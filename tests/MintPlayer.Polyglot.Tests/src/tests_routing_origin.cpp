@@ -347,9 +347,9 @@ void run_routing_origin() {
         check(cs.ok && has(cs.code, "char.ConvertToUtf32("), "issue#34: C# codePointAt -> char.ConvertToUtf32");
         EmitResult ts = compileStd(prog, findTarget("typescript"));
         // P42 D21: on TS/Python/PHP the guard body is in std.strings' own file; the call stays in the entry.
-        check(ts.ok && has(ts.code, "_pg_codePointAt(\"A\", 0)") &&
+        check(ts.ok && has(ts.code, "_pg_string__codePointAt(\"A\", 0)") &&
                   has(moduleCode(ts, "__polyglot_std_strings"), "self.codePointAt(index)!"),
-              "issue#34/P40 s8: TS codePointAt -> the _pg_codePointAt guard over .codePointAt()!");
+              "issue#34/P40 s8: TS codePointAt -> the _pg_string__codePointAt guard over .codePointAt()!");
         EmitResult py = compileStd(prog, findTarget("python"));
         check(py.ok && has(allCode(py), "ord("), "issue#34: Python codePointAt -> ord()");
         EmitResult php = compileStd(prog, findTarget("php"));

@@ -647,8 +647,17 @@ const char* kPreludeBasename = "__polyglot_prelude";
 // P42 D21: the reserved basename prefix of a std module's shared file on a per-file-prelude target —
 // `__polyglot_std_<module>`, the module's dots as `_` (`std.encoding.cp932` -> `__polyglot_std_encoding_cp932`).
 // Host code names these files (a browser build loads a code page with `import()`), so the spelling is a stable
-// contract (SPEC §11). A user module may not take a basename with this prefix.
+// contract (SPEC §11). A user module may not take a basename with this prefix (isReservedStdBasename).
 const char* kStdBasenamePrefix = "__polyglot_std_";
+
+// ASCII case folding for output basenames. Emitted files share a directory, and on a case-insensitive filesystem
+// (Windows, the macOS default) `Util` and `util` are one file, so basename uniqueness and the reserved names are
+// compared folded. ASCII only and locale-free: a non-ASCII stem is compared exactly.
+std::string foldBasename(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
 
 std::string stdModuleBasename(const std::string& module) {
     std::string tail = module.substr(4); // after "std."
@@ -1717,8 +1726,9 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // instead of shipping the `__polyglot_unlowered_expr__` placeholder (a runtime-only failure on TS/Python/PHP).
     auto loweringFailed = [&](const ir::Module& m) {
         for (const auto& f : m.loweringFailures)
-            diags.error(f.pos, "internal compiler error: no lowering for " + f.kind +
-                                   " expression — this is a Polyglot bug, please report it");
+            if (!f.message.empty()) diags.error(f.pos, f.message); // P42 D21: the declarations' fault (a name clash)
+            else diags.error(f.pos, "internal compiler error: no lowering for " + f.kind +
+                                        " expression — this is a Polyglot bug, please report it");
         return !m.loweringFailures.empty();
     };
 
@@ -1759,27 +1769,35 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // Partitioned emit (P41 D13, issue #76): one file per user module + the entry (+ a shared prelude file for
     // C# project builds, + one file per std module on a per-file-prelude target, P42 D21). Every output file is a
     // SLICE of the one lowered module (ModuleSlice): the declarations whose originModule it keeps, nothing
-    // re-lowered. Basenames must be unique across the closure (flat output).
+    // re-lowered. Basenames must be unique across the closure (flat output), compared case-folded: the files share a
+    // directory, which may be case-insensitive.
     std::map<std::string, std::string> baseByCanon; // canon -> emitted basename
-    std::set<std::string> seenBase;
+    std::set<std::string> seenBase;                 // folded
     for (const auto& canon : stdOrigins) {
-        seenBase.insert(stdModuleBasename(canon));
-        baseByCanon[canon] = stdModuleBasename(canon);
+        const std::string base = stdModuleBasename(canon);
+        // `std.a_b` and `std.a.b` would both be `__polyglot_std_a_b`: the registry must never name two such modules.
+        if (!seenBase.insert(foldBasename(base)).second) {
+            diags.error({}, "internal compiler error: two std modules map to the file '" + base +
+                                "' — this is a Polyglot bug, please report it");
+            result.diagnostics = diags.items();
+            return result;
+        }
+        baseByCanon[canon] = base;
     }
     for (const auto& canon : userOrigins) {
         std::string base = moduleBasename(canon);
-        if (base == kPreludeBasename) {
+        if (foldBasename(base) == kPreludeBasename) {
             diags.error({}, std::string("module '") + canon + "' uses the reserved basename '" + kPreludeBasename + "'");
             result.diagnostics = diags.items();
             return result;
         }
-        if (base.rfind(kStdBasenamePrefix, 0) == 0) { // P42 D21: the std modules' shared files
+        if (isReservedStdBasename(base)) { // P42 D21: the std modules' shared files
             diags.error({}, std::string("module '") + canon + "' uses the reserved basename prefix '" +
                                 kStdBasenamePrefix + "' (the std modules' shared files); rename the file");
             result.diagnostics = diags.items();
             return result;
         }
-        if (!seenBase.insert(base).second) {
+        if (!seenBase.insert(foldBasename(base)).second) {
             diags.error({}, "module linking: two imported modules share the basename '" + base +
                                 "' (v1 emits flat output; give them distinct file names)");
             result.diagnostics = diags.items();
@@ -1971,6 +1989,10 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     result.diagnostics = diags.items(); // warnings reach the host on success too (P40 A1)
     result.ok = true;
     return result;
+}
+
+bool isReservedStdBasename(const std::string& basename) {
+    return foldBasename(basename).rfind(kStdBasenamePrefix, 0) == 0;
 }
 
 EmitResult compile(const std::string& source, const BackendHandle& target, ModuleResolver* resolver, const LibConfig& lib,

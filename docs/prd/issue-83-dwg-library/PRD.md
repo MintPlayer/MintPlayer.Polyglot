@@ -485,6 +485,41 @@ fails `is Encoding` in another), and keep each code page from being its own load
   function's std file, as a user file would. A target template that names a std function in raw text does not;
   that is outside the contract.
 
+**Name collisions among the generated files (2026-11-29, maintainer: "make sure all these generated files
+don't cause name-collisions").** Std files put std declarations in their own module scope and import them by
+name, so every name a file imports or defines must be unique where the files meet. The audit:
+
+- **Already safe.** Overload mangling is decided per declaring module. Imports name only declarations from
+  the flat, unit-unique namespace. TS and Python files are module-scoped, and PHP guards every prelude and std
+  function. Files for different targets that share a directory differ by extension.
+- **Guard names are a function of the declaration alone: `_pg_<Receiver>__<name>`.** The free function a
+  bodied std or library extension lowers to was `_pg_<name>`. Same-named guards on two receivers
+  (`i32.toHex`, `i64.toHex`, slice 2) would then share one name, defined twice in one file or exported by two
+  std files. A .pg-bodied extern static is `_pg_<Type>__<name>`. The **double underscore** separates the
+  compiler's names from the plugins' own prelude helpers (`_pg_<name>`, no `__`). Without it, a library's
+  `u16.has` would be `_pg_u16_has`, the Python and PHP UTF-16 `contains` helper, and the later definition
+  silently wins. `loadBackend` refuses a prelude that spells a `_pg_…__…` name, and user code can declare
+  neither shape (the `_pg_` prefix and `__` anywhere are both reserved).
+- **Two declarations meeting on one generated name are refused**, never emitted. Examples are a static and an
+  extension of one member, or names that themselves hold `__`. The compare is ASCII case-folded: PHP function
+  names are case-insensitive and a library compiles for every target, so `Flags.on` beside `FLAGS.on` is refused
+  too. It is a user error (`LoweringFailure.message`), not an internal compiler error.
+- **File names fold case.** On a case-insensitive filesystem (Windows, the macOS default), `Util` and `util`
+  are one file, and `__POLYGLOT_STD_io` is the std file's name. Module basename uniqueness and both reserved
+  names (`__polyglot_std_*`, `__polyglot_prelude`) are therefore compared ASCII case-folded, through
+  `isReservedStdBasename` (public, so the host uses the same rule). Two std modules mapping to one file
+  (`std.a_b` and `std.a.b`) is an internal error, since the registry must never name both.
+- **The host refuses reserved output names.** The Core sees only module basenames. The entry is named after
+  its input, and an `include` rule's output template can name any file. So `resolveClosureOutputs` refuses a
+  source-backed output (the entry or a user module) whose file name is reserved, before anything is written.
+  Equal paths with different bytes, and case-only twins, were already refused by the sink (`routedNamesClash`).
+- **Not fixed: Python's process-wide module cache.** Python caches modules by name (`sys.modules`), so a
+  process that imports from two output directories gets the first `__polyglot_std_strings` it loads, for
+  both. Today the two copies are byte-identical or the sink refused them (one directory), so this only bites
+  across directories built with different options. It applies to user modules in the same way (`from util
+  import …`), because Python output uses top-level imports, not package-relative ones. The principled fix
+  is package-relative imports for the Python target, which is its own issue.
+
 ### 3.10 Enums ↔ integers, and flags (D22)
 
 ACadSharp has 42 `[Flags]` enums, 297 `HasFlag` calls, flag combinations inside attribute arguments, and ~245

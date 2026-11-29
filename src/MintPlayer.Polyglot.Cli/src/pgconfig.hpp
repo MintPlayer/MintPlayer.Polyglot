@@ -799,12 +799,25 @@ inline std::string normalizedDirKey(const std::filesystem::path& p) {
     return s;
 }
 
+// P42 D21: a file stem Polyglot names its own files with — a std module's shared file (`__polyglot_std_*`) or the
+// hoisted C# prelude (`__polyglot_prelude`). ASCII case-insensitive, like the filesystems that would merge them.
+inline bool isReservedOutputStem(const std::string& stem) {
+    if (isReservedStdBasename(stem)) return true;
+    std::string f = stem;
+    for (char& c : f)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return f == "__polyglot_prelude";
+}
+
 // Resolve the OUTPUT PATHS for one compiled closure (entry + linked modules) for one target
 // (PRD D7). `outs` is filled parallel to [entry, result.modules...]:
 //  * include-rule routing per file (skipped entirely under `flagRouted` — explicit --target+--out),
 //  * the fallback dir for unmatched files (--out, or the input's directory),
 //  * the synthesized prelude (empty sourcePath) and each std module's shared file (P42 D21) follow the
 //    ENTRY's directory,
+//  * no source-backed file (the entry, a user module) may take a reserved stem (isReservedOutputStem): it would
+//    overwrite a std module's file or be overwritten by it. The Core refuses a reserved module BASENAME; this also
+//    covers the entry, which is named after its input, and include-rule output templates,
 //  * the closure rule: every file must land in ONE directory — emitted flat "./<name>" imports would
 //    miscompile across a split, so refuse with the split named — UNLESS the target declares
 //    `crossDirImports` (`allowSplit`, P30 slice 8: the compiler then emits real relative specifiers).
@@ -836,17 +849,27 @@ inline bool resolveClosureOutputs(const PgConfig& pc, bool flagRouted, const std
         return true;
     };
 
+    auto reserved = [&](const fs::path& out, const std::string& source) -> bool {
+        if (!isReservedOutputStem(out.stem().string())) return false;
+        err = "output '" + out.string() + "' (from '" + source +
+              "') takes a name reserved for Polyglot's own files ('__polyglot_std_*', '__polyglot_prelude'); "
+              "rename the source file, or change the include rule's output template";
+        return true;
+    };
+
     fs::path entryOut;
     std::error_code ec;
     if (!route(fs::absolute(input, ec), input.stem().string(), false, {}, entryOut)) return false;
+    if (reserved(entryOut, input.string())) return false;
     outs.push_back(entryOut);
     const fs::path entryDir = entryOut.parent_path();
     const std::string entryDirKey = normalizedDirKey(entryDir);
 
     for (const auto& mf : result.modules) {
         fs::path mout;
-        if (!route(fs::path(mf.sourcePath), mf.basename, mf.sourcePath.empty() || mf.stdModule, entryDir, mout))
-            return false;
+        const bool preludeLike = mf.sourcePath.empty() || mf.stdModule;
+        if (!route(fs::path(mf.sourcePath), mf.basename, preludeLike, entryDir, mout)) return false;
+        if (!preludeLike && reserved(mout, mf.sourcePath)) return false;
         if (!allowSplit && normalizedDirKey(mout.parent_path()) != entryDirKey) {
             err = "include rules split the import closure of '" + input.string() + "' for target '" +
                   targetName + "': module '" + mf.sourcePath + "' would emit to '" +

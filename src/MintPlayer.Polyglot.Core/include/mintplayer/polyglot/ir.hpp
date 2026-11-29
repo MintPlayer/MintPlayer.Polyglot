@@ -752,6 +752,9 @@ struct ModuleImport {
 struct LoweringFailure {
     SourcePos pos;
     std::string kind; // the surface expression kind, e.g. "range"
+    // P42 D21: set when the failure is the declarations' fault, not Polyglot's (two declarations lowering to one
+    // emitted name). compile() reports it verbatim as an error instead of an internal compiler error.
+    std::string message;
 };
 
 // BODY NODES (P41 D1/D2/D3, issue #76). ONE temp-name allocator PER BODY: lowering numbers its desugaring temps

@@ -153,6 +153,14 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
     another root, or host code, may load it (T9.5's shape).
   - The re-homing happens on the **lowered** module: sema and lowering still see every std declaration as
     prelude (the `_pg_` guard naming, the reserved-name checks), so nothing upstream changes.
+  - **Name collisions** (PRD §3.9, the maintainer's follow-up):
+    - Guards are `_pg_<Receiver>__<name>`, and .pg-bodied statics `_pg_<Type>__<name>`. The double underscore
+      keeps them apart from plugin helpers; `loadBackend` refuses a prelude that spells that shape.
+    - Two declarations on one generated name, compared case-folded, are refused as a user error.
+    - Module basenames and the reserved names compare case-folded.
+    - The CLI refuses an entry or `include` output that takes a reserved name.
+    - Python's process-wide `sys.modules` cache is a known residual. It needs package-relative imports, which
+      is a separate issue.
   - **PHP guards std functions** with `function_exists`, like prelude functions (new `decl.isStd` context
     path), because copies in two output directories can be loaded into one process. Std classes (slice 2)
     need the same with `class_exists`.

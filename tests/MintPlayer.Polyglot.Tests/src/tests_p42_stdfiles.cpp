@@ -36,12 +36,12 @@ void run_p42_stdfiles() {
         const ModuleFile* sf = stdFile(r, "__polyglot_std_strings");
         check(r.ok && sf && sf->stdModule && sf->sourcePath == "std.strings" && stdFileCount(r) == 1,
               "P42 D21: TS emits std.strings once, as the std module file __polyglot_std_strings");
-        check(sf && has(sf->code, "export function _pg_charAt(self: string, index: number): string"),
+        check(sf && has(sf->code, "export function _pg_string__charAt(self: string, index: number): string"),
               "P42 D21: the std file defines (and exports) the charAt guard");
         const std::string a = moduleCode(r, "a");
-        const std::string imp = "import { _pg_charAt } from \"./__polyglot_std_strings\"";
+        const std::string imp = "import { _pg_string__charAt } from \"./__polyglot_std_strings\"";
         check(has(r.code, imp) && has(a, imp), "P42 D21: the entry and the user module both import the guard");
-        check(!has(r.code, "function _pg_charAt") && !has(a, "function _pg_charAt"),
+        check(!has(r.code, "function _pg_string__charAt") && !has(a, "function _pg_string__charAt"),
               "P42 D21: neither user file carries its own copy of the guard");
     }
 
@@ -64,9 +64,9 @@ void run_p42_stdfiles() {
     {
         MapModuleResolver res({{"./a", modA}});
         EmitResult py = compile(entry, findTarget("python"), &res, LibConfig{}, "main.pg");
-        check(py.ok && has(py.code, "from __polyglot_std_strings import _pg_charAt") &&
-                  has(moduleCode(py, "a"), "from __polyglot_std_strings import _pg_charAt") &&
-                  has(moduleCode(py, "__polyglot_std_strings"), "def _pg_charAt"),
+        check(py.ok && has(py.code, "from __polyglot_std_strings import _pg_string__charAt") &&
+                  has(moduleCode(py, "a"), "from __polyglot_std_strings import _pg_string__charAt") &&
+                  has(moduleCode(py, "__polyglot_std_strings"), "def _pg_string__charAt"),
               "P42 D21: Python files import the guard from the std module file");
         EmitResult php = compile(entry, findTarget("php"), &res, LibConfig{}, "main.pg");
         const std::string phpStd = moduleCode(php, "__polyglot_std_strings");
@@ -75,7 +75,7 @@ void run_p42_stdfiles() {
               "P42 D21: PHP files require the std module file");
         // Copies in two output directories can both be loaded into one PHP process: a guard keeps the second
         // definition from being a fatal redeclaration.
-        check(has(phpStd, "function_exists(") && !has(php.code, "function _pg_charAt"),
+        check(has(phpStd, "function_exists(") && !has(php.code, "function _pg_string__charAt"),
               "P42 D21: PHP guards the std module's functions with function_exists");
     }
 
@@ -124,5 +124,95 @@ void run_p42_stdfiles() {
         check(r.ok && has(r.code, "from \"./__polyglot_std_strings\"") &&
                   has(moduleCode(r, "lib"), "from \"../app/__polyglot_std_strings\""),
               "P42 D21: a routed-apart module imports the std file from the entry's directory");
+    }
+
+    // ==== Name collisions among the generated files ====
+
+    // A bodied library (prelude) extension is `_pg_<Receiver>__<name>`: the double underscore keeps it apart from
+    // the plugins' own `_pg_<name>` helpers. `u16.has` used to be `_pg_u16_has`, which is the Python UTF-16
+    // `contains` helper, so the later definition would silently have replaced the other.
+    {
+        MapModuleResolver res({{"acme.flags", "extension fn u16.has(bit: u16): bool => this == bit\n"}});
+        EmitResult py = compile("fn f(n: u16): bool => n.has(n)\n", findTarget("python"), &res,
+                                LibConfig{{"acme.flags"}}, "main.pg");
+        check(py.ok && has(allCode(py), "def _pg_u16__has(") && !has(allCode(py), "def _pg_u16_has(self, bit"),
+              "P42 D21: a library's u16.has is emitted as _pg_u16__has, not the Python helper's _pg_u16_has");
+    }
+
+    // Two generated names that differ only in case are refused: PHP function names are case-insensitive.
+    {
+        MapModuleResolver res({{"acme.flags", "record Flags(v: i32)\nrecord FLAGS(v: i32)\n"
+                                              "extension fn Flags.on(): bool => this.v != 0\n"
+                                              "extension fn FLAGS.on(): bool => this.v != 0\n"}});
+        EmitResult r = compile("fn f(): i32 => 1\n", findTarget("typescript"), &res, LibConfig{{"acme.flags"}},
+                               "main.pg");
+        bool named = false, ice = false;
+        for (const auto& d : r.diagnostics) {
+            named = named || (has(d.message, "_pg_Flags__on") && has(d.message, "_pg_FLAGS__on") &&
+                              has(d.message, "differ only in case"));
+            ice = ice || has(d.message, "internal compiler error");
+        }
+        check(!r.ok && named && !ice,
+              "P42 D21: generated function names differing only in case are refused as a user error, not an ICE");
+    }
+
+    // The reserved prefix and the basename uniqueness check fold case: on a case-insensitive filesystem
+    // `__POLYGLOT_STD_x` is a std file's name and `Util`/`util` are one file.
+    {
+        MapModuleResolver res({{"./__POLYGLOT_STD_x", "fn g(): i32 => 1\n"}});
+        EmitResult r = compile("import { g } from \"./__POLYGLOT_STD_x\"\nfn f(): i32 => g()\n",
+                               findTarget("typescript"), &res, LibConfig{}, "main.pg");
+        bool named = false;
+        for (const auto& d : r.diagnostics) named = named || has(d.message, "reserved basename prefix '__polyglot_std_'");
+        check(!r.ok && named, "P42 D21: the reserved std basename prefix is matched case-insensitively");
+    }
+    {
+        MapModuleResolver res({{"./Util", "fn a(): i32 => 1\n"}, {"./sub/util", "fn b(): i32 => 2\n"}});
+        EmitResult r = compile("import { a } from \"./Util\"\nimport { b } from \"./sub/util\"\nfn f(): i32 => a() + b()\n",
+                               findTarget("typescript"), &res, LibConfig{}, "main.pg");
+        bool named = false;
+        for (const auto& d : r.diagnostics) named = named || has(d.message, "two imported modules share the basename");
+        check(!r.ok && named, "P42 D21: module basenames differing only in case are refused (one file on Windows/macOS)");
+    }
+
+    // The CLI refuses an entry (named after its input) or a routed output that takes a reserved name; the std and
+    // prelude files themselves keep theirs.
+    {
+        namespace fs = std::filesystem;
+        const fs::path proj = (fs::temp_directory_path() / "p42-reserved" / "proj").lexically_normal();
+        cli::PgConfig pc;
+        EmitResult fake;
+        fake.ok = true;
+        fake.code = "entry";
+        ModuleFile sf{"__polyglot_std_strings", "std", "std.strings", {}};
+        sf.stdModule = true;
+        fake.modules.push_back(sf);
+        std::vector<fs::path> outs;
+        std::string err;
+        check(!cli::resolveClosureOutputs(pc, false, proj / "__Polyglot_Std_strings.pg", fake, "typescript", ".ts", proj,
+                                          outs, err) &&
+                  has(err, "takes a name reserved for Polyglot's own files"),
+              "P42 D21: an entry named like a std module file is refused before anything is written");
+        check(cli::resolveClosureOutputs(pc, false, proj / "main.pg", fake, "typescript", ".ts", proj, outs, err) &&
+                  outs.size() == 2 && outs[1] == proj / "__polyglot_std_strings.ts",
+              "P42 D21: the std module file itself is routed beside the entry under its reserved name");
+        pc.found = true;
+        pc.dir = proj;
+        pc.include.push_back({"**/*.pg", {"typescript"}, "web/__polyglot_prelude"});
+        check(!cli::resolveClosureOutputs(pc, false, proj / "main.pg", fake, "typescript", ".ts", proj, outs, err) &&
+                  has(err, "change the include rule's output template"),
+              "P42 D21: an include rule whose output template takes a reserved name is refused");
+    }
+
+    // The plugin loader keeps the compiler's generated shape out of prelude helpers.
+    {
+        const SpecLoadResult bad = loadBackendSpec(
+            R"({"name":"x","assignmentOrder":"targetFirst","preludes":{"h":"def _pg_string__charAt(s):\n    return s\n"}})");
+        bool named = false;
+        for (const auto& e : bad.errors) named = named || (has(e, "prelude 'h'") && has(e, "_pg_string__charAt"));
+        check(!bad.ok && named, "P42 D21: a prelude helper spelled _pg_<Owner>__<member> is refused at load");
+        const SpecLoadResult good = loadBackendSpec(
+            R"({"name":"x","assignmentOrder":"targetFirst","preludes":{"h":"def _pg_u16_has(s):\n    return __pg_t1\n"}})");
+        check(good.ok, "P42 D21: `_pg_<name>` helpers and `__pg` temporaries still load");
     }
 }
