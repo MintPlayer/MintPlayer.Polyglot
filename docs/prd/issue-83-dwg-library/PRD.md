@@ -438,7 +438,9 @@ fails `is Encoding` in another), and keep each code page from being its own load
   output directory** as its own file under a reserved basename (`__polyglot_std_<module>`, e.g.
   `__polyglot_std_binary.ts`, `__polyglot_std_encoding_cp932.ts`) beside the entry, the way the C# prelude file
   follows the entry (P40 B7). User files import it like a user module. A std module with nothing to emit
-  (extern bindings only, such as `std.strings`) produces no file and no import.
+  (extern bindings only: `std.math` and `std.collections` today) produces no file and no import. `std.io`
+  (`print`, the file functions) and `std.strings` (the `_pg_*` guards, `compareOrdinal`) have bodies, so they
+  get files.
 - **A std file holds its whole module**, not the subset one root reaches. Its bytes are then a function of the
   module alone (P41 G1), so whichever root produces it first produces the same file, and P41 D4's dedupe is
   sound. A per-root subset would make the file depend on the root that wrote it, so a second root could find
@@ -453,11 +455,35 @@ fails `is Encoding` in another), and keep each code page from being its own load
   is a breaking change with a release note.
 - **Unchanged:** the core prelude (`std.core`: `Option`, the wrap and parse helpers) stays copied per file; C#
   keeps std declarations in the entry or its shared prelude file (one link root, no duplication).
-- **Driver:** a std file is produced at most once per target, path and build (P41 D4's `producedModules`), and
-  recorded in the outputs record so the deletion invariant covers it. Python and PHP cannot import across
+- **Driver:** every root's copy of a std file goes through the output sink, which keeps identical bytes and
+  refuses different ones (see "Settled" below for why this is not P41 D4's `producedModules` skip). It is
+  recorded in the outputs record, so the deletion invariant covers it. Python and PHP cannot import across
   directories, so roots routed to several output directories get one copy per directory.
 - **Data, not a target branch:** the reserved basename and the import spelling reuse the user-module import
   path; the trigger is the existing `preludePerFile` trait.
+
+**Settled while building slice 1b (2026-11-29).**
+
+- **The sink compares bytes; it does not skip.** A std file's bytes depend on its module and on two things
+  outside it: the entry's closure-scoped target options (the PHP namespace) and unit-wide naming (a user
+  overload of a std function changes the std function's mangled name). Skipping a second root's copy as
+  "already produced" could therefore leave that root importing a file built for another namespace. Writing
+  every copy through the sink proves the bytes equal. When they differ, the build fails with a hint: route the
+  roots to different output directories, or give them the same option value.
+- **A linked module always gets its file.** A std module linked by `--lib` or pgconfig `lib` is written even
+  when this root reaches none of it, because another root or host code may load it (the second-root case
+  above).
+- **Lowered-IR re-homing.** Sema and lowering still treat every std declaration as prelude: the `_pg_` guard
+  naming and the reserved-name checks are unchanged. Only the lowered module's std declarations move to
+  their module's file.
+- **PHP guards std functions** with `function_exists`, as it guards prelude functions. Copies in two output
+  directories can be loaded into one process, and an unguarded second definition is a fatal redeclaration.
+  The manifest reads the new `decl.isStd` context path. The std classes of slice 2 need the same guard with
+  `class_exists`.
+- **Reserved prefix.** A user module whose basename starts with `__polyglot_std_` is refused.
+- **Third-party lib preludes.** A third-party lib's prelude function that calls a std function imports that
+  function's std file, as a user file would. A target template that names a std function in raw text does not;
+  that is outside the contract.
 
 ### 3.10 Enums ↔ integers, and flags (D22)
 

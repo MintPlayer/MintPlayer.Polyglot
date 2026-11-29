@@ -1386,6 +1386,10 @@ std::string FnDeclCtx::get(const std::string& path) const {
     // with one global function namespace (PHP), that redeclares it across `require`d files — the plugin
     // guards such a fn (e.g. `function_exists`). Inert for namespaced targets (C#/TS/Python) that don't read it.
     if (path == "decl.isPrelude")   return ir::isPreludeOrigin(f_.originModule) ? "true" : "false";
+    // P42 D21: a std module's function, written once per OUTPUT DIRECTORY in its own `__polyglot_std_*` file. Two
+    // directories' copies can be loaded into one process, so a one-global-namespace target guards it as it
+    // guards a prelude fn (identical bytes, so whichever copy loads first is the same function).
+    if (path == "decl.isStd")       return ir::isStdOrigin(f_.originModule) ? "true" : "false";
     if (path == "decl.isAsync")     return f_.isAsync ? "true" : "false";
     if (path == "decl.isIterator")  return f_.isIterator ? "true" : "false";
     if (path == "decl.exprBodied")  return f_.exprBodied ? "true" : "false";

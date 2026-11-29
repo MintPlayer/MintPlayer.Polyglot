@@ -2941,9 +2941,9 @@
         "when": [
           [
             {
-              "eq": [
-                "decl.isPrelude",
-                "true"
+              "or": [
+                { "eq": ["decl.isPrelude", "true"] },
+                { "eq": ["decl.isStd", "true"] }
               ]
             },
             {

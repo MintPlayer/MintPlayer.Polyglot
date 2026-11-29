@@ -28,6 +28,13 @@ using Type = TypeRef; // the IR reuses the resolved semantic type
 inline constexpr const char kPreludeOrigin[] = "<prelude>";
 inline bool isPreludeOrigin(const std::string& origin) { return origin == kPreludeOrigin; }
 
+// P42 D21: on a per-file-prelude target (manifest `preludePerFile`), a non-core std module's declarations leave
+// the prelude for a shared output file of their own, and carry the module's logical name (`std.io`,
+// `std.encoding.cp932`) as their origin. A user module's origin is a canonical path, so it never matches.
+inline bool isStdOrigin(const std::string& origin) {
+    return origin.rfind("std.", 0) == 0 && origin.find_first_of("/\\") == std::string::npos;
+}
+
 // ---- expressions ----
 enum class ExprKind { Int, Float, Bool, Str, Char, Null, Var, This, Unary, Await, Binary, Cast, Call, MethodCall, Member, New, MakeCase, Match, Lambda, Extern, Index, ListLit, Tuple, Bound, Interp, Cond, With, IsTest, AsCast, NullAssert };
 

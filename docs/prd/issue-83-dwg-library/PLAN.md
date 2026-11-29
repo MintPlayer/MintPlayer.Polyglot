@@ -7,7 +7,8 @@
 > at the bottom. **Slice 0 spikes S1–S9 ran 2026-11-29** (`spikes/slice0/README.md`): two more silent
 > miscompiles (S3a, S4), one new Core capability (lambda-return inference, S1), R7 stays (S7), no
 > `super:propertySet` gate (S6), no library-owned 1252 table (S9). S10–S12 (Release CLI on a runner) not yet
-> run. **Slice 1 built 2026-11-29**, verified by CI only (see the slice for what it settled beyond the plan).
+> run. **Slices 1 and 1b built 2026-11-29**, verified by CI only (see each slice for what it settled beyond the
+plan).
 
 **Build discipline (the maintainer's standing rule).** Do **not** build or run tests locally. Implement every
 slice, commit per slice, push, and read CI (`gh pr checks` / `gh run view --log-failed`). The most a slice may
@@ -134,10 +135,31 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
 - **Driver:** each std file is produced at most once per target, path and build (P41 D4's `producedModules`),
   and recorded in the outputs record so the deletion invariant and `--check` cover it.
 - **Unchanged:** C# (one link root) keeps std declarations in the entry or its shared prelude file. A std module
-  with only extern bindings (`std.strings`) emits no file and no import. The core prelude stays per file.
+  with only extern bindings (`std.math`, `std.collections`) emits no file and no import. The core prelude stays
+  per file.
 - **Data, not a target branch:** the trigger is the existing `preludePerFile` trait; the reserved basename
   prefix is a Core constant beside `__polyglot_prelude`.
 - Tests: T9.1–T9.5.
+- **Built (2026-11-29).** Settled while building it (PRD §3.9 "Settled while building slice 1b"):
+  - The plan's example was wrong. `std.strings` is not extern-only: its `_pg_*` guards, `compareOrdinal` and the
+    code-point helpers have bodies, so it gets a file, as does `std.io` (`print`, the file functions). The
+    rule is literal: every non-core std module with an emitted declaration (Q, 2026-11-29).
+  - **The sink, not `producedModules`, dedupes std files.** A std file's bytes follow the entry's closure-scoped
+    options (the PHP namespace) and unit-wide naming (overload mangling), so skipping it as "already produced"
+    could leave a second root importing a file built for another namespace. Every root's copy goes through the
+    output sink, which keeps identical bytes and refuses different ones, with a hint to route the roots apart or
+    agree on the option. The outputs record lists it like any file.
+  - A **linked** std module (`--lib`, pgconfig `lib`) gets its file even when this root reaches none of it:
+    another root, or host code, may load it (T9.5's shape).
+  - The re-homing happens on the **lowered** module: sema and lowering still see every std declaration as
+    prelude (the `_pg_` guard naming, the reserved-name checks), so nothing upstream changes.
+  - **PHP guards std functions** with `function_exists`, like prelude functions (new `decl.isStd` context
+    path), because copies in two output directories can be loaded into one process. Std classes (slice 2)
+    need the same with `class_exists`.
+  - A user module whose basename starts with `__polyglot_std_` is refused.
+  - A third-party lib prelude function that calls a std function imports it like a user file does.
+  - T9.2/T9.3 pin it with `std.strings`/`std.io` until slices 2/3 add `std.binary`/`std.encoding`. T9.4 and
+    T9.5 need slice 3's `Encoding` for their full shape and land with it.
 
 ## Slice 2 — R1: `Bytes`, `std.binary`, bit casts, hex text, file bytes (D2–D5)
 
@@ -475,7 +497,7 @@ leg time decide whether a sweep samples or covers every pair.
 |---|---|---|
 | T9.1 | `std_shared_identity/entry.pg` + `a.pg` + `b.pg` | a `BinaryReader` (slice 2) and an `Encoding` (slice 3) made in `a` pass `is BinaryReader` / `is Encoding` in `b` and in `entry`, on all four targets (one class identity) |
 | T9.2 | unit `tests_p42_stdfiles.cpp` | two TS modules reaching `std.binary` emit one `__polyglot_std_binary.ts`, both import it, neither contains `BinaryReader`'s body; the core prelude is still copied per file; on C# no `__polyglot_std_*` file appears |
-| T9.3 | unit, same file | a module using only extern-bound std (`std.strings`) emits no std file and no import; a std module importing another (`cp932` → `encoding`) imports its file |
+| T9.3 | unit, same file | a module using only extern-bound std (`std.math`) emits no std file and no import; two roots reaching different parts of one std module write identical bytes; a linked but unreached module still gets its file; the `__polyglot_std_` prefix is refused for user modules; a routed-apart module imports the std file from the entry's directory; a std module importing another (`cp932` → `encoding`) imports its file (slice 3) |
 | T9.4 | CLI smoke (`tests/cli/run-cli-smoke.ps1`) | a pgconfig with two output directories: TS std files beside the entry; Python gets one copy per directory; the outputs record lists every std file; `polyglot build --check` reports clean after a build |
 | T9.5 | CLI smoke, same script | the browser-build shape: in one output directory, root 1 takes an `Encoding` parameter and imports no page; root 2 imports only `std.encoding.codepages`. Each page file is written **once**, byte-identical to a build of root 2 alone. A Node host script loads `./__polyglot_std_encoding_cp932` with `import()`, passes its `Encoding` to root 1's exported function, which decodes a sample, and checks `instanceof` against the `Encoding` class root 1 imports |
 

@@ -76,6 +76,13 @@ bool has(const std::string& haystack, const std::string& needle);
 // bare `compile` (no lib) instead.
 EmitResult compileStd(const std::string& src, const BackendHandle& target);
 
+// P42 D21: on a per-file-prelude target (TS/Python/PHP) a std module's declarations live in their own shared file
+// (`__polyglot_std_io`, `__polyglot_std_strings`), not in the entry. `moduleCode` is the code of one emitted module
+// file by basename ("" when there is none); `allCode` is the entry and every module file joined, for a check on
+// what a program emits anywhere.
+std::string moduleCode(const EmitResult& r, const std::string& basename);
+std::string allCode(const EmitResult& r);
+
 // Cross-area assertion helpers (were lambdas at the top of main(); the areas that use them now live in
 // different units, so they are plain functions with the same names and argument shapes).
 void rejects(const std::string& src, const std::string& name);       // bare compile fails with diagnostics
@@ -176,3 +183,4 @@ void run_p40_outputs();       // P40 slices 10-12
 void run_p41_determinism();   // P41 (issue #76) D5/D8: per-body temps, byte-identical modules across roots
 void run_p42_ctor();          // P42 (issue #83) slice 1, D12: one constructor per class
 void run_p42_enums();         // P42 (issue #83) slice 1, D22: enums are i32 underneath
+void run_p42_stdfiles();      // P42 (issue #83) slice 1b, D21: std modules as shared output files

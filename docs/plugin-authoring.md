@@ -523,6 +523,15 @@ are module-local, never public API), PHP wraps prelude functions in
 `if (!function_exists(__NAMESPACE__.'\\name'))` — namespace-qualified, because an unqualified guard
 silently binds a same-named *global* function instead.
 
+**Std module files (P42 D21).** On a target that declares `preludePerFile`, only the core prelude
+(`std.core`: `Option`, the wrap and parse helpers) stays in every file. Each other std module with
+emitted declarations (`std.io`, the `std.strings` guards, …) is written once per output directory as
+its own file, `__polyglot_std_<module>` (dots become `_`: `__polyglot_std_io`), beside the entry, and
+files that use it import it through `module.imports` like a user module. Its declarations are not
+prelude (`decl.isPrelude` is `"false"`, so TS exports them). A function context also exposes
+**`decl.isStd`**: two output directories each hold a copy, and both can be loaded into one process, so
+PHP guards a std function with `function_exists` exactly as it guards a prelude one.
+
 ## 5. Validation and refusals
 
 `loadBackend` — run at every CLI startup for each discovered plugin, and as the same validation

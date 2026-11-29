@@ -614,12 +614,14 @@ bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs
     const OriginMapping& om = target.backend()->originMapping();
     const std::string header = target.backend()->generatedHeaderLine();
     auto writeOne = [&](const fs::path& out, const std::string& code, const std::vector<OriginRecord>& origins,
-                        const std::string& moduleSource) {
+                        const std::string& moduleSource, const char* hint = nullptr) {
         fs::path map;
         const cli::OutputSink::Claim claim{producerName(input, moduleSource), header, {}};
         if (std::string e = produceEmitted(run.sink, out, code, origins, result.sources, om, lib.originInfo, map, claim);
             !e.empty()) {
-            std::cerr << "polyglot: " << e << "\n";
+            // (the hint explains a content conflict only — not a refused overwrite or a failed write)
+            const bool conflict = e.rfind("conflicting output", 0) == 0;
+            std::cerr << "polyglot: " << e << (hint && conflict ? hint : "") << "\n";
             return false;
         }
         sec.add(out, map);
@@ -662,6 +664,18 @@ bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs
             continue;
         }
         if (result.modules[i].sharedPrelude && result.modules[i].code.empty()) continue; // nothing reached
+        // P42 D21: a std module's shared file goes through the sink every time. Its bytes follow the closure-scoped
+        // options of the root that produced it (the PHP namespace), so skipping it as "already produced" could
+        // leave a second root importing a file built for another namespace; the sink proves equal bytes instead
+        // and refuses different ones.
+        if (result.modules[i].stdModule) {
+            if (!writeOne(outs[i + 1], result.modules[i].code, result.modules[i].origins, result.modules[i].sourcePath,
+                          "\npolyglot:   roots that share an output directory share its std module files, so they must "
+                          "agree on closure-scoped target options; route them to different output directories, or "
+                          "give them the same value"))
+                return false;
+            continue;
+        }
         // P41 D4: a non-root module already produced for this target at this path in this build (reached from an
         // earlier root) is skipped outright — identical by construction, so no second emit, sink put or write.
         if (!result.modules[i].sharedPrelude &&

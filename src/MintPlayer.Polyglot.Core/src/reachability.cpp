@@ -428,9 +428,29 @@ private:
     }
 };
 
+// The prelude names reachable from the declarations `root(origin)` picks, plus everything reachable from `forced`.
+template <class Root>
+std::set<std::string> reachFrom(const ir::Module& m, Root root, const std::set<std::string>* forced) {
+    const PreludeIndex ix = buildIndex(m, [](const std::string& o) { return ir::isPreludeOrigin(o); });
+    Walker w(ix);
+    if (forced)
+        for (const auto& n : *forced) w.mark(n);
+    for (const auto& d : m.unions)     if (root(d.originModule)) w.unionDecl(d);
+    for (const auto& d : m.records)    if (root(d.originModule)) w.record(d);
+    for (const auto& d : m.classes)    if (root(d.originModule)) w.klass(d);
+    for (const auto& d : m.interfaces) if (root(d.originModule)) w.iface(d);
+    for (const auto& d : m.globals)    if (root(d.originModule)) w.global(d);
+    for (const auto& d : m.functions)  if (root(d.originModule)) w.function(d);
+    for (const auto& d : m.extensions) if (root(d.originModule)) w.function(d);
+    // (an enum references nothing)
+    w.drain(); // (drain marks both spellings of every reached function — see Walker::drain)
+    return w.reached;
+}
+
 } // namespace
 
-std::map<std::string, std::set<std::string>> crossModuleReferences(const ir::Module& m, const std::string& fileOrigin) {
+std::map<std::string, std::set<std::string>> crossModuleReferences(const ir::Module& m, const std::string& fileOrigin,
+                                                                   bool holdsPrelude) {
     auto other = [&](const std::string& o) { return o != fileOrigin && !ir::isPreludeOrigin(o); };
     const PreludeIndex ix = buildIndex(m, other);
     // Every indexed name -> (declaring module, the name its module emits it under). Modules merge into one flat
@@ -464,6 +484,21 @@ std::map<std::string, std::set<std::string>> crossModuleReferences(const ir::Mod
     for (const auto& d : m.globals)    if (d.originModule == fileOrigin) w.global(d);
     for (const auto& d : m.functions)  if (d.originModule == fileOrigin) w.function(d);
     for (const auto& d : m.extensions) if (d.originModule == fileOrigin) w.function(d);
+    if (holdsPrelude) { // P42 D21: the prelude copy this file carries — exactly what the per-file pruning keeps
+        const std::set<std::string> held =
+            reachFrom(m, [&](const std::string& o) { return o == fileOrigin; }, nullptr);
+        auto heldNamed = [&](const auto& d) { return ir::isPreludeOrigin(d.originModule) && held.count(d.name); };
+        auto heldFn = [&](const ir::Function& d) {
+            return ir::isPreludeOrigin(d.originModule) && (held.count(d.name) || held.count(d.mangledName));
+        };
+        for (const auto& d : m.unions)     if (heldNamed(d)) w.unionDecl(d);
+        for (const auto& d : m.records)    if (heldNamed(d)) w.record(d);
+        for (const auto& d : m.classes)    if (heldNamed(d)) w.klass(d);
+        for (const auto& d : m.interfaces) if (heldNamed(d)) w.iface(d);
+        for (const auto& d : m.globals)    if (heldNamed(d)) w.global(d);
+        for (const auto& d : m.functions)  if (heldFn(d)) w.function(d);
+        for (const auto& d : m.extensions) if (heldFn(d)) w.function(d);
+    }
     std::map<std::string, std::set<std::string>> out; // (no drain: only what THIS file's code spells)
     for (const auto& n : w.reached)
         if (auto it = owner.find(n); it != owner.end() && !it->second.second.empty())
@@ -472,20 +507,7 @@ std::map<std::string, std::set<std::string>> crossModuleReferences(const ir::Mod
 }
 
 std::set<std::string> preludeReach(const ir::Module& m, const std::set<std::string>* forcedReach) {
-    const PreludeIndex ix = buildIndex(m, [](const std::string& o) { return ir::isPreludeOrigin(o); });
-    Walker w(ix);
-    if (forcedReach)
-        for (const auto& n : *forcedReach) w.mark(n);
-    for (const auto& d : m.unions)     if (!ir::isPreludeOrigin(d.originModule)) w.unionDecl(d);
-    for (const auto& d : m.records)    if (!ir::isPreludeOrigin(d.originModule)) w.record(d);
-    for (const auto& d : m.classes)    if (!ir::isPreludeOrigin(d.originModule)) w.klass(d);
-    for (const auto& d : m.interfaces) if (!ir::isPreludeOrigin(d.originModule)) w.iface(d);
-    for (const auto& d : m.globals)    if (!ir::isPreludeOrigin(d.originModule)) w.global(d);
-    for (const auto& d : m.functions)  if (!ir::isPreludeOrigin(d.originModule)) w.function(d);
-    for (const auto& d : m.extensions) if (!ir::isPreludeOrigin(d.originModule)) w.function(d);
-    // (a user enum references nothing)
-    w.drain(); // (drain marks both spellings of every reached function — see Walker::drain)
-    return w.reached;
+    return reachFrom(m, [](const std::string& o) { return !ir::isPreludeOrigin(o); }, forcedReach);
 }
 
 std::set<std::string> pruneUnreachablePrelude(ir::Module& m, const std::set<std::string>* forcedReach) {

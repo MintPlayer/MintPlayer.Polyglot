@@ -346,12 +346,14 @@ void run_routing_origin() {
         EmitResult cs = compileStd(prog, findTarget("csharp"));
         check(cs.ok && has(cs.code, "char.ConvertToUtf32("), "issue#34: C# codePointAt -> char.ConvertToUtf32");
         EmitResult ts = compileStd(prog, findTarget("typescript"));
-        check(ts.ok && has(ts.code, "_pg_codePointAt(\"A\", 0)") && has(ts.code, "self.codePointAt(index)!"),
+        // P42 D21: on TS/Python/PHP the guard body is in std.strings' own file; the call stays in the entry.
+        check(ts.ok && has(ts.code, "_pg_codePointAt(\"A\", 0)") &&
+                  has(moduleCode(ts, "__polyglot_std_strings"), "self.codePointAt(index)!"),
               "issue#34/P40 s8: TS codePointAt -> the _pg_codePointAt guard over .codePointAt()!");
         EmitResult py = compileStd(prog, findTarget("python"));
-        check(py.ok && has(py.code, "ord("), "issue#34: Python codePointAt -> ord()");
+        check(py.ok && has(allCode(py), "ord("), "issue#34: Python codePointAt -> ord()");
         EmitResult php = compileStd(prog, findTarget("php"));
-        check(php.ok && has(php.code, "__pg_u16_cp($self_, $index)"),
+        check(php.ok && has(moduleCode(php, "__polyglot_std_strings"), "__pg_u16_cp($self_, $index)"),
               "issue#34/P40 s8: PHP codePointAt -> the UTF-16 helper (iconv, no mbstring)");
         EmitResult castChar = compileStd("fn main() {\n  var c = 'A'\n  print((i32)c)\n}\n", findTarget("csharp"));
         check(!castChar.ok, "issue#34: (i32) on a char is rejected");

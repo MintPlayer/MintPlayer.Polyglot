@@ -41,6 +41,7 @@ int main() {
     run_p41_determinism();
     run_p42_ctor();
     run_p42_enums();
+    run_p42_stdfiles();
 
     if (g_failures == 0) {
         std::cout << "\nAll tests passed.\n";

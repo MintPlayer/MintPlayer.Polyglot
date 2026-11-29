@@ -98,6 +98,7 @@
     <ClCompile Include="src\tests_p41_determinism.cpp" />
     <ClCompile Include="src\tests_p42_ctor.cpp" />
     <ClCompile Include="src\tests_p42_enums.cpp" />
+    <ClCompile Include="src\tests_p42_stdfiles.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\test_support.hpp" />

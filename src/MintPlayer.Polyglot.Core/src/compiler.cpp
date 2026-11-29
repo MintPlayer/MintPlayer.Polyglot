@@ -644,6 +644,25 @@ constexpr const char* kPreludeOrigin = ir::kPreludeOrigin;
 // the prelude out, all roots emit this one file (identical content -> the CLI's writeDedup collapses it).
 const char* kPreludeBasename = "__polyglot_prelude";
 
+// P42 D21: the reserved basename prefix of a std module's shared file on a per-file-prelude target —
+// `__polyglot_std_<module>`, the module's dots as `_` (`std.encoding.cp932` -> `__polyglot_std_encoding_cp932`).
+// Host code names these files (a browser build loads a code page with `import()`), so the spelling is a stable
+// contract (SPEC §11). A user module may not take a basename with this prefix.
+const char* kStdBasenamePrefix = "__polyglot_std_";
+
+std::string stdModuleBasename(const std::string& module) {
+    std::string tail = module.substr(4); // after "std."
+    std::replace(tail.begin(), tail.end(), '.', '_');
+    return kStdBasenamePrefix + tail;
+}
+
+// A first-party std module's logical name (the registry above; `std.core` is the prelude, not a module).
+bool isStdModuleName(const std::string& name) {
+    for (const auto& m : STD_MODULES)
+        if (name == m.path) return true;
+    return false;
+}
+
 // Module linking (§4.5): what each module imports from other USER modules, so emission can re-emit the
 // cross-module reference (a target import statement) instead of the inlined copy. Keyed by the importer's
 // canonical id ("" = the entry); std/lib specifiers are excluded (they're the inlined prelude). `fromCanon`
@@ -1305,6 +1324,34 @@ static std::string moduleBasename(const std::string& canon) {
     return f;
 }
 
+// P42 D21: on a per-file-prelude target, give every non-core std module's LOWERED declarations their module's
+// logical name as origin instead of the prelude sentinel, so the partitioned emit writes the module once as its
+// own shared file (`__polyglot_std_<module>`) and the files using it import it, instead of each file carrying a
+// copy. Sema and lowering ran with these declarations still prelude (the `_pg_` guard naming depends on it);
+// only emission partitions differently. Every std module is lexed under its own fileId, so a declaration's
+// module is its source file. Returns the modules that now have declarations of their own.
+static std::set<std::string> moveStdModulesOutOfPrelude(ir::Module& m, const SourceMap& sources) {
+    std::set<std::string> moved;
+    auto rehome = [&](auto& decls) {
+        for (auto& d : decls) {
+            if (!ir::isPreludeOrigin(d.originModule)) continue;
+            const std::string& file = sources.canon(d.pos.fileId);
+            if (!isStdModuleName(file)) continue; // std.core, a third-party lib, or no position: stays prelude
+            d.originModule = file;
+            moved.insert(file);
+        }
+    };
+    rehome(m.enums);
+    rehome(m.unions);
+    rehome(m.records);
+    rehome(m.classes);
+    rehome(m.interfaces);
+    rehome(m.globals);
+    rehome(m.extensions);
+    rehome(m.functions);
+    return moved;
+}
+
 // P30 slice 8: the relative import specifier from one emitted file's directory to another's — pure
 // lexical arithmetic over the host-provided (already normalized, '/'-separated) dir keys; Core does
 // no filesystem IO. Same dir → "./<base>" (the historical flat shape, byte-identical); a specifier
@@ -1675,9 +1722,20 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         return !m.loweringFailures.empty();
     };
 
-    if (userOrigins.empty() && !splitPrelude && !sharedOnly) { // single-file
-        ir::Module module = lower(unit, target.name());
-        if (loweringFailed(module)) { result.diagnostics = diags.items(); return result; }
+    // The unit is lowered ONCE (P41 D13, issue #76): the Lowerer needs the full type universe, and the
+    // flat-namespace features (overload mangling, extension disambiguation, prelude reach) are unit-wide by design
+    // (P40 D16). A partitioned emit slices every output file out of this one module.
+    ir::Module whole = lower(unit, target.name());
+    if (loweringFailed(whole)) { result.diagnostics = diags.items(); return result; } // P40 A2: write nothing
+    // P42 D21: where every file carries its own prelude (manifest `preludePerFile`), each non-core std module with
+    // emitted declarations becomes a shared file of its own; C# keeps them in the entry or the shared prelude.
+    const std::set<std::string> stdOrigins = target.backend()->preludePerFile() && !sharedOnly
+                                                 ? moveStdModulesOutOfPrelude(whole, result.sources)
+                                                 : std::set<std::string>();
+
+    // Empty user and std origins => a single-file program: take the exact historical path (byte-identical output).
+    if (userOrigins.empty() && stdOrigins.empty() && !splitPrelude && !sharedOnly) { // single-file
+        ir::Module& module = whole;
         pruneUnreachablePrelude(module); // P40 §0: only the prelude this program reaches
         deriveAttrImports(module);       // P41 D5: the import lines the kept declarations use
         module.options = optionsOf(""); // P40 B1: rules read `option.<name>` (defaults = byte-identical)
@@ -1699,19 +1757,25 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     }
 
     // Partitioned emit (P41 D13, issue #76): one file per user module + the entry (+ a shared prelude file for
-    // C# project builds). The unit is lowered ONCE — the Lowerer needs the full type universe, and the
-    // flat-namespace features (overload mangling, extension disambiguation, prelude reach) are unit-wide by
-    // design (P40 D16) — and every output file is a SLICE of that one lowered module (ModuleSlice): the
-    // declarations whose originModule it keeps, nothing re-lowered. Basenames must be unique across the
-    // closure (flat output).
-    ir::Module whole = lower(unit, target.name());
-    if (loweringFailed(whole)) { result.diagnostics = diags.items(); return result; } // P40 A2: write nothing
+    // C# project builds, + one file per std module on a per-file-prelude target, P42 D21). Every output file is a
+    // SLICE of the one lowered module (ModuleSlice): the declarations whose originModule it keeps, nothing
+    // re-lowered. Basenames must be unique across the closure (flat output).
     std::map<std::string, std::string> baseByCanon; // canon -> emitted basename
     std::set<std::string> seenBase;
+    for (const auto& canon : stdOrigins) {
+        seenBase.insert(stdModuleBasename(canon));
+        baseByCanon[canon] = stdModuleBasename(canon);
+    }
     for (const auto& canon : userOrigins) {
         std::string base = moduleBasename(canon);
         if (base == kPreludeBasename) {
             diags.error({}, std::string("module '") + canon + "' uses the reserved basename '" + kPreludeBasename + "'");
+            result.diagnostics = diags.items();
+            return result;
+        }
+        if (base.rfind(kStdBasenamePrefix, 0) == 0) { // P42 D21: the std modules' shared files
+            diags.error({}, std::string("module '") + canon + "' uses the reserved basename prefix '" +
+                                kStdBasenamePrefix + "' (the std modules' shared files); rename the file");
             result.diagnostics = diags.items();
             return result;
         }
@@ -1729,6 +1793,13 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // This is load-bearing for origins, not cosmetic: prelude prepending shifts every recorded origin
     // line, and Python — the only target declaring preludes — gains a source-map sink in this milestone.
     const bool preludeEverywhere = target.backend()->preludePerFile();
+    // P42 D21: a std file goes beside the entry, so where the host routes files (crossDirImports), it is routed
+    // as origin "" — the entry — exactly like the shared prelude file. The host never sees a std origin.
+    std::function<std::string(const std::string&)> outDirOf;
+    if (lib.moduleOutputDir)
+        outDirOf = [&lib](const std::string& origin) {
+            return lib.moduleOutputDir(ir::isStdOrigin(origin) ? std::string() : origin);
+        };
     // P38: the origin list produced by the most recent emitKeep() call, stashed onto the matching output
     // below. Each emitted file has its own line numbering, so origins cannot be accumulated across them.
     std::vector<OriginRecord> lastOrigins;
@@ -1815,7 +1886,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         // P40 review r6 #6: read off the WHOLE module — the other modules' declarations are what it resolves.
         const auto spelledRefs = target.backend()->linksWithoutImports()
                                      ? std::map<std::string, std::set<std::string>>()
-                                     : crossModuleReferences(whole, importOrigin);
+                                     : crossModuleReferences(whole, importOrigin, holdsPrelude);
         ModuleSlice slice(whole, keep); // borrows this file's declarations; returns them when it goes out of scope
         ir::Module& m = slice.module;
         if (holdsPrelude) slice.pruneUnreachablePrelude(holdsForOthers ? forcedReach : nullptr);
@@ -1826,12 +1897,14 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         m.options = optionsOf(importOrigin); // the prelude file (importOrigin = its basename) takes the entry's
         m.originInfo = lib.originInfo;      // P38: off => byte-identical
         m.sourceFiles = result.sources.files;
-        // P40 B7: the entry and the prelude file (which follows the entry's directory) route as origin "".
+        // P40 B7: the entry and the prelude file (which follows the entry's directory) route as origin "" — and so
+        // does a std file (P42 D21).
         if (lib.originInfo && lib.originBaseDir)
-            m.originBaseDir = lib.originBaseDir(importOrigin == kPreludeBasename ? std::string() : importOrigin);
+            m.originBaseDir = lib.originBaseDir(importOrigin == kPreludeBasename || ir::isStdOrigin(importOrigin)
+                                                    ? std::string() : importOrigin);
         m.imports = buildImports(importGraph, importOrigin, baseByCanon,
                                  target.backend()->linksWithoutImports(),
-                                 target.backend()->crossDirImports(), lib.moduleOutputDir, allNamesByCanon,
+                                 target.backend()->crossDirImports(), outDirOf, allNamesByCanon,
                                  fnNamesByCanon, spelledRefs, unboundByCanon);
         if (!lib.originInfo) return target.backend()->emit(m);
         // P38: same as the single-file path, but each emitted FILE gets its own origin list — the caller
@@ -1864,6 +1937,15 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     for (const auto& canon : userOrigins) {
         std::string code = emitFile(canon);
         result.modules.push_back({baseByCanon[canon], std::move(code), canon, lastOrigins});
+    }
+    // P42 D21: each std module's shared file holds its WHOLE module (no per-root pruning: its bytes must not depend
+    // on the root that wrote it) plus the per-file core prelude its declarations reach. A linked module gets its
+    // file even when this root reaches none of it: another root, or host code, may load it.
+    for (const auto& canon : stdOrigins) {
+        std::string code = emitFile(canon);
+        ModuleFile sf{baseByCanon[canon], std::move(code), canon, lastOrigins};
+        sf.stdModule = true;
+        result.modules.push_back(std::move(sf));
     }
     if (splitPrelude) {
         // P40 §0 / S15: report what this root reaches, and which std modules it links, so a host compiling

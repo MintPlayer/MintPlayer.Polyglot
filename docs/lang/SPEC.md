@@ -1244,6 +1244,19 @@ and drops a union case's name (cases are constructed inline), Python drops a uni
 time (Python `ImportError`, Node "does not provide an export named"). Renaming (`as`) and namespace (`* as ns`) imports are refused (PRD §3.B, #39e). `expect`/`actual` (target-gated capabilities) and `extern` (the FFI hatch) are implemented as
 of P7.
 
+**Std module files (P42 D21).** On a target where every emitted file carries its own prelude (TypeScript,
+Python, PHP; manifest `preludePerFile`), each std module except `std.core` that has emitted declarations is
+written once, as its own file beside the entry, named `__polyglot_std_<module>` with the module's dots turned
+into `_` (`std.io` → `__polyglot_std_io.ts`, `std.strings` → `__polyglot_std_strings.py`). Every file that
+uses one of its declarations imports it like a user module. A module with only extern bindings (`std.math`,
+`std.collections`) has no file. A module linked by `--lib` / pgconfig `lib` gets its file even when nothing
+calls it. `std.core` stays copied into each file, and C# keeps std in the entry or its shared prelude file.
+Host code may name these files, so **the basename `__polyglot_std_<module>` is a stable contract**: changing
+it is a breaking change with a release note. The prefix `__polyglot_std_` is reserved, and a user module whose
+file name starts with it is refused. Roots that write into one output directory share its std files, so they
+must agree on the closure-scoped target options that shape them (the PHP namespace). A disagreement is a
+build error, not a silent overwrite.
+
 Platform/SDK/environment APIs (`window`, `System.Windows.Forms`, …) are **not** in the core language at
 all: the core is a pure translator + a declarative emit engine, and all such APIs — plus the **target
 backends themselves** — arrive via **declarative plugins** named in a workspace config (`pgconfig.json`) that

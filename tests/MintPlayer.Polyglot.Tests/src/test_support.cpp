@@ -17,6 +17,18 @@ EmitResult compileStd(const std::string& src, const BackendHandle& target) {
     return compile(src, target, nullptr, LibConfig{{"io", "math", "collections"}});
 }
 
+std::string moduleCode(const EmitResult& r, const std::string& basename) {
+    for (const auto& m : r.modules)
+        if (m.basename == basename) return m.code;
+    return {};
+}
+
+std::string allCode(const EmitResult& r) {
+    std::string all = r.code;
+    for (const auto& m : r.modules) all += "\n" + m.code;
+    return all;
+}
+
 // Type checker rejects bad programs with diagnostics (never a miscompile).
 void rejects(const std::string& src, const std::string& name) {
     EmitResult r = compile(src, findTarget("csharp"));

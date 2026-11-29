@@ -41,6 +41,10 @@ std::set<std::string> pruneUnreachablePrelude(ir::Module& m, const std::set<std:
 // lowered, not yet partitioned, `m`) spells, keyed by declaring module, each under the name that module emits it
 // as. Lowering can reference a name its source never imported (a record or function default filled in at a call
 // site in another module), so a target's imports are completed from this set, not only from the source graph.
-std::map<std::string, std::set<std::string>> crossModuleReferences(const ir::Module& m, const std::string& fileOrigin);
+// P42 D21: `holdsPrelude` — the file also carries its own copy of the prelude it reaches (a per-file-prelude
+// target), so what THAT copy spells counts too: a third-party lib's prelude function calling `print` needs the
+// `std.io` file imported wherever the copy lands. A std module's declarations count as another module's.
+std::map<std::string, std::set<std::string>> crossModuleReferences(const ir::Module& m, const std::string& fileOrigin,
+                                                                   bool holdsPrelude = false);
 
 } // namespace mintplayer::polyglot

@@ -803,7 +803,8 @@ inline std::string normalizedDirKey(const std::filesystem::path& p) {
 // (PRD D7). `outs` is filled parallel to [entry, result.modules...]:
 //  * include-rule routing per file (skipped entirely under `flagRouted` — explicit --target+--out),
 //  * the fallback dir for unmatched files (--out, or the input's directory),
-//  * the synthesized prelude (empty sourcePath) follows the ENTRY's directory,
+//  * the synthesized prelude (empty sourcePath) and each std module's shared file (P42 D21) follow the
+//    ENTRY's directory,
 //  * the closure rule: every file must land in ONE directory — emitted flat "./<name>" imports would
 //    miscompile across a split, so refuse with the split named — UNLESS the target declares
 //    `crossDirImports` (`allowSplit`, P30 slice 8: the compiler then emits real relative specifiers).
@@ -844,7 +845,8 @@ inline bool resolveClosureOutputs(const PgConfig& pc, bool flagRouted, const std
 
     for (const auto& mf : result.modules) {
         fs::path mout;
-        if (!route(fs::path(mf.sourcePath), mf.basename, mf.sourcePath.empty(), entryDir, mout)) return false;
+        if (!route(fs::path(mf.sourcePath), mf.basename, mf.sourcePath.empty() || mf.stdModule, entryDir, mout))
+            return false;
         if (!allowSplit && normalizedDirKey(mout.parent_path()) != entryDirKey) {
             err = "include rules split the import closure of '" + input.string() + "' for target '" +
                   targetName + "': module '" + mf.sourcePath + "' would emit to '" +

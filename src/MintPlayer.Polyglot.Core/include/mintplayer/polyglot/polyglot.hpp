@@ -79,6 +79,13 @@ struct ModuleFile {
     // is this root's share only — empty when the root reaches no prelude. A host compiling several roots
     // writes ONE file from compileSharedPrelude() over the union of their EmitResult::preludeReach instead.
     bool sharedPrelude = false;
+    // P42 D21: a std module's shared file (`__polyglot_std_<module>`) on a per-file-prelude target. `sourcePath`
+    // is the module's logical name (`std.io`), not a path: the file follows the ENTRY's directory, like the
+    // shared prelude. Its bytes depend on the std module and the closure-scoped target options (and on unit-wide
+    // naming, e.g. a user overload of a std function), so roots sharing an output directory normally produce the
+    // same file. A host writes it through its byte-comparing sink rather than skipping it as already produced,
+    // so roots that would need different bytes fail loudly instead of linking against the wrong file.
+    bool stdModule = false;
 };
 
 // P40 §0 / S15: which prelude declarations a compile reached, and which std modules it linked — the inputs
