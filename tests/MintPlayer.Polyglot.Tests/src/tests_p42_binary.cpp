@@ -66,6 +66,33 @@ void run_p42_binary() {
         check(other.ok && has(o, "__pgByteAt(b, (i + 1 | 0))") && has(o, "__pgByteSet(b, (i + 1 | 0), ") &&
                   has(o, "(b[i] = ") && has(o, "function __pgByteAt("),
               "P42 T1.10: a computed index takes the TS helper; a computed value alone keeps the inline set");
+        // Slice 2 review: the inline set reads the receiver and the index again after the value has run. A value
+        // that could change them (here a call that bumps the field) has them evaluated into temps first, so the
+        // check tests the slot the store used, and the store stays inline.
+        EmitResult order = compile("import { Bytes } from \"std.binary\"\n"
+                                   "class W {\n"
+                                   "  var data: Bytes = Bytes(4)\n"
+                                   "  var pos: i32 = 0\n"
+                                   "  fn take(): u8 {\n    this.pos = this.pos + 1\n    return 7u8\n  }\n"
+                                   "  fn put() {\n    this.data[this.pos] = this.take()\n  }\n"
+                                   "}\n",
+                                   findTarget("typescript"));
+        const std::string w = allCode(order);
+        check(order.ok && has(w, "= this.data;") && has(w, "= this.pos;") && has(w, "] = this.take(), (__c") &&
+                  !has(w, "(this.data[this.pos] = "),
+              "P42 slice 2 review: an impure value hoists the inline TS store's receiver and index into temps");
+        // The C# store is native (`a[i] = v` names the slot before the value), so nothing is hoisted there.
+        EmitResult orderCs = compile("import { Bytes } from \"std.binary\"\n"
+                                     "class W {\n"
+                                     "  var data: Bytes = Bytes(4)\n"
+                                     "  var pos: i32 = 0\n"
+                                     "  fn take(): u8 {\n    this.pos = this.pos + 1\n    return 7u8\n  }\n"
+                                     "  fn put() {\n    this.data[this.pos] = this.take()\n  }\n"
+                                     "}\n",
+                                     findTarget("csharp"));
+        const std::string wc = allCode(orderCs);
+        check(orderCs.ok && (has(wc, "this.data[this.pos] = this.take();") || has(wc, "data[pos] = take();")),
+              "P42 slice 2 review: the C# store stays native");
         check(has(c, "__pgF32ToBits(x)") && has(c, "__pgF64FromBits(b)") &&
                   has(c, "const __pgBitsView = new DataView(new ArrayBuffer(8))"),
               "P42 T1.10: TS bit casts go through one scratch DataView");

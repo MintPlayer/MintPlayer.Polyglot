@@ -83,6 +83,51 @@ void run_p42_stdfiles() {
         }
     }
 
+    // ---- Slice 3: a name bound in a body is not a reference to another module's declaration ----
+    // `Encoding._pg_fromTable(codePage: i32, …)` has a parameter named like the codepages dispatcher `codePage`. The
+    // walker took the parameter for the function, so a root reaching the dispatcher gave std.encoding an import of
+    // it: an ESM cycle (the page modules read `Encoding` before it was initialized), and bytes that depended on the
+    // root. A parameter, a `let` and a lambda parameter each named after a function of a.pg import nothing.
+    {
+        auto importLinesName = [](const std::string& code, std::initializer_list<const char*> names) {
+            std::size_t at = 0;
+            while (at < code.size()) {
+                std::size_t end = code.find('\n', at);
+                if (end == std::string::npos) end = code.size();
+                const std::string line = code.substr(at, end - at);
+                if (line.find("import") != std::string::npos)
+                    for (const char* n : names)
+                        if (line.find(n) != std::string::npos) return true;
+                at = end + 1;
+            }
+            return false;
+        };
+        MapModuleResolver res({{"./a", "fn total(): i32 => 1\nfn step(): i32 => 2\nfn item(): i32 => 3\n"
+                                       "fn other(): i32 => 4\n"}});
+        const char* src = "import { other } from \"./a\"\n"
+                          "fn scale(total: i32): i32 {\n"
+                          "  let step = total * 2\n"
+                          "  let f = (item: i32) => item + step\n"
+                          "  return f(other())\n"
+                          "}\n";
+        for (const char* t : {"typescript", "python", "php"}) {
+            EmitResult r = compile(src, findTarget(t), &res, LibConfig{}, "main.pg");
+            check(r.ok && has(r.code, "other") && !importLinesName(r.code, {"total", "step", "item"}),
+                  std::string("P42 slice 3: a parameter, a let and a lambda parameter named after another module's "
+                              "functions import nothing on ") + t);
+        }
+        const char* rootA = "import { codePage } from \"std.encoding.codepages\"\nfn known(cp: i32): bool => codePage(cp) != null\n";
+        const char* rootB = "import { Encoding } from \"std.encoding\"\nfn page(e: Encoding): i32 => e.codePage\n";
+        for (const char* t : {"typescript", "python", "php"}) {
+            EmitResult a = compile(rootA, findTarget(t), nullptr, LibConfig{}, "a.pg");
+            EmitResult b = compile(rootB, findTarget(t), nullptr, LibConfig{}, "b.pg");
+            const std::string sa = moduleCode(a, "__polyglot_std_encoding"), sb = moduleCode(b, "__polyglot_std_encoding");
+            check(a.ok && b.ok && !sa.empty() && sa == sb && !has(sa, "__polyglot_std_encoding_codepages"),
+                  std::string("P42 slice 3: std.encoding's file is the same from a root reaching the codepages dispatcher "
+                              "and imports no page module, on ") + t);
+        }
+    }
+
     // ---- Python imports the guard by name; PHP requires the file and guards its functions ----
     {
         MapModuleResolver res({{"./a", modA}});

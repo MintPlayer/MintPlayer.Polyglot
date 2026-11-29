@@ -1532,11 +1532,13 @@
                           "tmpl": [
                             "(",
                             {
-                              "emit": "node.lhs"
+                              "emitChild": "node.lhs",
+                              "side": "l"
                             },
                             " << (",
                             {
-                              "emit": "node.rhs"
+                              "emitChild": "node.rhs",
+                              "side": "r"
                             },
                             " & ",
                             {
@@ -1570,11 +1572,13 @@
                           "tmpl": [
                             "(",
                             {
-                              "emit": "node.lhs"
+                              "emitChild": "node.lhs",
+                              "side": "l"
                             },
                             " >> (",
                             {
-                              "emit": "node.rhs"
+                              "emitChild": "node.rhs",
+                              "side": "r"
                             },
                             " & ",
                             {

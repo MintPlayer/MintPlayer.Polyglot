@@ -380,7 +380,9 @@ public:
             // parameter's (sema-checked, literal) default is filled in here — `$1` of `indexOf(n, from = 0)`.
             if (entry.params) appendDefaults(*entry.params, args->size(), b->args);
         }
-        pickArm(*b, arms);
+        std::vector<const Expr*> ast{recv};
+        if (args) for (const auto& a : *args) ast.push_back(a.get());
+        pickArm(*b, arms, ast);
         return b;
     }
 
@@ -403,8 +405,12 @@ public:
     }
 
     // The ACTIVE target's arm onto a bound node: its `simple` template when it has one and every placeholder
-    // that template names more than once is rereadable (so no operand is evaluated twice), else its template.
-    static void pickArm(ir::Bound& b, const std::vector<TargetBinding>& arms, const std::string& target) {
+    // that template names more than once may be read twice, else its template. Read twice means rereadable (so
+    // no operand is evaluated twice) and, by `repeatOk(slot)` (slot 0 = `$this`, slot 1 + i = `$i`), unchanged by
+    // any other operand: the template runs its operands between the two reads (`($this[$0] = $1, ($0 >>> 0) <
+    // $this.length || …)` reads `$0` again after `$1`).
+    static void pickArm(ir::Bound& b, const std::vector<TargetBinding>& arms, const std::string& target,
+                        const std::function<bool(std::size_t)>& repeatOk) {
         for (const auto& arm : arms) {
             if (arm.target != target) continue;
             b.tmpl = arm.code;
@@ -417,13 +423,42 @@ public:
                 for (std::size_t at = s.find(ph); at != std::string::npos; at = s.find(ph, at + ph.size())) ++n;
                 return n;
             };
-            if (count("$this") > 1 && (!b.receiver || !irRereadable(*b.receiver))) ok = false;
+            if (count("$this") > 1 && (!b.receiver || !irRereadable(*b.receiver) || !repeatOk(0))) ok = false;
             for (std::size_t i = 0; ok && i < 10; ++i)
-                if (count("$" + std::to_string(i)) > 1 && (i >= b.args.size() || !irRereadable(*b.args[i]))) ok = false;
+                if (count("$" + std::to_string(i)) > 1 &&
+                    (i >= b.args.size() || !irRereadable(*b.args[i]) || !repeatOk(i + 1)))
+                    ok = false;
             if (ok) b.tmpl = s;
         }
     }
-    void pickArm(ir::Bound& b, const std::vector<TargetBinding>& arms) const { pickArm(b, arms, target_); }
+    // P42 slice 2 review: `ast` holds the operands' source expressions in slot order (the receiver first, null
+    // when there is none; a default lowering filled in has no slot and is a literal). When any operand may run
+    // code, the operands a `simple` template reads twice must be ones no code can change (`repeatSafe`);
+    // otherwise the second read could see a different receiver or index from the first, and the template's
+    // check would test a slot other than the one it used. The helper form evaluates each operand once.
+    void pickArm(ir::Bound& b, const std::vector<TargetBinding>& arms, const std::vector<const Expr*>& ast) const {
+        bool anyImpure = false;
+        for (const Expr* p : ast)
+            if (p && !evalOnce_.count(p) && !rereadable(*p)) anyImpure = true;
+        pickArm(b, arms, target_, [&](std::size_t slot) {
+            return !anyImpure || slot >= ast.size() || !ast[slot] || repeatSafe(*ast[slot]);
+        });
+    }
+    // Can no operand's code change this one between two reads? A literal, `this`, a type or enum name, a name
+    // no call can rebind (sema's `callStable`: a `let`, a parameter, a `var` no lambda assigns), or a part
+    // already evaluated once into a temp (evalOnce_).
+    bool repeatSafe(const Expr& p) const {
+        if (evalOnce_.count(&p)) return true;
+        switch (p.kind) {
+            case ExprKind::IntLit: case ExprKind::FloatLit: case ExprKind::CharLit: case ExprKind::StringLit:
+            case ExprKind::BoolLit: case ExprKind::NullLit: case ExprKind::This:
+                return true;
+            case ExprKind::Name:
+                return p.callStable || typeNames_.count(p.text) > 0 || enumCases_.count(p.text) > 0;
+            default:
+                return false;
+        }
+    }
 
     ir::Module run(const CompilationUnit& unit) {
         ir::Module m;
@@ -1785,7 +1820,14 @@ private:
         const BindingEntry* set = findIndexerBinding(s.target->lhs->type.name, "set");
         if (!set) return nullptr;
         const bool compound = s.op != "=";
-        std::vector<const Expr*> hoisted = compound ? hoistTargetParts(s) : valueFirstHoist(s);
+        // P42 slice 2 review: a `simple` store template reads its receiver and index again AFTER the value has run
+        // (TS: `($this[$0] = $1, ($0 >>> 0) < $this.length || …)`). On such an arm the parts an impure value could
+        // change are evaluated into temps first, as on a value-first target, so the check tests the slot the
+        // store used and the inline form survives.
+        bool simpleArm = false;
+        for (const auto& arm : *set->arms)
+            if (arm.target == target_ && !arm.simpleCode.empty()) simpleArm = true;
+        std::vector<const Expr*> hoisted = compound ? hoistTargetParts(s) : valueFirstHoist(s, simpleArm);
         auto b = std::make_unique<ir::Bound>(s.pos, namedType("unit"));
         b->receiver = expr(*s.target->lhs);
         for (const auto& a : s.target->args) b->args.push_back(expr(*a));
@@ -1797,9 +1839,13 @@ private:
         } else {
             value = expr(*s.value);
         }
-        for (const Expr* p : hoisted) evalOnce_.erase(p);
         b->args.push_back(std::move(value));
-        pickArm(*b, *set->arms);
+        // Picked while the hoisted parts are still in evalOnce_: a temp is safe to read twice.
+        std::vector<const Expr*> ast{s.target->lhs.get()};
+        for (const auto& a : s.target->args) ast.push_back(a.get());
+        ast.push_back(s.value.get());
+        pickArm(*b, *set->arms, ast);
+        for (const Expr* p : hoisted) evalOnce_.erase(p);
         return std::make_unique<ir::ExprStmt>(s.pos, std::move(b));
     }
 
@@ -1828,9 +1874,10 @@ private:
     // order. A pure value cannot observe the order, and a targetFirst target (C#, JS) is unchanged.
     // Only a part the value could change is hoisted: a name no call can rebind (`callStable`: a `let`, a parameter,
     // a `var` no lambda assigns) and the parts hoistTargetParts already treats as immune stay in place, so an
-    // ordinary `xs[i] = f(i)` is emitted unchanged.
-    std::vector<const Expr*> valueFirstHoist(const Stmt& s) {
-        if (!assignValueFirst_ || !s.target || !s.value || rereadable(*s.value)) return {};
+    // ordinary `xs[i] = f(i)` is emitted unchanged. `rereadsTarget` applies the same rule on a target-first
+    // target, for a store whose template reads the target's parts again after the value (P42, boundIndexWrite).
+    std::vector<const Expr*> valueFirstHoist(const Stmt& s, bool rereadsTarget = false) {
+        if ((!assignValueFirst_ && !rereadsTarget) || !s.target || !s.value || rereadable(*s.value)) return {};
         if (s.target->kind != ExprKind::Member && s.target->kind != ExprKind::Index) return {};
         auto stable = [](const Expr* p) { return p && p->kind == ExprKind::Name && p->callStable; };
         bool any = false;

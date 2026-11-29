@@ -1,0 +1,10 @@
+and-shl: 9216
+or-shr: 50
+xor-shl: 110
+shl-wraps: -939524096
+count-or: 400
+count-xor: 100
+negative: -28
+i64 and-shl: 65536
+i64 or-shr: 125000000000
+i64 xor-shl: 2000000000002

@@ -266,6 +266,20 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
   - **Python text IO** (found along the way): `readText`/`writeText`/`appendText` used the locale encoding
     and translated newlines. They now encode/decode UTF-8 explicitly with no newline translation (C#'s
     behaviour; `file_bytes.pg` pins it).
+  - **The inline store keeps its slot** (Mercator review of ef6ec1b). TS's `simple` set reads the receiver
+    and the index again after the value has run. A value that bumped the index made a successful store throw,
+    and one that wrapped it dropped an out-of-range store silently. Two rules close this:
+    - `boundIndexWrite` hoists the parts an impure value could change into temps on any arm with a `simple`
+      form, which is the value-first rule (`valueFirstHoist`, `callStable`). The writer's hot path stays inline.
+    - `pickArm` takes the `simple` form only when every operand it reads twice is one no other operand can
+      change (`repeatSafe`), or when no operand runs code.
+
+    `bytes_set_order.pg` pins both cases against C#.
+  - **Known gap: the cost of an inline read in a Worker.** Even inline, a TS `get` (a conditional expression)
+    costs 41–51 ms against 18 ms plain in a Chrome Worker's raw loop. S7's statement form, `if (…) throw …;`
+    before the read, measured 20.4 ms against 20.1 ms plain. A binding template is an expression and cannot
+    take the statement form. Lowering an index read in statement position to a check before the statement
+    would close most of the gap. That is a future lowering change, not a binding change.
 
 ## Slice 3 — R2: `std.encoding` (D6, D7, D20, D23)
 
@@ -322,6 +336,21 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
     `ArgumentOutOfRangeException` text names parameters this API does not have.
   - **CI.** `-Verify` is its own job in `ci.yml` (.NET 10, no compiler binary needed), parallel to the build.
     The smoke leg gets node 22 for T9.5's Node host, which runs the emitted TS by type-stripping.
+  - **Two pre-existing compiler bugs, found by the page tables.** The first CI run of e15fc19 decoded every
+    table page wrongly on TS, Python and PHP, and T9.5 failed. Both causes predate P42:
+    1. *A shift printed its operand bare.* The TS small-int `<<` form, the TS i64 shift form and the Python/PHP
+       masked shift forms used `emit` for the operand instead of the precedence-aware `emitChild`. So
+       `(x & 127) << s` printed as `(x & 127 << s) | 0`, which all three languages read as `x & (127 << s)`. The
+       Python/PHP count `(s | 1) & 31` lost its parentheses the same way. Every varint in the table reader was
+       wrong. `shift_operand_parens.pg` pins both operands on i32 and i64.
+    2. *A parameter was taken for another module's function.* The reachability walker marked every variable
+       read by name. `_pg_fromTable(codePage: i32, …)` therefore "referenced" the codepages dispatcher
+       `codePage`. A root that reached the dispatcher gave std.encoding an import of it. That was an ESM cycle
+       (each page module read `Encoding` before it was initialized), and it made std.encoding's bytes depend on
+       the root, so T9.5's two roots conflicted. The walker now tracks lexical scope, so a name bound in a body
+       (a parameter, `let`, loop, catch or pattern binder, lambda parameter or setter value) is never a module
+       reference. A unit check in `tests_p42_stdfiles.cpp` pins both the user-module case and the std.encoding
+       case on three targets.
 
 ## Slice 4 — R3: `Meta.members` / `Meta.memberGroups` (D8, D9)
 

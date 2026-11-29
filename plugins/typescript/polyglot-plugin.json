@@ -4448,7 +4448,8 @@
                   "tmpl": [
                     "(",
                     {
-                      "emit": "node.lhs"
+                      "emitChild": "node.lhs",
+                      "side": "l"
                     },
                     " ",
                     {
@@ -4491,7 +4492,8 @@
                   "tmpl": [
                     "(",
                     {
-                      "emit": "node.lhs"
+                      "emitChild": "node.lhs",
+                      "side": "l"
                     },
                     " << ",
                     {

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cctype>
 #include <deque>
+#include <set>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -138,8 +140,11 @@ public:
             if (f.init) expr(*f.init);
         }
         params(c.initParams);
-        for (const auto& a : c.superArgs) expr(*a);
-        body(c.initBody);
+        {
+            Scope s(*this, c.initParams);
+            for (const auto& a : c.superArgs) expr(*a);
+            body(c.initBody);
+        }
         for (const auto& m : c.methods) method(m);
     }
     void iface(const ir::Interface& i) {
@@ -156,6 +161,7 @@ public:
         generics(f.generics);
         params(f.params);
         type(f.returnType);
+        Scope s(*this, f.params);
         if (f.exprBody) expr(*f.exprBody);
         body(f.body);
         for (const auto& g : f.globalRefs) mark(g);
@@ -165,6 +171,31 @@ private:
     const PreludeIndex& ix_;
     bool spelledOnly_ = false;
     std::deque<std::string> work_;
+    // P42 slice 3: the names bound in the enclosing bodies (parameters, locals, loop/catch/pattern binders), innermost
+    // last. A `Var` names a local or a MODULE value. Only the second is a reference to a declaration, so a bound name
+    // is never marked: a parameter `codePage` must not pull in another module's top-level `codePage` function (that
+    // added an import cycle to std.encoding, and made its file depend on the root that reached it).
+    std::vector<std::set<std::string>> scopes_;
+
+    // Opens a scope for the walk of one body and closes it on exit.
+    struct Scope {
+        Walker& w;
+        explicit Scope(Walker& walker) : w(walker) { w.scopes_.emplace_back(); }
+        Scope(Walker& walker, const std::vector<ir::Param>& ps) : Scope(walker) {
+            for (const auto& p : ps) w.bind(p.name);
+        }
+        ~Scope() { w.scopes_.pop_back(); }
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+    };
+    void bind(const std::string& n) {
+        if (!n.empty() && !scopes_.empty()) scopes_.back().insert(n);
+    }
+    bool isBound(const std::string& n) const {
+        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it)
+            if (it->count(n)) return true;
+        return false;
+    }
 
     void lines(const std::vector<std::string>& ls) { for (const auto& l : ls) text(l); }
 
@@ -187,9 +218,11 @@ private:
         }
     }
     void body(const std::vector<ir::StmtPtr>& b) {
+        Scope scope(*this); // a `let` binds to the end of its block
         for (const auto& s : b)
             if (s) stmt(*s);
     }
+    // The pattern's own references; its binders are bound by the caller (they scope over the arm).
     void pattern(const ir::Pattern& p) {
         if (p.literal) expr(*p.literal);
         mark(p.enumType);
@@ -198,14 +231,25 @@ private:
             if (b.literal) expr(*b.literal);
         type(p.testType);
     }
+    void bindPattern(const ir::Pattern& p) {
+        bind(p.binding);
+        for (const auto& b : p.binders) bind(b.binding);
+    }
     void method(const ir::Method& m) {
         lines(m.attrLines);
         generics(m.generics);
         params(m.params);
         type(m.returnType);
-        if (m.exprBody) expr(*m.exprBody);
-        body(m.body);
-        body(m.setterBody);
+        {
+            Scope s(*this, m.params);
+            if (m.exprBody) expr(*m.exprBody);
+            body(m.body);
+        }
+        {
+            Scope s(*this);
+            bind(m.setterParamName.empty() ? std::string("value") : m.setterParamName);
+            body(m.setterBody);
+        }
         for (const auto& g : m.globalRefs) mark(g);
     }
 
@@ -216,7 +260,11 @@ private:
         switch (e.kind) {
             case K::Int: case K::Float: case K::Bool: case K::Str: case K::Char: case K::Null: case K::This:
                 break;
-            case K::Var: mark(static_cast<const ir::Var&>(e).name); break;
+            case K::Var: {
+                const std::string& n = static_cast<const ir::Var&>(e).name;
+                if (!isBound(n)) mark(n);
+                break;
+            }
             case K::Unary: expr(*static_cast<const ir::Unary&>(e).operand); break;
             case K::Await: expr(*static_cast<const ir::Await&>(e).operand); break;
             case K::Binary: {
@@ -286,6 +334,8 @@ private:
                 expr(*m.scrutinee);
                 for (const auto& a : m.arms) {
                     pattern(a.pattern);
+                    Scope s(*this);
+                    bindPattern(a.pattern);
                     if (a.guard) expr(*a.guard);
                     if (a.body) expr(*a.body);
                 }
@@ -294,6 +344,7 @@ private:
             case K::Lambda: {
                 const auto& l = static_cast<const ir::Lambda&>(e);
                 params(l.params);
+                Scope s(*this, l.params);
                 if (l.body) expr(*l.body);
                 body(l.block);
                 for (const auto& c : l.captures) type(c.declType);
@@ -350,7 +401,9 @@ private:
             case K::Let: {
                 const auto& l = static_cast<const ir::Let&>(s);
                 type(l.type);
-                if (l.init) expr(*l.init);
+                if (l.init) expr(*l.init); // (the initializer still sees an outer binding of the name)
+                bind(l.name);
+                for (const auto& n : l.tupleNames) bind(n);
                 break;
             }
             case K::Assign: {
@@ -385,6 +438,9 @@ private:
                 if (f.rangeStart) expr(*f.rangeStart);
                 if (f.rangeEnd) expr(*f.rangeEnd);
                 if (f.iterable) expr(*f.iterable);
+                Scope sc(*this);
+                bind(f.binding);
+                for (const auto& n : f.tupleBindings) bind(n);
                 body(f.body);
                 break;
             }
@@ -405,6 +461,8 @@ private:
                 body(t.body);
                 for (const auto& c : t.catches) {
                     type(c.type);
+                    Scope sc(*this);
+                    bind(c.binding);
                     if (c.guard) expr(*c.guard);
                     body(c.body);
                 }
@@ -415,12 +473,16 @@ private:
                 const auto& u = static_cast<const ir::Use&>(s);
                 type(u.type);
                 expr(*u.init);
+                Scope sc(*this);
+                bind(u.binding);
                 body(u.body);
                 break;
             }
             case K::LocalFunc: {
                 const auto& l = static_cast<const ir::LocalFunc&>(s);
+                bind(l.name); // (named in its own body too: a hoisted block lambda may recurse through its binding)
                 params(l.params);
+                Scope sc(*this, l.params);
                 body(l.body);
                 break;
             }
