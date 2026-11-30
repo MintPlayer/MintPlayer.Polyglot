@@ -37,8 +37,14 @@ Same postfix `: T` types as TS; the keyword is `fn` and expression bodies use `=
 |---|---|
 | `i8 i16 i32 u8 u16 u32` | `number`, **masked at op boundaries** (`\| 0`, `>>> 0`, `Math.imul`) so it wraps like real fixed-width ints |
 | `i64 u64` (`42i64`) | **`bigint`** — full 64-bit integers, no 2^53 precision loss |
+| `i53` | a plain `number`, **checked** to ±(2⁵³−1): a result outside throws instead of losing precision (C# `long`) |
 | `f32` / `f64` (`2.0f` / `3.14`) | `number` |
 | default int literal | `i32`; default float literal is `f64` |
+
+Pick `i53` for counts, offsets and handles that fit in a safe integer: it stays a `number` (no `bigint`
+arithmetic), and an overflow throws on every target rather than rounding. It refuses the bitwise operators and
+shifts; cast to `i64` or `u64` for those. `f32.toBits(x)`/`f64.toBits(x)` and `fromBits` reinterpret a float's
+IEEE-754 bits (what a `DataView` round trip does).
 
 You must pick a width; arithmetic behaves like that width on *every* target (this is the point
 of the language). There is no `decimal` and no `any`.
@@ -131,6 +137,7 @@ record Version(major: i32, minor: i32) : Comparable<Version> {
 | Polyglot | TypeScript |
 |---|---|
 | `constructor(...)` / `super(msg)` | `constructor(...)` / `super(msg)` — one per class; use default parameters or a named `static fn` factory for the other shapes |
+| `super.m(a)`, `super.p`, `super.p = v` | the same — a base method or computed property; a stored field is read through `this` (TS `super.x` on a field is `undefined`, so it is refused) |
 | `class Disk : Shape, Disposable` | `extends` + `implements`, all after one `:` |
 | `open` / `override` | methods are non-overridable unless `open`; `override` also required for interface methods |
 | `let area: f64 => expr` | a `get area()` accessor (read-only computed property) |
@@ -156,6 +163,36 @@ record Version(major: i32, minor: i32) : Comparable<Version> {
 | `(n: i32) => { total += n }` | block body; closes over `total` by reference |
 | `fn scaler(factor: i32): (i32) => i32` | function type, ≈ `(x: number) => number` |
 
+**Array methods → `import "std.sequences"`** (SPEC §7.1). They run on `List<T>` and `T[]`, are eager, and
+return a new `List`. They are written once in `.pg`, so the lambda calls and edge cases match on every target:
+
+| TypeScript | Polyglot |
+|---|---|
+| `xs.map(f)` / `xs.filter(p)` | `xs.map(f)` / `xs.filter(p)` |
+| `xs.flatMap((x) => x instanceof Line ? [x] : [])` | `xs.mapNotNull((x) => x as Line)` |
+| `xs.some(p)` / `xs.every(p)` | `xs.any(p)` / `xs.all(p)` |
+| `xs.find(p)` / `xs.findLast(p)` | `xs.firstOrNull(p)` / `xs.lastOrNull(p)` (`null`, never `undefined`) |
+| `xs.filter(p).length` | `xs.countWhere(p)` |
+| `xs.reduce(f, init)` | `xs.fold(init, f)` |
+| `[...xs].sort(cmp)` | `xs.sortWith(cmp)` — stable, and the comparer calls are the same on every target |
+| `xs.includes(x)` | `xs.contains(x)` (numeric, `string`, `bool`, `char` elements) |
+
+`sum()`, `min()`, `max()` and their `OrNull` forms cover numeric lists. `Set<T>` and `Queue<T>` come from
+`std.collections`; the emitted `Set` lives in its own module, so it never hides the global `Set`.
+
+## Binary data and text encodings
+
+| TypeScript | Polyglot |
+|---|---|
+| `new Uint8Array(n)`, `b[i]` | `Bytes(n)`, `b[i]` (`import { Bytes } from "std.binary"`) — a `Uint8Array`, but `b[i]` out of range **throws** instead of reading `undefined` |
+| `b.set(src.subarray(s, s + n), t)`, `b.slice(s, e)` | `src.copyTo(b, t, s, n)`, `b.slice(s, e)` (a copy) |
+| `DataView` reads and writes | `BinaryReader(bytes)` / `BinaryWriter()` from `std.binary`: `readI32()` little-endian, `readI32BE()` big-endian |
+| `new TextDecoder("utf-8")` / `TextEncoder` | `Encoding.utf8()` (`import { Encoding } from "std.encoding"`), `e.decode(b)` / `e.encode(s)` |
+| `new TextDecoder("windows-1252")` | `cp1252()` from `"std.encoding.cp1252"`; `codePage(n)` from `"std.encoding.codepages"` picks one at run time |
+
+The encodings behave as .NET 10 does on every target, not as `TextDecoder` does (SPEC §8). They encode too: a
+browser has no legacy encoder.
+
 ## Iterators, `for..in`, ranges
 
 ```pg
@@ -177,7 +214,7 @@ Integer ranges become plain C-style `for` loops.
 ## Exceptions
 
 ```pg
-class ParseError : Error { init(msg: string) { super(msg) } }
+class ParseError : Error { constructor(msg: string) { super(msg) } }
 
 try {
   let t = parseTier(input)

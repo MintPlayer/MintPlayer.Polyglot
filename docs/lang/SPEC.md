@@ -691,7 +691,9 @@ extern attribute JsonProp(name: string) {
   attached-but-unqueried attribute emits **zero** runtime output. No capability is involved (the compiler
   both writes and reads the data), so it works on every target unconditionally. Queries are exact-type,
   definition-site lookups yielding a fresh value per evaluation — no inherited-attribute walk. Attribute
-  types cannot be constructed directly.
+  types cannot be constructed directly. `Meta.member<T, A>("m")` on a member that `T` **inherits** (declared by a
+  base class) is a compile error naming the declaring class (P42): it used to return `null` silently. Query the
+  declaring class, or walk the chain with `Meta.memberGroups`.
 - **Tier 1 is outside the faithfulness guarantee** (H2): Polyglot guarantees the spelling + attachment
   land per the binding, never identical cross-target runtime behavior (C#/PHP attributes are inert
   metadata; TS/Python decorators execute at definition time — bind only semantically-passive
@@ -1055,6 +1057,12 @@ method calls (TS index signatures can't take multiple keys, so the call form is 
 parameter of an indexer `set` (or a property setter) may be named `value`, as above: on C# it is then the
 accessor's own implicit `value` (P40 review r7 — it was re-declared, CS0136).
 
+An `extern class` may declare `operator fn get`/`set` too (P42 slice 1; `std.binary`'s `Bytes` does). Then `b[i]`,
+`b[i] = v` and a compound `b[i] += v` use the class's **bound** templates (the plugin's `Bytes.get`/`Bytes.set`), so each
+target spells the subscript natively: `b[i]` on a C# `byte[]`, a bounds-checked `b[i]` read on a TS `Uint8Array`. An
+unbound extern subscript never falls back to the user-class `.get()`/`.set()` call form: on TS that reached
+`Uint8Array.prototype.set`, so `b[0] = 2` did nothing.
+
 Only a `List`, an array, an `Iterable`, or a type that declares (or inherits) an `operator fn get` can be subscripted. `m[k]`
 on any other type is an error, a `Map` included: call its `get` and `set` methods (P42). A method that happens
 to be named `get` is not an indexer.
@@ -1411,6 +1419,7 @@ relaxation is **opt-in and named**, never silent:
 | float bit casts | `f32/f64.toBits`/`fromBits` are exact for every non-NaN value (±0 and the infinities included), and binary reads/writes of floats go through them | **published caveat:** a NaN's payload is target-defined: JS engines may canonicalize a NaN written through a `DataView`, and C#'s `double.NaN` is a different bit pattern from JS's. A NaN stays a NaN everywhere |
 | PHP `u64` at or above 2⁶³ | a `u64` read from bytes, parsed by `parseHex` or produced by a bit cast keeps its **bit pattern** (a negative PHP int), so writing it back, `toHex` and the bitwise operators agree with C# | **published caveat:** its decimal text and ordering comparisons on PHP are those of the negative int (print it through `toHex`) |
 | `codePoints()` | iterates code points on every target | **published caveat:** a lone surrogate is U+FFFD on C# (`EnumerateRunes`) and kept as is on TS/Python; PHP's `preg_split('//u')` fails on the ill-formed string |
+| text encodings | **faithful to .NET 10**: `std.encoding` and its code pages are one `.pg` implementation over tables generated from .NET 10 (`scripts/gen-encoding-tables.ps1`), so every target encodes and decodes byte-for-byte as .NET 10 does, best-fit and replacement characters included (§8). No target's native codec is used | — (a later .NET that moves a mapping is a table regeneration, gated by CI's `encoding tables (-Verify)` job) |
 
 **Determinism honesty (PRD §3.D):** only `+ − × ÷ √` are reproducible across .NET and JS (at matched
 width). Transcendentals (`sin`/`cos`/`exp`/`pow`), FMA, and reassociation diverge. Code that needs

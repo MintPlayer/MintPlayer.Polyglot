@@ -3640,7 +3640,7 @@ needs no temp. Design in `PRD.md`, evidence in `ANALYSIS.md`, slices, spikes S1�
   out a matrix of leg jobs (unit/watch/registry, cli-smoke/refusals/lsp, nuget, conformance if it fits) from one
   artifact, `timeout-minutes: 5` everywhere. The nuget and smoke legs run in no workflow today; they join here.
 
-## P42 — Library-scale port support: bytes, encodings, member metadata, `super`, sequences, `i53`, 800-module builds — 📝 investigated, designed + decided (2026-11-29; issue #83, PRD `docs/prd/issue-83-dwg-library/`, 6-agent investigation, D1–D23 locked, spikes S1–S9 run, S10–S12 not yet run)
+## P42 — Library-scale port support: bytes, encodings, member metadata, `super`, sequences, `i53`, 800-module builds — ✅ built (2026-11-30; issue #83, PR #84, PRD `docs/prd/issue-83-dwg-library/`, 6-agent investigation, D1–D23 locked, spikes S1–S12 run, slices 1–10; CI is the gate)
 
 Mercator (MintPlayer.Spark) wants to write a DWG/DXF library the size of ACadSharp (852 files, 112k lines) in `.pg`,
 with the TS output in a browser Web Worker and the C# output on the server. Issue #83 asks for eight features. The
@@ -3692,3 +3692,32 @@ bundle size weigh most) and settled in a grilling round that added D21–D23.
   The sequences go on `List<T>` and `T[]`; the TS byte bounds check is a helper call; the 41 tables pack to 369 KB
   and are embedded as ≤ 16,000-char literal pieces (MSVC 14.44's limit); ACadSharp's hand cp1252 table is .NET's
   cp1252 with a replacement fallback, so the port needs none of its own.
+- **Built (2026-11-30, PR #84; reviewed slice by slice by the Mercator session).** All six miscompiles above are
+  errors or correct code. Each slice's "Settled while building" notes are in the P42 PRD. S10 measured the
+  Release CLI on a runner (800 modules, one top: 9.3 s C#, 25.8 s TS; 50 tops: 50 s, 353 s). After slice 8 the
+  same shapes take 3.0 s and 1.8 s, and 41 s and 32 s. Both `scale /` legs block, gating 60 s and a
+  work-scaled 2.3 ratio. The 50-top shape misses the 30 s acceptance; per D17 that goes back to the
+  maintainer, and the cross-root reuse it needs is tracked in #86 with the LSP's incremental analysis (D18).
+- **Release notes — for `.pg` authors.** Code that used to miscompile now fails to compile:
+  - two constructors in one class are an error (they silently merged); use default parameters or a named
+    `static fn` factory;
+  - `Meta.member<T, A>("m")` on a member `T` inherits is an error naming the declaring class (it returned `null`);
+  - a cast to a class (`(Line)x`; use `as`) and a type name used as a value are errors;
+  - `Color.Red | Color.Blue` works on TS (it emitted a nonexistent `Color.bor(…)`);
+  - a `match` no arm fits throws `Error("non-exhaustive match")` on every target (C# and PHP threw other
+    exceptions; Python silently took the last arm);
+  - TS, Python and PHP output gains `__polyglot_std_<module>` files beside the entry: one per non-core std
+    module the program uses, instead of a copy in every file. Their basenames and each code page's `cpNNN()`
+    accessor are a stable contract (SPEC §11).
+  - `Set`, `Queue` and `Bytes`, `BinaryReader`, `BinaryWriter` are std names now: a program that imports
+    `std.collections` / `std.binary`, directly or through another std module (`std.sequences`, `std.io`), cannot
+    declare its own (SPEC §8, §11).
+- **Release notes — for third-party plugin authors.** The manifest schema stays 2, but a plugin built for an
+  older engine fails to load until it adds:
+  - the `SuperCall` and `SuperMember` rules, which no capability excuses (`SuperMemberSet` is excused by a
+    `propertySetters` stance);
+  - a `spec.checkInt` entry for `i53`.
+
+  The P42 std modules bind only a few primitives (`Bytes.*`, the bit casts, `<scalar>.__pgParse`), and an
+  unbound one is refused at its use site, not at load. `docs/plugin-authoring.md` lists them under §3.3 "The
+  P42 bindings".

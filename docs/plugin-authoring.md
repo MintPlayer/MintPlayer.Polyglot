@@ -312,6 +312,33 @@ order puts it (the TS `Bytes.set` form stores first, `($this[$0] = $1, ($0 >>> 0
 so the value runs before the check as in C#). `requires` covers both forms. A `<Type>.type` spelling
 cannot carry `simple`; a non-string `simple` fails the load.
 
+**The P42 bindings (issue #83).** Most of what P42 adds is `.pg` inside the compiler and needs no binding:
+`BinaryReader`/`BinaryWriter`, `std.encoding` and its code pages, `std.sequences`, `Set`, `Queue` and the
+`Meta.members` family. A plugin binds only the primitives under them:
+
+- **`std.binary`'s `Bytes`**, a fixed-length byte buffer (C# `byte[]`, TS `Uint8Array`, Python `bytearray`,
+  PHP an `\ArrayObject` of ints): `Bytes.type`, `Bytes.constructor` (`$0` = length, zero-filled),
+  `Bytes.length`, `Bytes.get` / `Bytes.set` (the extern indexer: `b[i]` and `b[i] = v` render through them, never
+  a `.get()` call), `Bytes.fill`, `Bytes.toList`, `Bytes.fromList`. `get`/`set` must throw the std `Error` with
+  .NET's own text for an index outside `[0, length)` (`Index was outside the bounds of the array.`), and the
+  constructor for `n < 0` (`Arithmetic operation resulted in an overflow.`), through a checked helper where the
+  native form does not (C# keeps `new byte[$0]` and `$this[$0]`). Python must never wrap `b[-1]` (SPEC §8).
+- **Unchecked `Bytes` primitives**, called by the `.pg` guards only after the range is proven, so they may assume
+  valid arguments: `Bytes.__pgCopyTo` (`$0` target, `$1` target offset, `$2` source offset, `$3` count;
+  overlapping copies behave as `memmove`), `Bytes.__pgSlice` (`$0`, `$1` = `[start, end)`, a copy, never a
+  view), and one native read per width, `Bytes.__pgU16` / `__pgU32` / `__pgU64` / `__pgF32` / `__pgF64`
+  (`$0` = position, `$1` = little-endian).
+- **Bit casts:** `f32.toBits` (to `i32`), `f32.fromBits`, `f64.toBits` (to `i64`), `f64.fromBits`. Exact for
+  every non-NaN value; a NaN's payload is target-defined (SPEC §9).
+- **Number parsing:** one unchecked `<scalar>.__pgParse` per scalar (`i8` … `u64`, `i53`, `f32`, `f64`). The `.pg`
+  `parse` guard validates the text first, so the primitive sees only well-formed input.
+- **`i53`:** a `scalarType` row (C# `long`, TS `number`), an `intSuffix` row where the target has one, and the
+  required `checkInt` entry (§3.1). The cast and arithmetic arms read `node.type == "i53"` in the `Cast` and
+  `Binary` rules.
+- **Enum casts need no key.** Where a cast between an enum and an integer type that is not `i32` needs one,
+  sema inserts an `i32` step, and the existing `Cast` rule renders each step (SPEC §4.5).
+- **`super`:** the `SuperCall`, `SuperMember` and `SuperMemberSet` rules (§4.4).
+
 ### 3.4 `identifiers` (inside `spec`) — keywords, reserved names, globals
 
 ```json
