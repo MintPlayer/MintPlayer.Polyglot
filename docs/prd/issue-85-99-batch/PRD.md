@@ -296,11 +296,16 @@ one semantically correct answer each.
 - Union cases can be constructed and matched in any module that imports the union, bare or as `Shape.Circle(…)`.
 - `T: class` declares a reference-type parameter.
 - A keyword can name a member (`file.open()`, `fn open()`).
+- Two modules may each declare the same extension (`i32.twice`); a call binds the one its module sees.
+- A module may import two modules' same-named functions side by side; overload resolution picks per call.
+- A multi-file build compiles its roots together: one link, check and lowering, and every module emitted once
+  (the 50-top scale fixture is bound to 30 s).
 
 Some code that was silently accepted now fails to compile:
 - reading a member through an **unbounded** type parameter;
 - a member that no bound declares;
-- two modules in one folder declaring the same type name, when building for C# or PHP.
+- two modules in one folder declaring the same type name, when building for C# or PHP;
+- an imported module redeclaring a core type (`class Error`), which was refused only in the entry file.
 
 **For consumers of the output.**
 - **C# and PHP:**
@@ -313,6 +318,13 @@ Some code that was silently accepted now fails to compile:
   - C#: an extension that shares its name with a value, type or function of its module is declared under its
     signature name (`twice__i32`); one that differs from another only by receiver stays an overload.
   - PHP: module lets are static properties (`DiskModule::$x`), no more `global $x;`.
+  - C#: two overloads of one module that a single call could both apply to get signature link names
+    (`show__string`) whether or not a call needs them — a module's text no longer depends on who imports it.
+- **TS and Python:** a file that binds one name twice (its own and an import's, or two imports') imports the
+  second under an alias, `import { twice as twice$m2 }` (Python `twice__m2`). Python used to rebind it silently.
+- **Every target:** a module's emitted text depends only on the module, what it imports, the target and the config
+  (D16's R1), so a shared module is the same file whichever root reaches it. The one exception is an attribute
+  record: emitted when any root of the build queries it.
   - Consumer impact we know of: MintPlayer.AI's `PolyglotProgram.*` calls and `Pg*` types move to namespaces
     (about 23 files); Mercator can drop the #95 per-case factories.
 - **TS, Python and PHP std files, and the C# prelude,** live in the shared directory: the output template's leading

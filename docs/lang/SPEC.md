@@ -745,7 +745,9 @@ extern attribute JsonProp(name: string) {
 
 - **Tier 2 is fully inside §9 faithfulness**: every `Meta` query resolves **at transpile time** and lowers
   to inline constants — no metadata file, no table, no reflection, identical on all four targets, and an
-  attached-but-unqueried attribute emits **zero** runtime output. No capability is involved (the compiler
+  attached-but-unqueried attribute emits **zero** runtime output — "queried" meaning by any root of the build: a
+  multi-file build compiles its roots together (P43 D14(c)), and a module two roots share is one file, so it carries
+  the records any of them queries. No capability is involved (the compiler
   both writes and reads the data), so it works on every target unconditionally. Queries are exact-type,
   definition-site lookups yielding a fresh value per evaluation — no inherited-attribute walk. Attribute
   types cannot be constructed directly. `Meta.member<T, A>("m")` on a member that `T` **inherits** (declared by a
@@ -1629,7 +1631,8 @@ list covers the ones the output calls and the common names — a user function n
 still a PHP fatal (rename it). On C#, a user `_` is respelled `__u` (`identifiers.renames`):
 the output writes a dropped value as the discard `_ = …`, which a variable named `_` would capture. A user type
 may not reuse a **core type** name (`Error`, `Iterable`, `Array`, `Option`, `INumber`): std code relies on them
-(*'Error' redeclares the std core type 'Error'*). A respelled name is part of that target's public surface —
+(*'Error' redeclares the std core type 'Error'*) — in any module, since every module sees the core types (P43 D16,
+R3; before P43 only the entry was checked). A respelled name is part of that target's public surface —
 pick another name for an exported API.
 
 **Resolution** (PRD §4.5, PLAN P12): `std.*` resolves from the compiler's embedded registry; other
@@ -1653,7 +1656,8 @@ sees — so declaring a name the module also imports, importing one name from tw
 whole-module imports both bring is a compile error, reported at that declaration, import or use (a collision is
 an error, never a silent pick). A local still shadows a module value of its name. Functions stay overload sets: a
 call considers the overloads its module sees, and two functions of one signature conflict only in a module that
-sees both. A std module that another std module links is not seen by a user module that does not import it
+sees both. Extensions likewise: two modules may each declare `i32.twice`, a call binds the one its module sees,
+and the two are a duplicate only in a module that sees both. A std module that another std module links is not seen by a user module that does not import it
 (`std.io` links `std.binary`), so it does not take its names away from the program. Whether a target can print two
 declarations of one name is a target fact (manifest `namespaceGranularity`): every TypeScript and Python file is
 its own namespace, so each `Shape` lands in its module's file, and a file that would have to print two of them
@@ -1681,7 +1685,12 @@ imported there too. A name with **no runtime binding** on a target is never impo
 r7; manifest `typeOnlyImports` / `unboundImports`): TS imports a union or interface with `import type { … }`
 and drops a union case's name (cases are constructed inline), Python drops a union's and its cases' names
 (tagged dicts) but imports an interface (an ABC); C# and PHP import no names. Importing one used to fail at run
-time (Python `ImportError`, Node "does not provide an export named"). Renaming (`as`) and namespace (`* as ns`) imports are refused (PRD §3.B, #39e). `expect`/`actual` (target-gated capabilities) and `extern` (the FFI hatch) are implemented as
+time (Python `ImportError`, Node "does not provide an export named"). On a target whose every file is one namespace
+(TS, Python), an imported function or extension name that another binding of the file shares — its own overload, or
+the same name from a second module — is imported under an alias in the OUTPUT (`import { twice as twice$m2 }`,
+Python `twice__m2`) and the file's calls name the alias (P43 D16, R2: the importer resolves the clash, so the
+imported module's text never depends on who imports it). Renaming (`as`) and namespace (`* as ns`) imports in the
+SOURCE are refused (PRD §3.B, #39e). `expect`/`actual` (target-gated capabilities) and `extern` (the FFI hatch) are implemented as
 of P7.
 
 **Std module files (P42 D21).** On a target where every emitted file carries its own prelude (TypeScript,

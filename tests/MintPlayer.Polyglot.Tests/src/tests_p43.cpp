@@ -889,6 +889,27 @@ void slice14CompileMany() {
                   std::string("P43 slice 14 (D14c): ") + roots[i].path + " reports its own prelude reach on " + t);
         }
     }
+    // L3 (the build-level exception to R1): an attribute record is materialized when ANY root queries it. Root b
+    // only constructs a Line, root a queries Line's Code attributes; b comes first, so b's result emits the shared
+    // module — which must hold `Code` for a's query (compiled alone, b would have emitted it without).
+    {
+        MapModuleResolver attrs({{"./m", "attribute Code(n: i32)\nunion DxfValue {\n  Int(n: i32),\n  Real(f: f64)\n}\n"
+                                         "class Line {\n  [Code(70)] var flags: i32 = 4\n}\n"}});
+        const std::vector<RootSource> pair = {
+            {"b.pg", "import { Line } from \"./m\"\nfn main() {\n  print(Line().flags)\n}\n"},
+            {"a.pg", "import { Line, Code, DxfValue } from \"./m\"\nfn main() {\n"
+                     "  print(Meta.members<Line, Code, DxfValue>().count)\n}\n"},
+        };
+        LibConfig l{{"io"}};
+        l.sharedPrelude = true;
+        const std::vector<EmitResult> got = compileMany(pair, findTarget("typescript"), &attrs, l);
+        const std::string m = got.size() == 2 && got[0].ok ? moduleCode(got[0], "m") : std::string();
+        const bool holds = m.find("class Code") != std::string::npos;
+        check(holds, "P43 slice 14 (L3): the shared module emitted for a non-querying root holds the record another "
+                     "root's query constructs" +
+                         (holds ? std::string() : got.size() == 2 ? "\n" + m : std::string(" (no shared compile)")));
+    }
+
     // An error anywhere: no sharing (empty), so the host compiles each root alone and reports exactly.
     const std::vector<RootSource> broken = {
         {"a.pg", "import { spanOf } from \"./geo\"\nfn main() {\n  print(spanOf(1))\n}\n"},
