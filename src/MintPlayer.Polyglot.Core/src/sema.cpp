@@ -9,7 +9,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <map>
 #include <set>
+#include <utility>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -315,7 +317,6 @@ struct FnSig {
     SourcePos pos;                    // the declaration (its file id = its module: D16 overload visibility)
     std::string mangled;               // the declaration's per-module mangled name (FunctionDecl::mangledName)
     std::string linkName;              // the declaration's link name (FunctionDecl::linkName)
-    std::string uniqueName;            // the declaration's unique name (FunctionDecl::uniqueName)
     bool prelude = false;              // a std/prelude declaration (not part of the user's one-scope link)
 };
 
@@ -671,42 +672,43 @@ private:
         return true;
     }
 
-    // C# links every module's free functions into one class and resolves overloads natively. That agrees with
-    // sema only when sema's choice is the ONLY applicable same-named declaration at every call: C# prefers an
-    // exactly inferred generic over a conversion (`show<T>(Disk)` beats `show(Shape)`), and sees overloads of
-    // modules the caller never imported. A name with such a call gets signature link names on all of its
-    // declarations (`show__Shape`, `show__T`); every other name keeps its plain name — a library's C# API no
-    // longer changes because an unrelated module declares the same name with a different signature.
+    // C# puts a module's free functions into the module's class (P43 D18) and resolves overloads natively. A call
+    // names that class, so C# sees exactly the declaring module's overloads — which agrees with sema only when
+    // sema's choice is the ONLY applicable same-named declaration of that module: C# prefers an exactly inferred
+    // generic over a conversion (`show<T>(Disk)` beats `show(Shape)`). A name with such a call gets signature link
+    // names on all of that module's declarations of it (`show__Shape`, `show__T`); every other name keeps its plain
+    // name — another module declaring the same name never changes a library's C# API.
     void assignLinkNames(CompilationUnit& u) {
-        std::set<std::string> clash;
+        std::set<std::pair<std::string, int>> clash; // (name, declaring file)
         for (const auto& cs : callSites_) {
             auto f = fns_.find(cs.name);
-            if (f == fns_.end() || clash.count(cs.name)) continue;
+            const int file = cs.chosen.fileId;
+            if (f == fns_.end() || clash.count({cs.name, file})) continue;
             int applicable = 0;
             for (const auto& sig : f->second)
-                if (!sig.prelude && mayApply(sig, cs.args)) ++applicable;
-            if (applicable > 1) clash.insert(cs.name);
+                if (!sig.prelude && sig.pos.fileId == file && mayApply(sig, cs.args)) ++applicable;
+            if (applicable > 1) clash.insert({cs.name, file});
         }
         // P40 review r5 #13: declarations alone can clash too — two that C# sees as ONE signature (CS0111) whether or
         // not anything calls them: type parameters differing only in name (`same<T>(T)` / `same<U>(U)`) and reference
         // types differing only in nullability (`describe(string)` / `describe(string?)`). A lone declaration, or two
         // with different C# signatures, keeps its plain name (round 4's e4/e4m).
         {
-            std::unordered_map<std::string, std::set<std::string>> sigsByName;
+            std::map<std::pair<std::string, int>, std::set<std::string>> sigsByName; // per (name, declaring file)
             for (const auto& fn : u.functions) {
                 if (fn.originModule == "<prelude>" || !fn.actualTarget.empty() || fn.isExpect) continue;
                 std::vector<std::string> gen;
                 for (const auto& g : fn.generics) gen.push_back(g.name);
                 std::string key = std::to_string(gen.size()) + "(";
                 for (const auto& p : fn.params) key += erasedCsType(p.type, gen) + ",";
-                if (!sigsByName[fn.name].insert(key).second) clash.insert(fn.name);
+                if (!sigsByName[{fn.name, fn.pos.fileId}].insert(key).second) clash.insert({fn.name, fn.pos.fileId});
             }
         }
         std::unordered_map<std::string, std::string> byPos; // declaration position -> its link name
         auto key = [](const SourcePos& p) { return std::to_string(p.fileId) + ":" + std::to_string(p.line) + ":" + std::to_string(p.col); };
         for (auto& fn : u.functions) {
             std::vector<TypeRef> ps; for (const auto& p : fn.params) ps.push_back(p.type);
-            fn.linkName = clash.count(fn.name) ? mangleFn(fn.name, ps, true) : fn.name;
+            fn.linkName = clash.count({fn.name, fn.pos.fileId}) ? mangleFn(fn.name, ps, true) : fn.name;
             byPos[key(fn.pos)] = fn.linkName;
         }
         for (auto& [name, set] : fns_)
@@ -1817,23 +1819,18 @@ private:
         }
         // Assign per-target names: an overloaded function mangles its params. P40 review r3 (part 2): the overload
         // set is the one the DECLARING module sees (its own + imported declarations, D16) — a library's exported
-        // name must not change because an unrelated module declares the same name. The unique name (PHP, one
-        // function namespace, no overloading) is the mangled one whenever the program declares the name twice.
-        // The link name (C#, one shared class WITH native overloading) starts as the plain name and is mangled
-        // only on a real clash, decided once every call is resolved (assignLinkNames, review r4 #12/#13).
-        std::unordered_map<std::string, std::set<std::string>> userOrigins; // name -> user modules declaring it
-        for (const auto& fn : u.functions)
-            if (fn.actualTarget.empty() && fn.originModule != "<prelude>") userOrigins[fn.name].insert(fn.originModule);
+        // name must not change because an unrelated module declares the same name. The link name (C#, a module
+        // class WITH native overloading) starts as the plain name and is mangled only on a real clash, decided once
+        // every call is resolved (assignLinkNames, review r4 #12/#13). P43 D18: every module-scoped target puts a
+        // module's functions in that module's class, so no name has to be unique across the program.
         auto samePos = [](const SourcePos& a, const SourcePos& b) {
             return a.line == b.line && a.col == b.col && a.fileId == b.fileId;
         };
         for (auto& fn : u.functions) {
             std::vector<TypeRef> ps; for (const auto& p : fn.params) ps.push_back(p.type);
-            const bool crossModule = userOrigins[fn.name].size() > 1;
             fn.linkName = fn.name;
             if (!fn.actualTarget.empty()) { // an actual reuses its expect's names
                 fn.mangledName = fn.name;
-                fn.uniqueName = crossModule ? mangleFn(fn.name, ps, true) : fn.name;
                 continue;
             }
             auto& set = fns_[fn.name];
@@ -1843,9 +1840,8 @@ private:
                     modules_->visible(fn.pos.fileId, sig.pos.fileId, fn.name))
                     ++visible;
             fn.mangledName = mangleFn(fn.name, ps, visible > 1);
-            fn.uniqueName = crossModule ? mangleFn(fn.name, ps, true) : fn.mangledName;
             for (auto& sig : set)
-                if (samePos(sig.pos, fn.pos)) { sig.mangled = fn.mangledName; sig.linkName = fn.linkName; sig.uniqueName = fn.uniqueName; }
+                if (samePos(sig.pos, fn.pos)) { sig.mangled = fn.mangledName; sig.linkName = fn.linkName; }
         }
         for (const auto& v : u.values) {
             if (values_.count(v.name)) diags_.error(v.pos, "duplicate top-level '" + v.name + "'");
@@ -5073,7 +5069,10 @@ private:
         auto v = values_.find(e.text);
         if (v != values_.end()) {
             if (auto it = valueDefId_.find(e.text); it != valueDefId_.end()) recordRef(e.pos, e.text, it->second);
-            if (auto dp = valueDeclPos_.find(e.text); dp != valueDeclPos_.end()) checkInitOrder(dp->second, e.text, e.pos);
+            if (auto dp = valueDeclPos_.find(e.text); dp != valueDeclPos_.end()) {
+                checkInitOrder(dp->second, e.text, e.pos);
+                e.declFile = dp->second.fileId; // P43 D18: read through its module's class
+            }
             e.liveModuleRead = lambdaDepth_ > 0; // r5 (part 2): read when the lambda runs, not when it is made
             return v->second;
         }
@@ -5134,7 +5133,7 @@ private:
         e.fnRef = true;
         e.overloadName = sig.mangled.empty() ? e.text : sig.mangled;
         e.linkName = sig.linkName;     // provisional, like a call's: assignLinkNames rewrites it (review r5 #14)
-        e.uniqueName = sig.uniqueName; // review r5 #14: PHP names the function by its unique name
+        e.declFile = sig.pos.fileId;   // P43 D18: named through its module's class
         fnRefSites_.push_back({&e, sig.pos});
         TypeRef ft; ft.kind = TypeRef::Kind::Function;
         ft.args = sig.params;
@@ -5469,6 +5468,7 @@ private:
         c->narrowedNonNull = x.narrowedNonNull;
         c->callStable = x.callStable;
         c->liveModuleRead = x.liveModuleRead;
+        c->declFile = x.declFile; // P43 D18: a re-read module value goes through the same class
         c->castType = x.castType;
         c->staticOwner = x.staticOwner;
         c->viaBound = x.viaBound; // P43 D10: a re-read receiver routes through the same bound
@@ -6659,7 +6659,7 @@ private:
             e.lhs->type = ft;
             noteFunctionValueRun(*e.lhs, name, e.pos); // review r6 #4: the call runs the lambda the local holds
             // P40 review r6: a local that shadows a top-level function of the same name is called through its
-            // VALUE — lowering otherwise took the name for the free function (C# `PolyglotProgram.f()`).
+            // VALUE — lowering otherwise took the name for the free function (C# `MainModule.f()`).
             if (fns_.count(name)) e.calleeIsField = true;
             return callFunctionValue(ft, argTypes, e, "'" + name + "'");
         }
@@ -6770,8 +6770,8 @@ private:
             checkNumericBounds(chosen->numericParams, chosen->generics, chosen->params, argTypes, "'" + name + "'", e.pos);
             checkGenericBounds(chosen->boundSpecs, chosen->generics, chosen->params, argTypes, "'" + name + "'", e.pos);
             e.overloadName = chosen->mangled.empty() ? name : chosen->mangled; // the declaring module's name for it
-            e.uniqueName = chosen->uniqueName;
             e.linkName = chosen->linkName; // provisional: assignLinkNames rewrites it once every call is resolved
+            e.declFile = chosen->pos.fileId; // P43 D18: called through its module's class
             callSites_.push_back({&e, name, argTypes, chosen->pos});
             noteDirectCall(fnBodyKey(chosen->pos), name, e.pos); // review r4 (part 2): the through-call gap
             callBodyKey_[&e] = fnBodyKey(chosen->pos);           // review r7: the lambdas it returns

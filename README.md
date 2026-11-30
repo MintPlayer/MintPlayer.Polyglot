@@ -228,7 +228,7 @@ folder. Both files are UTF-8, whatever the system code page. The MSBuild package
 transpile, and it transpiles before the SDK hashes `@(Compile)`, so deleting a `.pg` recompiles even when
 every other generated file is unchanged.
 
-### Target options — namespaces, wrapper class, accessibility
+### Target options — namespaces, module classes, accessibility
 
 Each target plugin declares the options it accepts; you set them per target under `targetOptions`, at the
 project level and/or on an `include` rule (the rule's values override the project's for the files it
@@ -238,23 +238,29 @@ matches), or with `--target-option <target>.<name>=<value>` (which wins over bot
 {
   "targets": ["csharp", "php"],
   "targetOptions": {
-    "csharp": { "namespace": "MyCompany.Strings", "class": "StringsApi", "access": "public" },
+    "csharp": { "namespace": "MyCompany.Strings", "access": "public" },
     "php":    { "namespace": "MyCompany\\Strings" }
-  },
-  "include": [
-    { "pattern": "geometry/*.pg", "output": "gen/%(Filename)",
-      "targetOptions": { "csharp": { "namespace": "MyCompany.Geometry" } } }
-  ]
+  }
 }
 ```
 
+**C# and PHP: the directory is the namespace, the file is the class.** A module's namespace is the root
+`namespace` option plus its folder below the `pgconfig.json`, each folder PascalCased (`geometry/shapes.pg` →
+`MyCompany.Strings.Geometry`; a dotted folder name gives several segments). Its functions and `let`s live in a
+static class named after the file: `shapes.pg` → `ShapesModule` (C# `static partial class`, PHP `final class`
+with static members). Records, classes, interfaces and enums are members of the namespace itself. So two modules
+may each declare a `Point` or a `helper` in different folders; in one folder, two `Point`s — or a type spelled
+like a child folder's namespace on C# — are refused, naming both files. Calls into another namespace are fully
+qualified (`global::MyCompany.Strings.Geometry.ShapesModule.area(…)`, `\MyCompany\Strings\Geometry\ShapesModule::area(…)`),
+never a `using`, so a same-named type of another folder can never be picked up by mistake. A module outside the
+`pgconfig.json` directory, or a folder name that is not an identifier, is refused.
+
 | Option | Default | Effect |
 |---|---|---|
-| `csharp.namespace` | *(none)* | wraps each file in a file-scoped `namespace X;` — two libraries built from `.pg` no longer collide on `PolyglotProgram` / `Option<T>` (CS0433) |
-| `csharp.class` | `PolyglotProgram` | the static class holding top-level functions and globals; emitted only when it has members, and its name is reserved as an identifier |
-| `csharp.access` | *(C# default, `internal`)* | `public` exposes the generated types and wrapper across assemblies (runtime helpers such as `print` stay `internal`) |
+| `csharp.namespace` | *(none)* | the root namespace: each file gets a file-scoped `namespace X[.Folder…];` — two libraries built from `.pg` no longer collide on `Option<T>` (CS0433) |
+| `csharp.access` | *(C# default, `internal`)* | `public` exposes the generated types and module classes across assemblies (runtime helpers such as `print` stay `internal`) |
 | `csharp.entryPoint` | `true` | `false` drops the `static void Main()` an entry file (one declaring `fn main`) otherwise gets — for an app that owns its entry point: its own `Main` (CS0017) or top-level statements (CS7022) calls `main()` itself |
-| `php.namespace` | *(none)* | `namespace X;` right after `<?php`, so two libraries may define the same function names |
+| `php.namespace` | *(none)* | the root namespace: `namespace X[\Folder…];` right after `<?php`, so two libraries may define the same names |
 
 An unknown option, an unknown target, or a value that fails the option's pattern is refused up front. A
 namespace or class must agree across files that import each other (and across the roots of one C# project
@@ -334,13 +340,12 @@ The `.pg` sources are registered as `Watch` items, so **`dotnet watch build|run`
 `.pg` edit** — which is also the watch story inside Visual Studio for .NET hosts (opt out with
 `Watch="false"` metadata or `PolyglotWatch=false`). The end-to-end gate is `tests/msbuild/run-nuget.ps1`.
 
-The C# [target options](#target-options--namespaces-wrapper-class-accessibility) are also MSBuild
+The C# [target options](#target-options--namespaces-module-classes-accessibility) are also MSBuild
 properties, which win over the project's `pgconfig.json`:
 
 ```xml
 <PropertyGroup>
   <PolyglotNamespace>MyCompany.Strings</PolyglotNamespace> <!-- csharp.namespace -->
-  <PolyglotClass>StringsApi</PolyglotClass>                <!-- csharp.class -->
   <PolyglotAccess>public</PolyglotAccess>                  <!-- csharp.access -->
   <PolyglotEntryPoint>false</PolyglotEntryPoint>           <!-- csharp.entryPoint -->
 </PropertyGroup>
@@ -394,12 +399,13 @@ The emitted C# needs **C# 11 and a .NET 8 BCL** (`std.collections` `Map<K, V>` n
 `OrderedDictionary<K, V>`); the `tests/floor` gate compiles the whole conformance corpus at that floor with
 `Nullable` and `TreatWarningsAsErrors`.
 
-`csharp.class` renames only the top-level wrapper. Your own `extension` functions live in a separate static
-class, `PolyglotExtensions`, in the same namespace, with the same `csharp.access`. The `std` guards
-(`_pg_string__charAt`, `_pg_string__split`, …) are plain `internal static` methods of the wrapper class, called as
-`PolyglotProgram._pg_string__charAt(s, 1)`; they are not `this string` extensions, so an assembly you grant
-`InternalsVisibleTo` sees nothing new on `string`. Give each library its own `csharp.namespace` and these
-helpers never meet.
+Your own `extension` functions are static methods of their module's class, declared with `this` (so C# code
+can call them as extensions after a `using static`) and called from generated code as plain static calls
+(`ShapesModule.area(s)`), so an extension of another folder can never be bound by mistake. The `std` functions and
+guards (`print`, `_pg_string__charAt`, …) are `internal static` methods of one class, `PolyglotStd`, in the root
+namespace, called as `PolyglotStd._pg_string__charAt(s, 1)`; they are not `this string` extensions, so an
+assembly you grant `InternalsVisibleTo` sees nothing new on `string`. Give each library its own
+`csharp.namespace` and these helpers never meet.
 
 ## Testing & code coverage
 

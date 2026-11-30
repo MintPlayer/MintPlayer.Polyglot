@@ -168,7 +168,9 @@ public:
                 claimFreeName(fn, "the extension '" + key + "'", e.pos);
                 extEmitName_[key] = fn;
                 freeFns_.insert(fn);
+                freeFnFile_[fn] = e.pos.fileId; // P43 D18
             }
+        for (const auto& e : unit.extensions) extFile_[extensionKey(e)] = e.pos.fileId; // P43 D18
         // P40 review r6 (part 2): where an extension is a free function in the module scope (TS/Python/PHP), a user
         // extension whose name is also another extension's (`i32.twice` and `string.twice`) or a top-level
         // function's, value's or type's (`let twice = 7`) would be a second declaration of that one name (TS
@@ -220,6 +222,7 @@ public:
                 if (isStatic) staticRedirect_[c.name + "." + mem.name] = fn;
                 else instanceRedirect_[c.name + "." + mem.name] = {fn, &mem.params};
                 freeFns_.insert(fn);
+                freeFnFile_[fn] = c.pos.fileId; // P43 D18: a member of the class's module
             }
         }
         for (const auto& fn : unit.functions) freeFns_.insert(fn.name); // top-level fns -> C# qualifies as Program.fn
@@ -482,6 +485,7 @@ public:
         // Top-level global names — the set a function or member body may reference from an outer scope
         // (PHP `global $x;`). A member, because the record/class loops below lower methods before the
         // globals themselves are lowered.
+        // (P43 D18: on a module-layout target, stampModuleClasses drops the values whose module has a class.)
         for (const auto& v : unit.values) moduleGlobals_.insert(v.name);
         for (const auto& e : unit.enums) {
             ir::Enum ie;
@@ -568,10 +572,10 @@ public:
             const auto en = extEmitName_.find(extKey);
             const bool stdGuard = en != extEmitName_.end(); // P40 review B10: a plain free function, not an extension
             if (stdGuard) { f.name = en->second; f.mangledName = en->second; }
-            // r6: a shared name — the free-function targets declare it under its own name (`decl.emitName`,
-            // `decl.uniqueName`); `decl.name` stays the extension method's name
+            // r6: a shared name — the free-function targets declare it under its own name (`decl.emitName`);
+            // `decl.name` stays the extension method's name
             if (auto fr = extFreeName_.find(extKey); fr != extFreeName_.end())
-                f.mangledName = f.uniqueName = fr->second;
+                f.mangledName = fr->second;
             f.isExtension = !stdGuard;
             f.generics = generics(ext.generics);
             f.returnType = ext.returnType;
@@ -639,7 +643,6 @@ public:
             f.name = fn.name;
             f.mangledName = fn.mangledName.empty() ? fn.name : fn.mangledName;
             f.linkName = fn.linkName.empty() ? fn.name : fn.linkName;
-            f.uniqueName = fn.uniqueName.empty() ? f.mangledName : fn.uniqueName;
             f.actualTarget = fn.actualTarget;
             f.generics = generics(fn.generics);
             f.returnType = fn.returnType;
@@ -757,6 +760,13 @@ private:
     struct InstanceRedirect { std::string fn; const std::vector<Param>* params = nullptr; };
     std::unordered_map<std::string, InstanceRedirect> instanceRedirect_; // "Type.member" -> free fn (extern instance method with a body)
     std::unordered_set<std::string> freeFns_;                                     // top-level function names
+    // P43 D18: the declaring file of each extension ("Recv.method") and of each synthesized free function (a std
+    // guard, an extern member with a .pg body) — what a call through the module's class names.
+    std::unordered_map<std::string, int> extFile_;
+    std::unordered_map<std::string, int> freeFnFile_;    int freeFnFile(const std::string& fn) const {
+        auto it = freeFnFile_.find(fn);
+        return it == freeFnFile_.end() ? 0 : it->second;
+    }
     std::unordered_set<std::string> typeNames_;
     std::unordered_set<std::string> recordNames_;                    // user records (structural `==`)
     std::unordered_map<std::string, const RecordDecl*> records_;     // record name -> decl (field order for `with`)
@@ -1226,7 +1236,7 @@ private:
                     ref->isFree = true;
                     ref->mangledCallee = e.overloadName.empty() ? e.text : e.overloadName;
                     ref->linkCallee = e.linkName;
-                    ref->uniqueCallee = e.uniqueName; // review r5 #14: PHP names it by its unique name too
+                    ref->declFile = e.declFile;       // P43 D18
                     return ref;
                 }
                 if (auto u = caseUnion_.find(e.text); u != caseUnion_.end()) // bare payload-free union case
@@ -1240,6 +1250,7 @@ private:
                 {
                     auto v = std::make_unique<ir::Var>(e.pos, e.type, e.text);
                     v->liveModuleRead = e.liveModuleRead; // r5 (part 2)
+                    v->declFile = e.declFile;             // P43 D18: a module value
                     return v;
                 }
             case ExprKind::This: {
@@ -1408,6 +1419,7 @@ private:
                             auto call = std::make_unique<ir::Call>(e.pos, e.type, rd->second, /*isPrint=*/false);
                             call->isFree = true;
                             call->mangledCallee = rd->second;
+                            call->declFile = freeFnFile(rd->second); // P43 D18
                             for (const auto& a : e.args) call->args.push_back(expr(*a));
                             return call;
                         }
@@ -1432,6 +1444,7 @@ private:
                             auto call = std::make_unique<ir::Call>(e.pos, e.type, rd->fn, /*isPrint=*/false);
                             call->isFree = true;
                             call->mangledCallee = rd->fn;
+                            call->declFile = freeFnFile(rd->fn); // P43 D18
                             call->args.push_back(expr(*e.lhs->lhs));
                             for (const auto& a : e.args) call->args.push_back(expr(*a));
                             if (rd->params) appendDefaults(*rd->params, e.args.size(), call->args);
@@ -1444,6 +1457,7 @@ private:
                             auto call = std::make_unique<ir::Call>(e.pos, e.type, en->second, /*isPrint=*/false);
                             call->isFree = true;
                             call->mangledCallee = en->second;
+                            call->declFile = freeFnFile(en->second); // P43 D18
                             call->args.push_back(expr(*e.lhs->lhs));
                             for (const auto& a : e.args) call->args.push_back(expr(*a));
                             if (auto p = extParams_.find(extKey); p != extParams_.end())
@@ -1453,6 +1467,7 @@ private:
                     auto mc = std::make_unique<ir::MethodCall>(e.pos, e.type, expr(*e.lhs->lhs), e.lhs->text);
                     if (isExt) {
                         mc->isExtension = true;
+                        if (auto f = extFile_.find(extKey); f != extFile_.end()) mc->declFile = f->second; // P43 D18
                         if (auto en = extEmitName_.find(extKey); en != extEmitName_.end()) mc->method = en->second;
                         if (auto fr = extFreeName_.find(extKey); fr != extFreeName_.end()) mc->freeName = fr->second;
                     }
@@ -1501,9 +1516,9 @@ private:
                 }
                 auto call = std::make_unique<ir::Call>(e.pos, e.type, callee, /*isPrint=*/false); // print is now std.io.print, a normal free fn
                 call->isFree = freeFns_.count(callee) > 0; // a top-level fn (vs a function-valued local)
+                if (call->isFree) call->declFile = e.declFile; // P43 D18
                 call->mangledCallee = e.overloadName.empty() ? callee : e.overloadName; // TS overload target
-                call->linkCallee = e.linkName; // C#: the one-scope link name (P40 review r3 2(e))
-                call->uniqueCallee = e.uniqueName; // PHP: the one-scope unique name (P40 review r4 #13)
+                call->linkCallee = e.linkName; // C#: the module class's link name (P40 review r3 2(e))
                 call->typeArgs = e.typeArgs; // P40 A4: explicit `f<T>(…)` survives (C# CS0411 otherwise)
                 for (const auto& a : e.args) call->args.push_back(expr(*a));
                 return call;
@@ -2457,7 +2472,7 @@ struct ScopeLegalizer {
                 auto& c = static_cast<ir::Call&>(*e);
                 if (!c.isFree && !c.calleeExpr && !c.callee.empty())
                     if (std::string r = resolve(c.callee); !r.empty() && r != c.callee) {
-                        for (std::string* n : {&c.mangledCallee, &c.linkCallee, &c.uniqueCallee})
+                        for (std::string* n : {&c.mangledCallee, &c.linkCallee})
                             if (*n == c.callee) *n = r;
                         c.callee = r;
                     }

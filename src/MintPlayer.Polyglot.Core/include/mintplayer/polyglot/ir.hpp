@@ -92,6 +92,10 @@ struct Var : Expr { // reference to a local or parameter
     // must see the value as it is then; a target whose closures capture by value at creation (PHP arrow fns)
     // reads it live through `node.liveModuleRead` (PHP `$GLOBALS['x']`). Elsewhere a plain name already is.
     bool liveModuleRead = false;
+    // P43 D18: a read of a MODULE value — the file of the module declaring it (`node.moduleClass` spells that
+    // module's class on a target with a module layout). 0 = a local or a parameter.
+    int declFile = 0;
+    std::string moduleClass; // stamped from declFile before emit (stampModuleClasses); empty = none
     Var(SourcePos p, Type t, std::string n) : Expr(ExprKind::Var, p, std::move(t)), name(std::move(n)) {}
 };
 struct This : Expr {
@@ -201,9 +205,12 @@ struct Call : Expr { // resolved direct call; `isPrint` marks the `print` intrin
     std::string callee;        // source name — C# uses this (native overloading)
     std::string mangledCallee; // resolved overload's per-target name — TS uses this (== callee if unique)
     std::string linkCallee;    // P40 review r3 2(e): the resolved overload's link name (C#); empty = callee
-    std::string uniqueCallee;  // P40 review r4 #13: the resolved overload's unique name (PHP); empty = callee
     bool isPrint = false;
     bool isFree = false;       // a top-level free function (C# qualifies as `Program.callee`); not a local value
+    // P43 D18: a free call or reference — the file of the module declaring the callee; `node.moduleClass` spells
+    // that module's class on a target with a module layout. 0 = none.
+    int declFile = 0;
+    std::string moduleClass; // stamped from declFile before emit (stampModuleClasses); empty = none
     // P40 review r4 item 20: a REFERENCE to the function as a value (`apply(five)`), not a call — no args; rules
     // read `node.isRef` (C#/TS/Python print the resolved name, PHP the first-class callable `five(...)`).
     bool isRef = false;
@@ -225,6 +232,10 @@ struct MethodCall : Expr { // `object.method(args)` — or a static call `Type.m
     // another extension or by a top-level function, value or type — on a target where an extension is a free
     // function in the module scope (TS/Python/PHP) both would be one name. Empty = `method`.
     std::string freeName;
+    // P43 D18: an extension call — the file of the module declaring the extension; `node.moduleClass` spells that
+    // module's class on a target with a module layout (C# calls it statically through it). 0 = none.
+    int declFile = 0;
+    std::string moduleClass; // stamped from declFile before emit (stampModuleClasses); empty = none
     MethodCall(SourcePos p, Type t, ExprPtr o, std::string m)
         : Expr(ExprKind::MethodCall, p, std::move(t)), object(std::move(o)), method(std::move(m)) {}
 };
@@ -574,8 +585,7 @@ struct Function {
     int tempsUsed = 0; // P41 D1/D2: this body's lowering-temp count (see the BODY NODES comment above Module)
     std::string name;
     std::string mangledName; // per-target emitted name (TS); == name unless overloaded. C# uses `name`.
-    std::string linkName;    // P40 review r3 2(e): the name in a one-scope link with overloading (C#); see FunctionDecl
-    std::string uniqueName;  // P40 review r4 #13: the name in a one-scope link without overloading (PHP)
+    std::string linkName;    // P40 review r3 2(e): the name in a module class with native overloading (C#); see FunctionDecl
     std::vector<GenericParam> generics;
     std::vector<Param> params;
     Type returnType;
@@ -833,6 +843,21 @@ struct Module {
     // IO-free). When set, an origin path is emitted RELATIVE to it, so committed origin-info output is
     // identical across checkouts. Empty, or a path on a different root (another drive), = absolute.
     std::string originBaseDir;
+    // P43 D18 (a target with a `moduleLayout`, else all empty): this file's namespace, spelled with the target's
+    // separator ("" = the global namespace), and the class its module-level functions and values live in, as a
+    // declaration key (`ColorModule` keyed with the module's file id — finishEmit qualifies or strips it).
+    // `moduleClassByFile` names every module's class the same way, by file id, for the calls and reads that reach
+    // into another module; the prelude-origin declarations map to the manifest's `preludeClass` ("" = free).
+    std::string moduleNamespace;
+    std::string moduleClass;
+    std::map<int, std::string> moduleClassByFile;
+    // P43 D18: a file outside the root namespace — the std types (root namespace, D12) by their qualified name
+    // (`Root<sep>BinaryReader`), for a target whose unqualified class names never reach an enclosing namespace
+    // (PHP: `use Root\BinaryReader;`). A std type is never keyed, so finishEmit cannot qualify it.
+    std::vector<std::string> stdTypeImports;
+    // P43 D18: this file is a std module's own file (`std.io`), whose class two separately built projects may both
+    // emit into one namespace — so a target guards its declaration like it guards the prelude's functions.
+    bool moduleIsStd = false;
 };
 
 // A stable, deterministic textual dump of the typed IR (for inspection and the P4 gate).

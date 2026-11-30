@@ -95,7 +95,7 @@ void run_p40_strings() {
                   "entry imports");
             EmitResult csAt = compileStd(at, findTarget("csharp"));
             check(csAt.ok && has(csAt.code, "internal static string _pg_string__charAt(string self, int index)") &&
-                      has(csAt.code, "PolyglotProgram._pg_string__charAt(s, 1)") && !has(csAt.code, "this string") &&
+                      has(csAt.code, "PolyglotStd._pg_string__charAt(s, 1)") && !has(csAt.code, "this string") &&
                       !has(csAt.code, "PolyglotExtensions"),
                   "P40 review B10: C# emits the guard as a plain internal static method, not a `this string` "
                   "extension an InternalsVisibleTo assembly would see on every string");
@@ -204,21 +204,29 @@ void run_p40_strings() {
                 // P40 review r3: names mangle per DECLARING module — ai sees one `check`, so it keeps `check`.
                 check(ok.ok && has(ok.code, "check(5)") && !has(ok.code, "check$i32") && has(ok.code, "check$string(\"01\")"),
                       "A8: an imported overload competes with the module's own (per-module mangling)");
-                // C# links every module into one class. Review r4 #13: a name declared by two modules keeps its plain
-                // name when no call could bind both (`check("x")` can never take ai's `check(i32)`)…
+                // C# puts each module's functions in its own class (P43 D18). Review r4 #13: a name declared by two
+                // modules keeps its plain name (`check("x")` names the entry's class, never ai's `check(i32)`)…
                 EmitResult cs = compile(leak.substr(0, leak.find("fn main")) + "fn main() { let b = check(\"x\") }\n",
                                         findTarget("csharp"), &res);
-                check(cs.ok && has(cs.code, "PolyglotProgram.check(\"x\")") && has(cs.code, "bool check(string") &&
+                check(cs.ok && has(cs.code, "MainModule.check(\"x\")") && has(cs.code, "bool check(string") &&
                           !has(cs.code, "check__"),
                       "r4 #13: C# keeps a cross-module name plain without a real clash");
-                // …and takes `__`-joined signature link names on a real clash (r3 2(e): show<T> vs ai's show(i32)).
+                // …and so does a generic beside another MODULE's specific overload: the call names its class, so C#
+                // sees only that module's declarations (r3 2(e) clashed only while every module shared one class).
                 MapModuleResolver res2{{"./ai", "fn show(n: i32): string => \"ai\"\nfn aiShow(n: i32): string => show(n)\n"}};
                 EmitResult cs2 = compile("import { aiShow } from \"./ai\"\nfn show<T>(x: T): string => \"g\"\n"
                                          "fn main() { let a = show(5)\n  let b = aiShow(5) }\n",
                                          findTarget("csharp"), &res2);
-                check(cs2.ok && has(cs2.code, "PolyglotProgram.show__T(5)") && has(cs2.code, "string show__T<T>(") &&
-                          !has(cs2.code, "PolyglotProgram.show(5)"),
-                      "r3 2(e) / r4 #13: C# spells a clashing cross-module name with its signature link name");
+                check(cs2.ok && has(cs2.code, "MainModule.show(5)") && has(cs2.code, "string show<T>(") &&
+                          !has(cs2.code, "show__"),
+                      "P43 D18: a same-named function of another module never clashes on C#");
+                // A real clash is now one module's: a generic beside a specific overload of the SAME module.
+                EmitResult cs3 = compile("open class Shape {\n  fn name(): string => \"shape\"\n}\nclass Disk : Shape {\n}\n"
+                                         "fn show(s: Shape): string => \"s\"\n"
+                                         "fn show<T>(x: T): string => \"g\"\nfn main() { let a = show(Disk()) }\n",
+                                         findTarget("csharp"));
+                check(cs3.ok && has(cs3.code, "show__Shape") && has(cs3.code, "show__T"),
+                      "r3 2(e): C# spells one module's clashing overloads with their signature link names");
             }
             // P40 review r3: every shape `build` used to accept and then miscompile, diverge on, or fail to
             // compile on a target is refused at the source now (each named in its message).
@@ -288,7 +296,7 @@ void run_p40_strings() {
                 EmitResult cur = compileStd("fn adder(k: i32): (i32) => i32 => (n: i32) => n + k\n"
                                             "fn f(): i32 => adder(10)(4)\nfn g(): i32 => ((n: i32) => n * 2)(4)\n",
                                             findTarget("csharp"));
-                check(cur.ok && has(cur.code, "PolyglotProgram.adder(10)(4)") && has(cur.code, "Func<int, int>)((int n) =>"),
+                check(cur.ok && has(cur.code, "MainModule.adder(10)(4)") && has(cur.code, "Func<int, int>)((int n) =>"),
                       "r3 2(a): a curried call and an IIFE keep their callee on C#");
                 EmitResult curPhp = compileStd("fn adder(k: i32): (i32) => i32 => (n: i32) => n + k\nfn f(): i32 => adder(10)(4)\n",
                                                findTarget("php"));

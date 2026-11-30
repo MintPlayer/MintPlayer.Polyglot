@@ -116,11 +116,12 @@ void run_frontend() {
         check(!has(cs.code, "using System;"), "C#: no `using` (BCL refs are global::-qualified)");
         check(has(cs.code, "public static int add(int a, int b)"), "C#: function signature mapped");
         // print is now std.io's generic `print<T>` (capability mechanism): its csharp `actual` body is the
-        // Console.WriteLine, and the call site is a normal free-function call (PolyglotProgram.print(...)).
+        // Console.WriteLine, and the call site is a call into the prelude class (PolyglotStd.print(...)), while the
+        // program's own function is a member of the module's class (P43 D18: MainModule for an unnamed entry).
         check(has(cs.code, "global::System.Console.WriteLine(__PgRt.Show(x))") &&
                   has(cs.code, "internal static string Show(object? x)"),
               "C#: std.io print body -> Console.WriteLine(__PgRt.Show(x)) (P40 A3: the one rule)");
-        check(has(cs.code, "PolyglotProgram.print(PolyglotProgram.add(sum, 100))"), "C#: print call site -> PolyglotProgram.print");
+        check(has(cs.code, "PolyglotStd.print(MainModule.add(sum, 100))"), "C#: print call site -> PolyglotStd.print");
         // P40 A3: no culture guard — library and program code are identical, and __PgRt is culture-free.
         check(has(cs.code, "static void Main() { main(); }") && !has(cs.code, "CurrentCulture"),
               "C#: main entry point emitted (no culture guard)");
@@ -187,7 +188,8 @@ void run_frontend() {
                                findTarget("csharp"), &res, LibConfig{});
         check(r.ok, "issue#11 1.B: a cross-module program compiles");
         check(!has(r.code, "class Box"), "issue#11 1.B: the importer does NOT re-define the imported type");
-        check(has(r.code, "static partial class PolyglotProgram"), "issue#11 1.B: linked C# wrapper is `partial`");
+        check(has(r.code, "static partial class MainModule") && has(r.code, "LibModule.dbl(b.v)"),
+              "issue#11 1.B: linked C# wrapper is `partial`; the import is called through its module class");
         check(r.modules.size() == 1 && r.modules[0].basename == "lib", "issue#11 1.B: the imported module is emitted as its own file");
         check(!r.modules.empty() && has(r.modules[0].code, "class Box") && has(r.modules[0].code, "int dbl("),
               "issue#11 1.B: the imported type + function are defined in the imported module's file");
@@ -204,7 +206,7 @@ void run_frontend() {
                                  : std::map<std::string, std::string>{};
         };
         EmitResult r = compile("record Point(x: i32, y: i32)\nfn origin(): Point => Point(0, 0)\n", findTarget("csharp"), nullptr, pub);
-        check(r.ok && has(r.code, "public record Point") && has(r.code, "public static partial class PolyglotProgram"),
+        check(r.ok && has(r.code, "public record Point") && has(r.code, "public static partial class MainModule"),
               "issue#11 access: csharp.access=public emits public types + wrapper");
         EmitResult def = compile("record Point(x: i32, y: i32)\n", findTarget("csharp"));
         check(def.ok && !has(def.code, "public record Point"), "issue#11 access: default is internal (no public modifier)");
@@ -221,7 +223,7 @@ void run_frontend() {
         EmitResult r = compile(src, findTarget("csharp"), nullptr, proj);
         check(r.ok, "issue#14: C# project build compiles");
         check(!has(r.code, "record Option"), "issue#14: entry file does NOT inline the prelude Option union");
-        check(has(r.code, "static partial class PolyglotProgram"), "issue#14: entry wrapper is `partial` (mergeable)");
+        check(has(r.code, "static partial class MainModule"), "issue#14: entry wrapper is `partial` (mergeable)");
         bool preludeFile = false;
         for (const auto& mf : r.modules)
             if (mf.basename == "__polyglot_prelude" && mf.sharedPrelude && has(mf.code, "record Option"))

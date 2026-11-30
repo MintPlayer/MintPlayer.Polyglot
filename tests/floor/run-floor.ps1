@@ -8,7 +8,7 @@
 # MSBuild .targets header, the nupkg description); this leg is what pins it.
 #
 # How: every conformance program is transpiled to C# with its own namespace (`csharp.namespace=Conf_<name>`,
-# so 100+ `PolyglotProgram`s and preludes coexist), and the lot is compiled as ONE class library per BCL floor:
+# so 100+ `MainModule`s, `EntryModule`s and preludes coexist), and the lot is compiled as ONE class library per BCL floor:
 #   * net8.0 — every program whose C# needs nothing newer;
 #   * net9.0 — only the programs whose C# uses a .NET 9 BCL type (std.collections Map<K, V> emits
 #              OrderedDictionary<K, V>, the documented exception to the floor).

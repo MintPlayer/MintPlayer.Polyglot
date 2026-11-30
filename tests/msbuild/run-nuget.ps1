@@ -73,7 +73,7 @@ fn compute(): i32 {
 "@ | Set-Content (Join-Path $shared "game.pg")
     '{ "targets": ["csharp"] }' | Set-Content (Join-Path $shared "pgconfig.json")
 @"
-System.Console.WriteLine(PolyglotProgram.compute());
+System.Console.WriteLine(GameModule.compute());
 "@ | Set-Content (Join-Path $shared "Program.cs")
     dotnet add $shared package MintPlayer.Polyglot.MSBuild --version $pkgVer | Out-Null
     $sharedBuild = dotnet build $shared --nologo -v q 2>&1 | Out-String
@@ -86,7 +86,7 @@ System.Console.WriteLine(PolyglotProgram.compute());
 
 # 6. Independent multi-.pg (issue #14): two .pg files that do NOT import each other (the FruitCake +
 # Snake shape). Each is a separate link root, so the auto-emitted runtime prelude (Option/Some/None +
-# the PolyglotProgram wrapper) must be hoisted into ONE shared __polyglot_prelude.cs — not duplicated
+# the PolyglotStd class) must be hoisted into ONE shared __polyglot_prelude.cs — not duplicated
 # per file — or the assembly fails with CS0101 + CS8863. This is the multi-ROOT case fixture 5 does not
 # exercise.
 $multiFixture = {
@@ -105,7 +105,7 @@ $multiFixture = {
     "fn pick2(o: Option<i32>, d: i32): i32 => match o {`n  Some(x) => x,`n  None => d,`n}`nfn tick(): i32 {`n  return pick2(None, 2)`n}`n" | Set-Content (Join-Path $multi "snake.pg")
     '{ "targets": ["csharp"] }' | Set-Content (Join-Path $multi "pgconfig.json")
 @"
-System.Console.WriteLine(PolyglotProgram.step() + PolyglotProgram.tick());
+System.Console.WriteLine(PhysModule.step() + SnakeModule.tick());
 "@ | Set-Content (Join-Path $multi "Program.cs")
     dotnet add $multi package MintPlayer.Polyglot.MSBuild --version $pkgVer | Out-Null
     $multiBuild = dotnet build $multi --nologo -v q 2>&1 | Out-String
@@ -140,7 +140,7 @@ $twinFixture = {
   ]
 }
 "@ | Set-Content (Join-Path $twin "pgconfig.json")
-    "System.Console.WriteLine(PolyglotProgram.answer());" | Set-Content (Join-Path $twin "Program.cs")
+    "System.Console.WriteLine(CalcModule.answer());" | Set-Content (Join-Path $twin "Program.cs")
     dotnet add $twin package MintPlayer.Polyglot.MSBuild --version $pkgVer | Out-Null
     dotnet build $twin --nologo -v q 2>&1 | Out-Null
     $twinCs = Join-Path $twin "obj/Debug/net8.0/polyglot/calc.cs"
@@ -204,7 +204,7 @@ $staleFixture = {
     "fn beta(): i32 {`n  return 2`n}`n" | Set-Content (Join-Path $p "b.pg")
     $cfg = { param($out, $extra) "{ `"targets`": [`"csharp`", `"typescript`"]$extra, `"include`": [ { `"pattern`": `"*.pg`", `"target`": `"typescript`", `"output`": `"$out/%(Filename)`" } ] }" }
     (& $cfg "../stale-web/gen" "") | Set-Content (Join-Path $p "pgconfig.json")
-    "System.Console.WriteLine(PolyglotProgram.alpha() + PolyglotProgram.beta());" | Set-Content (Join-Path $p "Program.cs")
+    "System.Console.WriteLine(AModule.alpha() + BModule.beta());" | Set-Content (Join-Path $p "Program.cs")
     dotnet add $p package MintPlayer.Polyglot.MSBuild --version $pkgVer | Out-Null
     $obj = Join-Path $p "obj/Debug/net8.0/polyglot"
     $stamp = Join-Path $p "obj/Debug/net8.0/polyglot.stamp"
@@ -231,7 +231,9 @@ $staleFixture = {
 
     # The rename adds c.pg and removes b.pg in one build: the evaluation-time items (a.cs, b.cs) must be replaced by
     # the target's fresh set — no CS2002 (c.cs or a.cs added twice) and no CS2001 (b.cs kept as a concrete stale path).
+    # (P43 D18: a module's class is named after its file, so the host follows the rename: beta is CModule's now.)
     Move-Item (Join-Path $p "b.pg") (Join-Path $p "c.pg")
+    "System.Console.WriteLine(AModule.alpha() + CModule.beta());" | Set-Content (Join-Path $p "Program.cs")
     $b = dotnet build $p --nologo -v q 2>&1 | Out-String
     ck ($LASTEXITCODE -eq 0 -and -not (Test-Path (Join-Path $obj "b.cs")) -and (Test-Path (Join-Path $obj "c.cs")) -and
         -not (Test-Path (Join-Path $web "gen/b.ts")) -and (Test-Path (Join-Path $web "gen/c.ts"))) `
@@ -244,14 +246,14 @@ $staleFixture = {
 
     Remove-Item (Join-Path $p "a.pg")
     $b = dotnet build $p --nologo -v q 2>&1 | Out-String
-    ck ($LASTEXITCODE -ne 0 -and $b -match 'CS0117' -and -not (Test-Path (Join-Path $obj "a.cs"))) `
-        "P40: deleting a .pg removes its .cs, so calling its function fails (CS0117) instead of linking stale code"
-    # P41 #68: the failure is the CALLER's (CS0117), never a stale evaluation-time a.cs path (CS2001); afterwards the
+    ck ($LASTEXITCODE -ne 0 -and $b -match 'CS0103' -and -not (Test-Path (Join-Path $obj "a.cs"))) `
+        "P40: deleting a .pg removes its .cs (and its class), so calling its function fails (CS0103) instead of linking stale code"
+    # P41 #68: the failure is the CALLER's (CS0103), never a stale evaluation-time a.cs path (CS2001); afterwards the
     # evaluation-time set (fresh list) no longer names a.cs either.
     $evalItems = dotnet msbuild $p -getItem:Compile -nologo 2>&1 | Out-String
     ck ($b -notmatch 'CS2001' -and $evalItems -notmatch 'polyglot[\\/]a\.cs' -and $evalItems -match 'polyglot[\\/]c\.cs') `
         "P41 #68: deleting a.pg gives no CS2001, and -getItem:Compile drops a.cs after the build"
-    "System.Console.WriteLine(PolyglotProgram.beta());" | Set-Content (Join-Path $p "Program.cs")
+    "System.Console.WriteLine(CModule.beta());" | Set-Content (Join-Path $p "Program.cs")
     dotnet build $p --nologo -v q 2>&1 | Out-Null
     $run = dotnet run --project $p --no-build 2>&1
     ck ("$run".Trim() -eq "2") "P40: ... and the project builds and runs again without it (prints 2)"
@@ -303,10 +305,10 @@ $staleFixture = {
     # P40 review (#75, D17 under MSBuild): with 3+ .pg files the surviving .cs files are byte-identical after
     # a delete, so nothing they contain changes. The transpile + item injection must therefore run BEFORE the
     # SDK hashes @(Compile) (_GenerateCompileDependencyCache), or CoreCompile is skipped as up to date and the
-    # stale DLL keeps the deleted function. (Before P41 the 2 -> 1 case above passed only because the survivor
-    # flipped from `static partial class` to `static class`; the wrapper is now `partial` unconditionally, so a
-    # module's text never depends on how many files share the class — issue #76, D15.) Program.cs is NOT
-    # edited between builds here, so only a correct @(Compile) hash can make CoreCompile run.
+    # stale DLL keeps the deleted module. (Before P41 the 2 -> 1 case above passed only because the survivor
+    # flipped from `static partial class` to `static class`; since P43 D18 every module has a class of its own, so
+    # a module's text never depends on the other files.) Program.cs is NOT edited between builds here, so only a
+    # correct @(Compile) hash can make CoreCompile run; it looks the deleted module's class up by name.
     $flags = "System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic"
     $three = Join-Path $work "StaleThree"
     dotnet new console -o $three --framework net8.0 | Out-Null
@@ -315,7 +317,7 @@ $staleFixture = {
         "fn $($fn[1])(): i32 {`n  return $($fn[2])`n}`n" | Set-Content (Join-Path $three "$($fn[0]).pg")
     }
     '{ "targets": ["csharp"] }' | Set-Content (Join-Path $three "pgconfig.json")
-    "System.Console.WriteLine(`$`"{PolyglotProgram.alpha() + PolyglotProgram.beta() + PolyglotProgram.gamma()} {typeof(PolyglotProgram).GetMethod(`"delta`", $flags) != null}`");" |
+    "System.Console.WriteLine(`$`"{AModule.alpha() + BModule.beta() + CModule.gamma()} {System.Type.GetType(`"DModule`") != null}`");" |
         Set-Content (Join-Path $three "Program.cs")
     dotnet add $three package MintPlayer.Polyglot.MSBuild --version $pkgVer | Out-Null
     dotnet build $three --nologo -v q 2>&1 | Out-Null
@@ -328,10 +330,10 @@ $staleFixture = {
         "P40 review: deleting 1 of 4 .pg (3 unchanged survivors) recompiles; run --no-build no longer sees the deleted fn ('$run0' -> '$run1')"
     Remove-Item (Join-Path $three "c.pg")
     $b = dotnet build $three --nologo -v q 2>&1 | Out-String
-    ck ($LASTEXITCODE -ne 0 -and $b -match 'CS0117') `
-        "P40 review: deleting a called .pg with unchanged survivors fails a plain incremental build with CS0117"
+    ck ($LASTEXITCODE -ne 0 -and $b -match 'CS0103') `
+        "P40 review: deleting a called .pg with unchanged survivors fails a plain incremental build with CS0103"
     $b = dotnet build $three --nologo -v q 2>&1 | Out-String
-    ck ($LASTEXITCODE -ne 0 -and $b -match 'CS0117') "P40 review: ... and keeps failing on the next build (no stale success)"
+    ck ($LASTEXITCODE -ne 0 -and $b -match 'CS0103') "P40 review: ... and keeps failing on the next build (no stale success)"
 
     # The same under multi-targeting: BOTH TFMs must recompile (each has its own record and hash).
     $mt = Join-Path $work "StaleMultiDel"
@@ -343,7 +345,7 @@ $staleFixture = {
         "fn $($fn[1])(): i32 {`n  return $($fn[2])`n}`n" | Set-Content (Join-Path $mt "$($fn[0]).pg")
     }
     '{ "targets": ["csharp"] }' | Set-Content (Join-Path $mt "pgconfig.json")
-    "System.Console.WriteLine(typeof(PolyglotProgram).GetMethod(`"delta`", $flags) != null);" | Set-Content (Join-Path $mt "Program.cs")
+    "System.Console.WriteLine(System.Type.GetType(`"DModule`") != null);" | Set-Content (Join-Path $mt "Program.cs")
     dotnet add $mt package MintPlayer.Polyglot.MSBuild --version $pkgVer | Out-Null
     dotnet build $mt --nologo -v q 2>&1 | Out-Null
     $before = "$(dotnet run --project $mt --no-build -f net8.0 2>&1)".Trim() + "/" + "$(dotnet run --project $mt --no-build -f net10.0 2>&1)".Trim()
@@ -459,16 +461,16 @@ $internalLibsFixture = {
     }
     dotnet add $app reference (Join-Path $libA "IntA.csproj") (Join-Path $libB "IntB.csproj") | Out-Null
 @"
-var a = IntA.PolyglotProgram.find();
-var b = IntB.PolyglotProgram.find();
+var a = IntA.AModule.find();
+var b = IntB.BModule.find();
 int va = a is IntA.Some<int> sa ? sa.value : 0;
 int vb = b is IntB.Some<int> sb ? sb.value : 0;
-System.Console.WriteLine(IntA.PolyglotProgram.name() + IntB.PolyglotProgram.name() + (va + vb));
+System.Console.WriteLine(IntA.AModule.name() + IntB.BModule.name() + (va + vb));
 "@ | Set-Content (Join-Path $app "Program.cs")
     $build = dotnet build $app --nologo -v q 2>&1 | Out-String
     $genA = Get-Content -Raw (Join-Path $libA "obj/Debug/net8.0/polyglot/a.cs") -ErrorAction SilentlyContinue
     $genB = Get-Content -Raw (Join-Path $libB "obj/Debug/net8.0/polyglot/b.cs") -ErrorAction SilentlyContinue
-    ck ("$genA$genB" -notmatch '\bpublic\s+((static|partial|sealed|abstract|readonly|ref|unsafe|file)\s+)*(class|record|interface|enum|struct|delegate)\b' -and "$genA" -match 'static partial class PolyglotProgram') `
+    ck ("$genA$genB" -notmatch '\bpublic\s+((static|partial|sealed|abstract|readonly|ref|unsafe|file)\s+)*(class|record|interface|enum|struct|delegate)\b' -and "$genA" -match 'static partial class AModule') `
         "internal libraries: the generated C# carries no `public` type (access internal, explicit and default)"
     ck ($LASTEXITCODE -eq 0 -and $build -notmatch 'CS0433|CS0122') "internal libraries: an InternalsVisibleTo consumer links both (no CS0433/CS0122)"
     $run = dotnet run --project $app --no-build 2>&1
@@ -508,8 +510,9 @@ $upgradeFixture = {
     "fn alpha(): i32 {`n  return 1`n}`n" | Set-Content (Join-Path $p "a.pg")
     '{ "targets": ["csharp", "typescript"], "include": [ { "pattern": "*.pg", "target": "typescript", "output": "../upgrade-web/gen/%(Filename)" } ] }' |
         Set-Content (Join-Path $p "pgconfig.json")
-    $flags = "System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic"
-    "System.Console.WriteLine(`$`"{PolyglotProgram.alpha()} {typeof(PolyglotProgram).GetMethod(`"legacy`", $flags) != null}`");" | Set-Content (Join-Path $p "Program.cs")
+    # The 0.10.x leftovers declare `PolyglotProgram`; the generated code no longer does (P43 D18), so the type exists
+    # only while the stale old.cs still compiles.
+    "System.Console.WriteLine(`$`"{AModule.alpha()} {System.Type.GetType(`"PolyglotProgram`") != null}`");" | Set-Content (Join-Path $p "Program.cs")
     dotnet add $p package MintPlayer.Polyglot.MSBuild --version $pkgVer | Out-Null
     $obj = Join-Path $p "obj/Debug/net8.0/polyglot"
     New-Item -ItemType Directory -Force $obj, (Join-Path $work "upgrade-web/gen") | Out-Null
@@ -527,7 +530,7 @@ $upgradeFixture = {
         "upgrade: PolyglotAdopt=true takes the twin over once; the headerless obj/ a.cs is overwritten (build-owned)"
     $run = "$(dotnet run --project $p --no-build 2>&1)".Trim()
     ck ((Test-Path (Join-Path $obj "old.cs")) -and $run -eq "1 False") `
-        "upgrade: the stale headerless obj/ old.cs is kept (never deletable) but no longer compiled — legacy() is gone ('$run')"
+        "upgrade: the stale headerless obj/ old.cs is kept (never deletable) but no longer compiled — its class is gone ('$run')"
     $b = dotnet build $p --nologo -v q 2>&1 | Out-String
     ck ($LASTEXITCODE -eq 0) "upgrade: the next plain build (no PolyglotAdopt) is fine — the twin now carries the header"
 
@@ -584,7 +587,7 @@ $r3Fixture = {
         "fn twice(x: i32): i32 {`n  return x * 2`n}`n" | Set-Content (Join-Path $u "nn.pg")
         "import { twice } from `"./nn`"`nfn compute(): i32 {`n  return twice(21)`n}`n" | Set-Content (Join-Path $u "game.pg")
         '{ "targets": ["csharp"] }' | Set-Content (Join-Path $u "pgconfig.json")
-        "System.Console.WriteLine(PolyglotProgram.compute());" | Set-Content (Join-Path $u "Program.cs")
+        "System.Console.WriteLine(GameModule.compute());" | Set-Content (Join-Path $u "Program.cs")
         dotnet add $u package MintPlayer.Polyglot.MSBuild --version $pkgVer | Out-Null
         $b = dotnet build $u --nologo -v q 2>&1 | Out-String
         $rc = $LASTEXITCODE
@@ -609,7 +612,7 @@ $r3Fixture = {
     Copy-Item (Join-Path $work "nuget.config") (Join-Path $e "nuget.config")
     "fn main() {`n  print(`"pg main`")`n}`n" | Set-Content (Join-Path $e "app.pg")
     '{ "targets": ["csharp"], "lib": ["io"] }' | Set-Content (Join-Path $e "pgconfig.json")
-    "PolyglotProgram.main();" | Set-Content (Join-Path $e "Program.cs")
+    "AppModule.main();" | Set-Content (Join-Path $e "Program.cs")
     $ep = Join-Path $e "R3Entry.csproj"
     (Get-Content -Raw $ep).Replace("</Project>", "  <PropertyGroup><TreatWarningsAsErrors>true</TreatWarningsAsErrors></PropertyGroup>`n</Project>") | Set-Content $ep
     dotnet add $e package MintPlayer.Polyglot.MSBuild --version $pkgVer | Out-Null
@@ -628,7 +631,7 @@ $r3Fixture = {
     Copy-Item (Join-Path $work "nuget.config") (Join-Path $o "nuget.config")
     "fn alpha(): i32 {`n  return 5`n}`n" | Set-Content (Join-Path $o "a.pg")
     '{ "targets": ["csharp"] }' | Set-Content (Join-Path $o "pgconfig.json")
-    "System.Console.WriteLine(PolyglotProgram.alpha());" | Set-Content (Join-Path $o "Program.cs")
+    "System.Console.WriteLine(AModule.alpha());" | Set-Content (Join-Path $o "Program.cs")
     dotnet add $o package MintPlayer.Polyglot.MSBuild --version $pkgVer | Out-Null
     $oobj = Join-Path $o "obj/Debug/net8.0/polyglot"
     New-Item -ItemType Directory -Force $oobj | Out-Null
@@ -670,7 +673,7 @@ $r3Fixture = {
     Copy-Item (Join-Path $work "nuget.config") (Join-Path $cc "nuget.config")
     "fn alpha(): i32 {`n  return 1`n}`n" | Set-Content (Join-Path $cc "a.pg")
     '{ "targets": ["csharp"] }' | Set-Content (Join-Path $cc "pgconfig.json")
-    "System.Console.WriteLine(PolyglotProgram.alpha());" | Set-Content (Join-Path $cc "Program.cs")
+    "System.Console.WriteLine(AModule.alpha());" | Set-Content (Join-Path $cc "Program.cs")
     dotnet add $cc package MintPlayer.Polyglot.MSBuild --version $pkgVer | Out-Null
     # review r9 (part 2): -v q cannot show the transpiler ran, so each build gets a NEW alpha() body and must have
     # rewritten obj\<cfg as typed>\net8.0\polyglot\a.cs with it (an mtime from this build, the new `return N;`), and
@@ -706,10 +709,10 @@ $r3Fixture = {
 $packResults = [System.Collections.Generic.List[object]]::new()
 $appResults  = [System.Collections.Generic.List[object]]::new()
 # 9. P40 B1 (issue #73): two class libraries, each with one .pg and public output, referenced by one app.
-# Before target options both emitted a global `PolyglotProgram` + `Option<T>`/`Some<T>`, so the app failed
+# Before target options both emitted a global wrapper class + `Option<T>`/`Some<T>`, so the app failed
 # with CS0433 (the same type in two assemblies). LibA sets its namespace through pgconfig
-# `targetOptions.csharp`; LibB through the MSBuild properties (PolyglotNamespace / PolyglotClass /
-# PolyglotAccess), so both configuration paths are exercised.
+# `targetOptions.csharp`; LibB through the MSBuild properties (PolyglotNamespace / PolyglotAccess), so both
+# configuration paths are exercised. (P43 D18: each module's class is named after its file — AModule, BModule.)
 $twoLibsFixture = {
     param($work, $pkgVer)
     $ErrorActionPreference = 'Stop'
@@ -732,24 +735,24 @@ $twoLibsFixture = {
     '{ "targets": ["csharp"] }' | Set-Content (Join-Path $libB "pgconfig.json")
     $csprojB = Join-Path $libB "LibB.csproj"
     (Get-Content $csprojB -Raw).Replace("</Project>",
-        "  <PropertyGroup><PolyglotNamespace>LibB</PolyglotNamespace><PolyglotClass>BApi</PolyglotClass><PolyglotAccess>public</PolyglotAccess></PropertyGroup>`n</Project>") |
+        "  <PropertyGroup><PolyglotNamespace>LibB</PolyglotNamespace><PolyglotAccess>public</PolyglotAccess></PropertyGroup>`n</Project>") |
         Set-Content $csprojB
     dotnet add $libA package MintPlayer.Polyglot.MSBuild --version $pkgVer | Out-Null
     dotnet add $libB package MintPlayer.Polyglot.MSBuild --version $pkgVer | Out-Null
     dotnet add $twoApp reference (Join-Path $libA "LibA.csproj") (Join-Path $libB "LibB.csproj") | Out-Null
 @"
-var a = LibA.PolyglotProgram.find();
-var b = LibB.BApi.find();
+var a = LibA.AModule.find();
+var b = LibB.BModule.find();
 int va = a is LibA.Some<int> sa ? sa.value : 0;
 int vb = b is LibB.Some<int> sb ? sb.value : 0;
-System.Console.WriteLine(LibA.PolyglotProgram.name() + LibB.BApi.name() + (va + vb));
+System.Console.WriteLine(LibA.AModule.name() + LibB.BModule.name() + (va + vb));
 "@ | Set-Content (Join-Path $twoApp "Program.cs")
     $twoBuild = dotnet build $twoApp --nologo -v q 2>&1 | Out-String
     ck ($LASTEXITCODE -eq 0 -and $twoBuild -notmatch 'CS0433') "two .pg class libraries in distinct namespaces link into one app (no CS0433)"
     $genA = Get-Content -Raw (Join-Path $libA "obj/Debug/net8.0/polyglot/a.cs") -ErrorAction SilentlyContinue
     $genB = Get-Content -Raw (Join-Path $libB "obj/Debug/net8.0/polyglot/b.cs") -ErrorAction SilentlyContinue
-    ck ("$genA" -match '(?m)^namespace LibA;' -and "$genB" -match '(?m)^namespace LibB;' -and "$genB" -match 'public static partial class BApi') `
-        "pgconfig targetOptions and the PolyglotNamespace/PolyglotClass/PolyglotAccess properties both reach the emitter"
+    ck ("$genA" -match '(?m)^namespace LibA;' -and "$genB" -match '(?m)^namespace LibB;' -and "$genB" -match 'public static partial class BModule') `
+        "pgconfig targetOptions and the PolyglotNamespace/PolyglotAccess properties both reach the emitter"
     $twoRun = dotnet run --project $twoApp --no-build 2>&1
     ck ("$twoRun".Trim() -eq "AB42") "the app uses both libraries' functions and prelude types (prints AB42)"
     $r
@@ -812,11 +815,11 @@ fn makeOrigin(): Point {
 # P30: the plugin/target set is config-sourced — the consumer contract is a minimal pgconfig.json.
 '{ "targets": ["csharp"] }' | Set-Content (Join-Path $app "pgconfig.json")
 
-# Top-level statements deliberately: the generated wrapper is `static class PolyglotProgram`
-# precisely so it can coexist with the implicit `Program` class every modern console app has
-# (the collision was P11's sharpest edge until the wrapper rename).
+# Top-level statements deliberately: the generated class is `ShapesModule` (P43 D18: `<Stem>Module`), never
+# `Program`, so it coexists with the implicit `Program` class every modern console app has (the collision was
+# P11's sharpest edge until the wrapper rename).
 @"
-var p = PolyglotProgram.makeOrigin();
+var p = ShapesModule.makeOrigin();
 var q = new Point(3, 4);
 System.Console.WriteLine(p.x + q.x + q.y);
 "@ | Set-Content (Join-Path $app "Program.cs")

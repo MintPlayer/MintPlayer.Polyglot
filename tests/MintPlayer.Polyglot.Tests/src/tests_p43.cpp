@@ -562,6 +562,103 @@ void slice9UnionCasesAcrossModules() {
     }
 }
 
+void slice10DirectoryNamespaces() {
+    // D18: on C# and PHP the directory is the namespace (the root option + the folders, PascalCased) and the file is
+    // the class (`shapes.pg` -> ShapesModule) holding the module's functions and values.
+    auto rooted = [](const std::string& target, const std::string& ns) {
+        LibConfig lib;
+        lib.targetOptions = [target, ns](const std::string& t, const std::string&) {
+            return t == target ? std::map<std::string, std::string>{{"namespace", ns}} : std::map<std::string, std::string>{};
+        };
+        return lib;
+    };
+    MapModuleResolver geo({{"./geo/shapes", "record Point(x: i32, y: i32)\nfn origin(): Point => Point(0, 0)\nlet UNIT: i32 = 1\n"}});
+    const char* entry = "import { Point, origin, UNIT } from \"./geo/shapes\"\n"
+                        "fn g(p: Point): i32 => p.x\nfn f(): i32 => g(origin()) + UNIT\n";
+    EmitResult cs = compile(entry, findTarget("csharp"), &geo, rooted("csharp", "App"), "main.pg");
+    const std::string csGeo = moduleCode(cs, "shapes");
+    check(cs.ok && keyFree(cs) && has(cs.code, "namespace App;") && has(cs.code, "static partial class MainModule") &&
+              has(cs.code, "global::App.Geo.ShapesModule.origin()") && has(cs.code, "int g(global::App.Geo.Point p)") &&
+              has(cs.code, "global::App.Geo.ShapesModule.UNIT") && !has(cs.code, "using static"),
+          "P43 D18: C# names another folder's module class and type fully qualified (" + firstErr(cs) + ")");
+    check(has(csGeo, "namespace App.Geo;") && has(csGeo, "static partial class ShapesModule") && has(csGeo, "record Point(") &&
+              has(csGeo, "ShapesModule") && !has(csGeo, "global::App.Geo."),
+          "P43 D18: C# puts a module in its folder's namespace, its functions and values in <Stem>Module, unqualified at home");
+    EmitResult csBare = compile(entry, findTarget("csharp"), &geo, LibConfig{}, "main.pg");
+    check(csBare.ok && !has(csBare.code, "namespace ") && has(moduleCode(csBare, "shapes"), "namespace Geo;") &&
+              has(csBare.code, "global::Geo.ShapesModule.origin()"),
+          "P43 D18: without a root namespace the entry stays global and the folder is the whole namespace");
+
+    EmitResult php = compile(entry, findTarget("php"), &geo, rooted("php", "App"), "main.pg");
+    const std::string phpGeo = moduleCode(php, "shapes");
+    check(php.ok && keyFree(php) && has(php.code, "namespace App;") && has(php.code, "final class MainModule") &&
+              has(php.code, "\\App\\Geo\\ShapesModule::origin()") && has(php.code, "\\App\\Geo\\ShapesModule::$UNIT") &&
+              !has(php.code, "global $"),
+          "P43 D18: PHP names another folder's module class fully qualified (" + firstErr(php) + ")");
+    check(has(phpGeo, "namespace App\\Geo;") && has(phpGeo, "final class ShapesModule") &&
+              has(phpGeo, "public static function origin(") && has(phpGeo, "public static $UNIT;") &&
+              has(phpGeo, "ShapesModule::$UNIT = 1;"),
+          "P43 D18: PHP's module class holds static functions and properties, initialised after the class");
+
+    // Folder names: `my-geo` -> MyGeo, `geo.core` -> Geo\Core; a folder that is no identifier is refused.
+    MapModuleResolver named({{"./my-geo/a", "fn one(): i32 => 1\n"}, {"./geo.core/b", "fn two(): i32 => 2\n"}});
+    EmitResult nm = compile("import { one } from \"./my-geo/a\"\nimport { two } from \"./geo.core/b\"\nfn f(): i32 => one() + two()\n",
+                            findTarget("csharp"), &named, LibConfig{}, "main.pg");
+    check(nm.ok && has(nm.code, "global::MyGeo.AModule.one()") && has(nm.code, "global::Geo.Core.BModule.two()"),
+          "P43 D18: folders PascalCase at '-'/'_' and a dotted folder gives several segments (" + firstErr(nm) + ")");
+    MapModuleResolver digit({{"./3d/a", "fn one(): i32 => 1\n"}});
+    for (const char* t : {"csharp", "php"}) {
+        EmitResult r = compile("import { one } from \"./3d/a\"\nfn f(): i32 => one()\n", findTarget(t), &digit, LibConfig{}, "main.pg");
+        check(!r.ok && anyErr(r, "gives the namespace segment '3d', which is not an identifier"),
+              "P43 D18: a folder that is no identifier is refused on " + std::string(t) + " (" + firstErr(r) + ")");
+    }
+
+    // One folder, one namespace: two modules there may not both declare `Point` (PHP folds case); two folders may.
+    const char* pair = "import { Point } from \"./geo/a\"\nimport { mk } from \"./geo/b\"\nfn f(p: Point): i32 => mk()\n";
+    MapModuleResolver same({{"./geo/a", "record Point(x: i32)\n"}, {"./geo/b", "record Point(y: i32)\nfn mk(): i32 => 1\n"}});
+    MapModuleResolver folded({{"./geo/a", "record Point(x: i32)\n"}, {"./geo/b", "record POINT(y: i32)\nfn mk(): i32 => 1\n"}});
+    for (const char* t : {"csharp", "php"}) {
+        EmitResult r = compile(pair, findTarget(t), &same, LibConfig{}, "main.pg");
+        check(!r.ok && anyErr(r, "is declared twice in"),
+              "P43 D18: two modules of one folder declaring `Point` are refused on " + std::string(t) + " (" + firstErr(r) + ")");
+    }
+    EmitResult foldCs = compile(pair, findTarget("csharp"), &folded, LibConfig{}, "main.pg");
+    EmitResult foldPhp = compile(pair, findTarget("php"), &folded, LibConfig{}, "main.pg");
+    check(foldCs.ok && !foldPhp.ok && anyErr(foldPhp, "is declared twice in"),
+          "P43 D18: `Point` and `POINT` share a PHP namespace (class names fold case), not a C# one");
+    MapModuleResolver apart({{"./geo/a", "record Point(x: i32)\n"}, {"./ui/b", "record Point(y: i32)\nfn mk(): i32 => 1\n"}});
+    const char* apartSrc = "import { Point } from \"./geo/a\"\nimport { mk } from \"./ui/b\"\nfn f(p: Point): i32 => mk()\n";
+    for (const char* t : {"csharp", "php"}) {
+        EmitResult r = compile(apartSrc, findTarget(t), &apart, LibConfig{}, "main.pg");
+        check(r.ok && keyFree(r), "P43 D18: two folders may each declare `Point` on " + std::string(t) + " (" + firstErr(r) + ")");
+    }
+
+    // C#: a type spelled like a child folder's namespace would be hidden by it.
+    const char* hidden = "import { origin } from \"./geo/shapes\"\nrecord Geo(x: i32)\nfn f(): i32 => origin().x\n";
+    EmitResult hideCs = compile(hidden, findTarget("csharp"), &geo, LibConfig{}, "main.pg");
+    EmitResult hidePhp = compile(hidden, findTarget("php"), &geo, LibConfig{}, "main.pg");
+    check(!hideCs.ok && anyErr(hideCs, "has the name of the namespace 'Geo'") && hidePhp.ok,
+          "P43 D18: on C# a type named like a child namespace is refused; PHP has no such hiding (" + firstErr(hideCs) + ")");
+
+    // The source root: a module outside it is refused; an entry below it gets the folder namespace, and the prelude
+    // (root namespace) moves to a file of its own.
+    LibConfig rootedLib;
+    rootedLib.sourceRoot = "/proj";
+    MapModuleResolver none({{"/elsewhere/x", "fn one(): i32 => 1\n"}});
+    EmitResult outside = compile("import { one } from \"/elsewhere/x\"\nfn f(): i32 => one()\n", findTarget("csharp"), &none,
+                                 rootedLib, "/proj/app/main.pg");
+    check(!outside.ok && anyErr(outside, "lies outside the source root"),
+          "P43 D18: a module outside the source root is refused (" + firstErr(outside) + ")");
+    LibConfig deep;
+    deep.sourceRoot = "/proj";
+    EmitResult below = compile("fn find(): Option<i32> => Some(1)\n", findTarget("csharp"), nullptr, deep, "/proj/app/main.pg");
+    const std::string prelude = moduleCode(below, "__polyglot_prelude");
+    check(below.ok && has(below.code, "namespace App;") && has(below.code, "static partial class MainModule") &&
+              !has(below.code, "record Option") && has(prelude, "Option<T>") && !has(prelude, "namespace "),
+          "P43 D18: an entry below the root sits in its folder's namespace; the prelude keeps the root's (" +
+              firstErr(below) + ")");
+}
+
 void slice13ParseCacheBounds() {
     // #86 (D14(a)): the language server bounds the process-wide parse cache — a deleted or closed file's entry is
     // evicted, and the cache is pruned to the modules the open documents still reach.
@@ -603,6 +700,8 @@ void run_p43() {
     slice8ModuleScopedNames();
     // ---- Slice 9: union cases across modules, bare or qualified (#95, D7) ----------------------------------------
     slice9UnionCasesAcrossModules();
+    // ---- Slice 10: C#/PHP directory = namespace, file = class (#86, D18) -------------------------------------------
+    slice10DirectoryNamespaces();
     // ---- Slice 13: the LSP loop's parse-cache bounds (#86, D14(a)); the loop itself: tests/lsp/run-lsp.ps1 -------
     slice13ParseCacheBounds();
 }

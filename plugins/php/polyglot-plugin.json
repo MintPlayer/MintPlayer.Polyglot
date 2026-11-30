@@ -56,7 +56,8 @@
     "falseLit": "false",
     "nullLit": "null",
     "localScoping": "function",
-    "namespaceGranularity": "closure",
+    "namespaceGranularity": "directory",
+    "moduleLayout": {"classSuffix": "Module", "separator": "\\", "qualifiedPrefix": "\\", "rootOption": "namespace", "caseInsensitive": true, "preludeClass": "", "namespaceMembers": ["record", "class", "interface", "enum"]},
     "nativeCoalesceAssign": true,
     "assignmentOrder": "valueFirst",
     "literals": {
@@ -639,6 +640,10 @@
       "case": {
         "when": [
           [
+            { "has": "node.moduleClass" },
+            { "tmpl": [ { "get": "node.moduleClass" }, "::$", { "fn": "ident", "args": [ { "get": "node.name" } ] } ] }
+          ],
+          [
             { "eq": ["node.liveModuleRead", "true"] },
             { "tmpl": ["$GLOBALS['", { "fn": "ident", "args": [ { "get": "node.name" } ] }, "']"] }
           ]
@@ -676,6 +681,10 @@
                 { "emitChild": "node.calleeExpr", "side": "recv" }
               ],
               [
+                { "and": [ { "eq": ["node.isFree", "true"] }, { "has": "node.moduleClass" } ] },
+                { "tmpl": [ { "get": "node.moduleClass" }, "::", { "fn": "mangleName", "args": [ { "fn": "ident", "args": [ { "fn": "identFn", "args": [ { "get": "node.mangledCallee" } ] } ] } ] } ] }
+              ],
+              [
                 { "eq": ["node.isFree", "true"] },
                 {
                   "fn": "mangleName",
@@ -687,7 +696,7 @@
                           "fn": "identFn",
                           "args": [
                             {
-                              "get": "node.uniqueCallee"
+                              "get": "node.mangledCallee"
                             }
                           ]
                         }
@@ -817,6 +826,7 @@
             },
             {
               "tmpl": [
+                { "case": { "when": [ [ { "has": "node.moduleClass" }, { "tmpl": [ { "get": "node.moduleClass" }, "::" ] } ] ] } },
                 { "fn": "mangleName", "args": [ { "fn": "ident", "args": [ { "get": "node.freeName" } ] } ] },
                 "(",
                 {
@@ -3106,7 +3116,7 @@
                   "fn": "identFn",
                   "args": [
                     {
-                      "get": "decl.uniqueName"
+                      "get": "decl.emitName"
                     }
                   ]
                 }
@@ -3215,7 +3225,7 @@
                       "fn": "ident",
                       "args": [
                         {
-                          "get": "decl.uniqueName"
+                          "get": "decl.emitName"
                         }
                       ]
                     },
@@ -3252,6 +3262,24 @@
             ]
           }
         }
+      }
+    },
+    "phpFreeFunction": {
+      "case": { "when": [ [ { "eq": ["decl.isPrelude", "true"] }, { "call": "FunctionDecl" } ] ] }
+    },
+    "phpClassFunction": {
+      "case": {
+        "when": [
+          [
+            { "eq": ["decl.isPrelude", "false"] },
+            {
+              "block": {
+                "head": { "tmpl": [ "public static ", { "call": "phpFnSig" } ] },
+                "body": [ { "call": "phpFnBody" } ]
+              }
+            }
+          ]
+        ]
       }
     },
     "phpMethodSig": {
@@ -3908,8 +3936,8 @@
           "case": {
             "when": [
               [
-                { "not": { "eq": ["option.namespace", ""] } },
-                { "line": { "tmpl": ["namespace ", { "get": "option.namespace" }, ";"] } }
+                { "not": { "eq": ["module.namespace", ""] } },
+                { "line": { "tmpl": ["namespace ", { "get": "module.namespace" }, ";"] } }
               ]
             ]
           }
@@ -3936,6 +3964,10 @@
           }
         },
         {
+          "mapDecl": "module.stdTypeImports",
+          "each": { "line": { "tmpl": [ "use ", { "get": "item" }, ";" ] } }
+        },
+        {
           "mapDecl": "module.imports",
           "each": {
             "line": {
@@ -3953,20 +3985,50 @@
           "fn": "preludeSlot"
         },
         {
+          "case": {
+            "when": [
+              [
+                { "and": [
+                  { "not": { "eq": ["module.class", ""] } },
+                  { "or": [{ "not": { "eq": ["module.userGlobals.count", "0"] } }, { "not": { "eq": ["module.userFunctions.count", "0"] } }, { "not": { "eq": ["module.userExtensions.count", "0"] } }] }
+                ] },
+                {
+                  "case": {
+                    "when": [ [
+                      { "eq": ["module.isStd", "true"] },
+                      { "block": {
+                        "head": { "tmpl": [ "if (!\\class_exists(__NAMESPACE__.'\\\\", { "get": "module.class" }, "', false))" ] },
+                        "body": [ { "call": "phpModuleClass" } ]
+                      } }
+                    ] ],
+                    "else": { "call": "phpModuleClass" }
+                  }
+                }
+              ]
+            ]
+          }
+        },
+        {
           "mapOrder": "module.order",
           "kinds": {
             "enum": { "rule": "EnumDecl" },
             "interface": { "rule": "InterfaceDecl" },
             "union": { "rule": "UnionDecl" },
             "record": { "rule": "RecordDecl" },
-            "function": { "rule": "FunctionDecl" },
-            "extension": { "rule": "FunctionDecl" },
+            "function": { "rule": "phpFreeFunction" },
+            "extension": { "rule": "phpFreeFunction" },
             "class": { "rule": "ClassDecl" },
             "global": {
               "each": {
                 "line": {
                   "tmpl": [
-                    "$",
+                    { "case": {
+                      "when": [ [
+                        { "or": [ { "eq": ["item.isPrelude", "true"] }, { "eq": ["module.class", ""] } ] },
+                        "$"
+                      ] ],
+                      "else": { "tmpl": [ { "get": "module.class" }, "::$" ] }
+                    } },
                     {
                       "fn": "ident",
                       "args": [
@@ -4014,6 +4076,7 @@
                 {
                   "line": {
                     "tmpl": [
+                      { "case": { "when": [ [ { "not": { "eq": ["module.class", ""] } }, { "tmpl": [ { "get": "module.class" }, "::" ] } ] ] } },
                       {
                         "fn": "ident",
                         "args": [
@@ -4031,7 +4094,23 @@
           }
         }
       ]
-    }
+    },
+    "phpModuleClass": {
+                  "block": {
+                    "head": { "tmpl": [ "final class ", { "get": "module.class" } ] },
+                    "body": [
+                      {
+                        "mapDecl": "module.globals",
+                        "each": { "case": { "when": [ [
+                          { "eq": ["item.isPrelude", "false"] },
+                          { "line": { "tmpl": [ "public static $", { "fn": "ident", "args": [ { "get": "item.name" } ] }, ";" ] } }
+                        ] ] } }
+                      },
+                      { "mapMembers": "module.extensions", "rule": "phpClassFunction" },
+                      { "mapMembers": "module.functions", "rule": "phpClassFunction" }
+                    ]
+                  }
+                }
   },
   "fileExtension": ".php",
   "lineComment": "//"

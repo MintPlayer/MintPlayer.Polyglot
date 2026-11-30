@@ -143,8 +143,9 @@ void run_p42_stdfiles() {
               "P42 D21: PHP files require the std module file");
         // Copies in two output directories can both be loaded into one PHP process: a guard keeps the second
         // definition from being a fatal redeclaration.
-        check(has(phpStd, "function_exists(") && !has(php.code, "function _pg_string__charAt"),
-              "P42 D21: PHP guards the std module's functions with function_exists");
+        check(has(phpStd, "class_exists(__NAMESPACE__.'\\\\StdStringsModule', false)") &&
+                  !has(php.code, "function _pg_string__charAt"),
+              "P42 D21 / P43 D18: PHP guards the std module's class with class_exists");
     }
 
     // ---- C# is not a per-file-prelude target: std stays in the entry, no std module file ----

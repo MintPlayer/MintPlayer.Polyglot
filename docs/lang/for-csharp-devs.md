@@ -304,18 +304,20 @@ import "./physics"                        // relative user module
 TypeScript-style imports, not `using` directives. One `.pg` file is one module; top-level
 declarations are module-public.
 
-There is no `namespace` statement in `.pg` source: where the emitted C# lives is build configuration,
-not language. Top-level functions and globals land in a static wrapper class (`PolyglotProgram` by
-default), and the generated types are `internal` unless you ask otherwise. For a library, set the C#
-target options in `pgconfig.json` (or the matching MSBuild properties `PolyglotNamespace` /
-`PolyglotClass` / `PolyglotAccess`):
+There is no `namespace` statement in `.pg` source: the directory is the namespace and the file is the
+class. A module's namespace is the root `namespace` option plus its folder below the `pgconfig.json`, each
+folder PascalCased; its functions and globals land in a static class named after the file (`strings.pg` →
+`StringsModule`), and its records, classes, interfaces, enums and unions are members of the namespace. The
+generated types are `internal` unless you ask otherwise. For a library, set the C# target options in
+`pgconfig.json` (or the matching MSBuild properties `PolyglotNamespace` / `PolyglotAccess`):
 
 ```json
 { "targets": ["csharp"],
-  "targetOptions": { "csharp": { "namespace": "MyCompany.Strings", "class": "StringsApi", "access": "public" } } }
+  "targetOptions": { "csharp": { "namespace": "MyCompany.Strings", "access": "public" } } }
 ```
 
-The emitted file then starts `namespace MyCompany.Strings;`, callers write `StringsApi.trim(...)`, and two
+A `strings.pg` next to the `pgconfig.json` then starts `namespace MyCompany.Strings;`, callers write
+`StringsModule.trim(...)`, and two
 libraries built from `.pg` can be referenced by one app without CS0433 clashes. Runtime helpers such as
 `print` stay `internal` even when `access` is `public`. A file declaring `fn main` also gets a
 `static void Main() { main(); }`; in an app that owns its entry point (its own `Main`, or top-level

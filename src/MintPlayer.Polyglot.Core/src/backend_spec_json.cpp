@@ -1,6 +1,7 @@
 #include "mintplayer/polyglot/backend_spec_json.hpp"
 
 #include <algorithm>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -195,6 +196,38 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
         else if (s == "file") r.spec.namespaceGranularity = NamespaceGranularity::File;
         else
             r.errors.push_back("backend spec: 'namespaceGranularity' must be \"file\", \"directory\" or \"closure\"");
+    }
+    if (const json::Value& ml = doc["moduleLayout"]; ml.kind != json::Value::Kind::Null) { // P43 D18
+        if (ml.kind != json::Value::Kind::Object) {
+            r.errors.push_back("backend spec: 'moduleLayout' must be an object");
+        } else {
+            ModuleLayout& l = r.spec.moduleLayout;
+            l.present = true;
+            l.classSuffix = ml["classSuffix"].asString();
+            l.separator = ml["separator"].asString();
+            l.qualifiedPrefix = ml["qualifiedPrefix"].asString();
+            l.rootOption = ml["rootOption"].asString();
+            l.caseInsensitive = ml["caseInsensitive"].asBool(false);
+            l.preludeClass = ml["preludeClass"].asString();
+            l.namespacesHideTypes = ml["namespacesHideTypes"].asBool(false);
+            static const std::set<std::string> kinds{"record", "class", "interface", "enum", "union", "unionCase"};
+            if (const json::Value& nm = ml["namespaceMembers"]; nm.kind == json::Value::Kind::Array) {
+                for (const auto& k : nm.items())
+                    if (k.kind == json::Value::Kind::String && kinds.count(k.asString()))
+                        l.namespaceMembers.push_back(k.asString());
+                    else
+                        r.errors.push_back("backend spec: 'moduleLayout.namespaceMembers' entries must be one of "
+                                           "record, class, interface, enum, union, unionCase");
+            } else if (nm.kind != json::Value::Kind::Null) {
+                r.errors.push_back("backend spec: 'moduleLayout.namespaceMembers' must be an array");
+            }
+            if (l.classSuffix.empty() || l.separator.empty())
+                r.errors.push_back("backend spec: 'moduleLayout' needs a non-empty 'classSuffix' and 'separator'");
+            if (r.spec.namespaceGranularity != NamespaceGranularity::Directory)
+                r.errors.push_back("backend spec: 'moduleLayout' needs \"namespaceGranularity\": \"directory\"");
+        }
+    } else if (r.spec.namespaceGranularity == NamespaceGranularity::Directory) {
+        r.errors.push_back("backend spec: \"namespaceGranularity\": \"directory\" needs a 'moduleLayout'");
     }
     r.spec.expressionOnlyLambdas = doc["expressionOnlyLambdas"].asBool(false);
     r.spec.nativeCompoundAssign  = doc["nativeCompoundAssign"].asBool(false);
@@ -609,6 +642,23 @@ std::string backendSpecToJson(const BackendSpec& spec) {
                (spec.namespaceGranularity == NamespaceGranularity::File        ? "\"file\""
                 : spec.namespaceGranularity == NamespaceGranularity::Directory ? "\"directory\""
                                                                                : "\"closure\"") +
+           (!spec.moduleLayout.present
+                ? std::string()
+                : ",\"moduleLayout\":{\"classSuffix\":" + json::quote(spec.moduleLayout.classSuffix) +
+                      ",\"separator\":" + json::quote(spec.moduleLayout.separator) +
+                      ",\"qualifiedPrefix\":" + json::quote(spec.moduleLayout.qualifiedPrefix) +
+                      ",\"rootOption\":" + json::quote(spec.moduleLayout.rootOption) +
+                      ",\"caseInsensitive\":" + (spec.moduleLayout.caseInsensitive ? "true" : "false") +
+                      ",\"preludeClass\":" + json::quote(spec.moduleLayout.preludeClass) +
+                      ",\"namespacesHideTypes\":" + (spec.moduleLayout.namespacesHideTypes ? "true" : "false") +
+                      ",\"namespaceMembers\":[" +
+                      [&] {
+                          std::string s;
+                          for (const auto& k : spec.moduleLayout.namespaceMembers)
+                              s += (s.empty() ? "" : ",") + json::quote(k);
+                          return s;
+                      }() +
+                      "]}") +
            std::string(",\"expressionOnlyLambdas\":") + (spec.expressionOnlyLambdas ? "true" : "false") +
            std::string(",\"nativeCompoundAssign\":") + (spec.nativeCompoundAssign ? "true" : "false") +
            (spec.operandSnapshot.empty() ? std::string() : ",\"operandSnapshot\":" + json::quote(spec.operandSnapshot)) +

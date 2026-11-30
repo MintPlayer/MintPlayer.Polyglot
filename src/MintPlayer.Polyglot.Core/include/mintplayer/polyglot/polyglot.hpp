@@ -195,7 +195,7 @@ struct LibConfig {
         targetOptions;
     // §4.5 / issue #14: this compile is one unit of a multi-file C# PROJECT build (the CLI sets it when given
     // 2+ inputs). When set, the C# backend hoists the shared runtime prelude (Option/Some/None + the
-    // PolyglotProgram wrapper) into a single reserved `__polyglot_prelude` file instead of inlining it, so N
+    // PolyglotStd class) into a single reserved `__polyglot_prelude` file instead of inlining it, so N
     // independent link roots don't each emit it (which collides as CS0101/CS8863 in one assembly). Off = the
     // single-file behavior (prelude inlined) — byte-identical. C#-only; TS/Python/PHP inline it per file safely.
     // P40 §0: the prelude is pruned to what is reached, so roots no longer agree on its content — the host
@@ -219,6 +219,10 @@ struct LibConfig {
     // closure emit each module once instead of N times. Asked once per user module of a partitioned emit, with
     // its canonical source path and emitted basename. Unset = every file is emitted.
     std::function<bool(const std::string& origin, const std::string& basename)> moduleProduced;
+    // P43 D18: the directory a module's namespace is relative to on a target with a module layout (C#, PHP): the
+    // pgconfig's directory, canonical and forward-slashed like the module origins. Empty = the entry file's directory.
+    // A module outside it is a build error on such a target.
+    std::string sourceRoot;
 };
 
 // Compile Polyglot source text to a single target. Runs lex -> parse -> (link imported + lib modules) ->

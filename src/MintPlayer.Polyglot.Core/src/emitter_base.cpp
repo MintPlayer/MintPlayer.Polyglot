@@ -86,6 +86,12 @@ std::string IrExprCtx::get(const std::string& path) const {
     if (path == "node.name" && e_.kind == ir::ExprKind::Var)    return static_cast<const ir::Var&>(e_).name;
     if (path == "node.liveModuleRead" && e_.kind == ir::ExprKind::Var) // r5 (part 2)
         return static_cast<const ir::Var&>(e_).liveModuleRead ? "true" : "false";
+    if (path == "node.moduleClass") { // P43 D18: the declaring module's class (a module layout only), a key
+        if (e_.kind == ir::ExprKind::Var) return static_cast<const ir::Var&>(e_).moduleClass;
+        if (e_.kind == ir::ExprKind::Call) return static_cast<const ir::Call&>(e_).moduleClass;
+        if (e_.kind == ir::ExprKind::MethodCall) return static_cast<const ir::MethodCall&>(e_).moduleClass;
+        return "";
+    }
     if (path == "node.code" && e_.kind == ir::ExprKind::Extern) return static_cast<const ir::Extern&>(e_).code;
     if (e_.kind == ir::ExprKind::Binary) { // module facts precomputed in lowering (P19)
         const auto& b = static_cast<const ir::Binary&>(e_);
@@ -200,7 +206,6 @@ std::string IrExprCtx::get(const std::string& path) const {
         if (path == "node.isRef")         return c.isRef ? "true" : "false";
         if (path == "node.args.count")    return std::to_string(c.args.size());
         if (path == "node.linkCallee")    return c.linkCallee.empty() || c.linkCallee == c.callee ? std::string() : c.linkCallee; // P40 r3 2(e)
-        if (path == "node.uniqueCallee") return !c.uniqueCallee.empty() ? c.uniqueCallee : c.mangledCallee; // P40 r4 #13
         if (path == "node.hasCalleeExpr") return c.calleeExpr ? "true" : "";
         if (path == "node.calleeKind")    return c.calleeExpr ? exprKindName(c.calleeExpr->kind) : "";
     }
@@ -1460,8 +1465,6 @@ std::string FnDeclCtx::get(const std::string& path) const {
     if (path == "decl.name")        return f_.name;
     if (path == "decl.mangledName") return f_.mangledName;
     if (path == "decl.linkName") return f_.linkName.empty() || f_.linkName == f_.name ? std::string() : f_.linkName; // P40 r3 2(e)
-    if (path == "decl.uniqueName") // a one-scope target WITHOUT native overloading (PHP): unique across the closure
-        return !f_.uniqueName.empty() ? f_.uniqueName : (f_.mangledName.empty() ? f_.name : f_.mangledName);
     if (path == "decl.emitName")    return f_.mangledName.empty() ? f_.name : f_.mangledName;
     // A std/core/lib prelude function (originModule "<prelude>"), emitted into EVERY module. On a target
     // with one global function namespace (PHP), that redeclares it across `require`d files — the plugin
@@ -1600,6 +1603,37 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
         return out;
     }
     if (path == "module.linked")           return m_.linked ? "true" : "false";
+    // P43 D18: a module-layout target puts this module's functions, extensions and values in its class and the
+    // prelude-origin ones in the prelude class — each block is opened only when it has members.
+    if (path == "module.userFunctions.count" || path == "module.preludeFunctions.count") {
+        const bool prelude = path == "module.preludeFunctions.count";
+        std::size_t n = 0;
+        for (std::size_t i : fns_) n += ir::isPreludeOrigin(m_.functions[i].originModule) == prelude;
+        return std::to_string(n);
+    }
+    if (path == "module.userExtensions.count" || path == "module.preludeExtensions.count") {
+        const bool prelude = path == "module.preludeExtensions.count";
+        std::size_t n = 0;
+        for (const auto& x : m_.extensions) n += ir::isPreludeOrigin(x.originModule) == prelude;
+        return std::to_string(n);
+    }
+    if (path == "module.userGlobals.count" || path == "module.preludeGlobals.count") {
+        const bool prelude = path == "module.preludeGlobals.count";
+        std::size_t n = 0;
+        for (const auto& g : m_.globals) n += ir::isPreludeOrigin(g.originModule) == prelude;
+        return std::to_string(n);
+    }
+    if (path == "module.stdTypeImports.count") return std::to_string(m_.stdTypeImports.size()); // P43 D18
+    if (path.rfind("module.stdTypeImports.", 0) == 0) {
+        const std::string idx = path.substr(22);
+        if (!idx.empty() && idx.find_first_not_of("0123456789") == std::string::npos) {
+            const std::size_t k = static_cast<std::size_t>(std::stoul(idx));
+            if (k < m_.stdTypeImports.size()) return m_.stdTypeImports[k];
+        }
+    }
+    if (path == "module.isStd")            return m_.moduleIsStd ? "true" : "false"; // P43 D18
+    if (path == "module.namespace")        return m_.moduleNamespace; // P43 D18 ("" = the global namespace)
+    if (path == "module.class")            return m_.moduleClass;     // P43 D18: a declaration key
     if (path == "module.hasEntry")         return entry_ >= 0 ? "true" : "false";
     if (entry_ >= 0) {
         const ir::Function& e = m_.functions[static_cast<std::size_t>(entry_)];
@@ -1614,6 +1648,7 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
         if (f == "isConst") return m_.globals[i].isConst ? "true" : "false";
         if (f == "hasInit") return m_.globals[i].init ? "true" : "false";
         if (f == "isPrelude") return ir::isPreludeOrigin(m_.globals[i].originModule) ? "true" : "false"; // P40 §0
+        if (f == "isStd") return ir::isStdOrigin(m_.globals[i].originModule) ? "true" : "false"; // P43 D18
         if (f == "hoisted.count") return std::to_string(m_.globals[i].hoisted.size()); // P42
     }
     if (path.rfind("module.order.", 0) == 0 && splitIndexed(path, 13, i, f) && i < order_.size()) {

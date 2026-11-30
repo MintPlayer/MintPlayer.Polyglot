@@ -378,7 +378,7 @@ void run_lsp_modules() {
             "fn main() { print(MyMath.twice(5))\n  print(MyMath.K) }\n";
         // twice(5) inlines to (5 * 2); the static const K inlines to 42 (passed to the print free function).
         EmitResult cs = compileStd(prog, findTarget("csharp"));
-        check(cs.ok && has(cs.code, "(5 * 2)") && has(cs.code, "PolyglotProgram.print(42)") && !has(cs.code, "class MyMath"),
+        check(cs.ok && has(cs.code, "(5 * 2)") && has(cs.code, "PolyglotStd.print(42)") && !has(cs.code, "class MyMath"),
               "P13: static method + static const bindings fire on an extern class (C#)");
         EmitResult ts = compileStd(prog, findTarget("typescript"));
         check(ts.ok && has(ts.code, "(5 * 2)") && !has(ts.code, "class MyMath"),

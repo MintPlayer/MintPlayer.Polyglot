@@ -71,6 +71,29 @@ struct OriginMapping {
 // one name in a closure, or one beside a std type of that name, are refused before emitting).
 enum class NamespaceGranularity { File, Directory, Closure };
 
+// P43 D18: manifest `moduleLayout` — a target whose module-level functions and values live in a class per module and
+// whose types live in a namespace per source directory (C#, PHP). Present = the Core computes each module's namespace
+// (`<root namespace option><sep><Pascal.Segments>`) and class (`<PascalStem><classSuffix>`), stamps every free call,
+// function reference, module-value read and extension call with its declaring module's class, and qualifies a
+// reference into another namespace as `<qualifiedPrefix><Ns><sep><Name>` where the keys leave the output.
+struct ModuleLayout {
+    bool present = false;
+    std::string classSuffix;      // `Module`
+    std::string separator;        // namespace separator: C# `.`, PHP `\`
+    std::string qualifiedPrefix;  // a fully qualified reference's lead: C# `global::`, PHP `\`
+    std::string rootOption;       // the target option naming the root namespace (`namespace`)
+    bool caseInsensitive = false; // class (and namespace) names compare ignoring ASCII case (PHP)
+    // The class holding the prelude-origin (core + std) functions and values on a target that keeps them in the
+    // entry or the shared prelude file (C#); "" = they stay free functions (PHP's per-file prelude helpers).
+    std::string preludeClass;
+    // The declaration kinds the target emits as members of the namespace — the names two modules of one namespace
+    // must not share (with the module classes): of "record", "class", "interface", "enum", "union", "unionCase".
+    std::vector<std::string> namespaceMembers;
+    // A child namespace hides a same-named type of its parent (C#: inside `Root`, `Line` names `Root.Line` the
+    // namespace before `Root.Line` the type) — such a type beside a sub-folder of that name is refused.
+    bool namespacesHideTypes = false;
+};
+
 // P43 D4: how a target scopes locals — manifest `localScoping`, which decides what the scope legalizer renames
 // (lower.cpp ScopeLegalizer). Polyglot scopes lexically: a nested binder may shadow an enclosing one, and a nested
 // binder may precede an enclosing binder of the same name.
@@ -152,6 +175,7 @@ struct BackendSpec {
     std::vector<std::string> unboundImports;
     LocalScoping localScoping = LocalScoping::Lexical; // P43 D4 (was the boolean forbidsShadowedLocals)
     NamespaceGranularity namespaceGranularity = NamespaceGranularity::Closure; // P43 D15
+    ModuleLayout moduleLayout;                                                  // P43 D18
     bool expressionOnlyLambdas = false; // lambdas are expression-only; block lambdas hoist to local fns
     // A native `a op= b` on a built-in scalar slot means exactly `a = a op b` as the Binary rule renders it
     // (same §3.C wrap, integer division, concatenation) — C#'s compound narrows back implicitly. Off (the

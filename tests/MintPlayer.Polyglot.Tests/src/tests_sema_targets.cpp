@@ -237,7 +237,7 @@ void run_sema_targets() {
               "P15 C#: async fn -> `async Task<T>` (unwrapped T wrapped by the backend)");
         check(has(cs.code, "async global::System.Threading.Tasks.Task main"),
               "P15 C#: async unit fn -> `async Task` (bare, no <T>)");
-        check(has(cs.code, "await PolyglotProgram.doubleIt(21)"), "P15 C#: `await e` emits `await`");
+        check(has(cs.code, "await MainModule.doubleIt(21)"), "P15 C#: `await e` emits `await`");
         check(has(cs.code, "main().GetAwaiter().GetResult();"),
               "P15 C#: async main is driven synchronously from Main()");
 

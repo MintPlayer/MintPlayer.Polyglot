@@ -563,9 +563,9 @@ void run_engine_p37() {
         EmitResult pyU = compile("fn main() {\n  let _PG_UPPER = 1\n}\n", findTarget("python"));
         check(!pyU.ok && has(pyU.diagnostics[0].message, "'_PG_UPPER' is reserved by target 'python'"),
               "P19/P40 s8: a Python prelude table name (`_PG_*`) refuses on python");
-        EmitResult cs = compile("record PolyglotProgram(x: i32)\nfn main() {}\n", findTarget("csharp"));
-        check(!cs.ok && has(cs.diagnostics[0].message, "'PolyglotProgram' is reserved by target 'csharp'"),
-              "P19: a C#-scaffolding type name ('PolyglotProgram') refuses on csharp");
+        EmitResult cs = compile("record PolyglotStd(x: i32)\nfn main() {}\n", findTarget("csharp"));
+        check(!cs.ok && has(cs.diagnostics[0].message, "'PolyglotStd' is reserved by target 'csharp'"),
+              "P19: a C#-scaffolding type name ('PolyglotStd', the prelude class) refuses on csharp");
         // Prefix families: `__w*` covers every lowering temp, not just one spelled-out name.
         EmitResult w = compile("fn main() {\n  let __w1 = 1\n  var y = __w1\n}\n", findTarget("csharp"));
         bool wReserved = false, wCompiler = false;
@@ -601,7 +601,7 @@ void run_engine_p37() {
                                  "fn main() {\n  let s = switch(5)\n  var y = checked(s.delegate)\n}\n",
                                  findTarget("csharp"));
         check(kcs.ok && has(kcs.code, "record @switch(int @delegate)") && has(kcs.code, "int @checked(int a)") &&
-                  has(kcs.code, "PolyglotProgram.@checked(s.@delegate)") && has(kcs.code, "new @switch(5)"),
+                  has(kcs.code, "MainModule.@checked(s.@delegate)") && has(kcs.code, "new @switch(5)"),
               "P19: C#-keyword names escape as @name at decl, call, member, and construction sites");
         EmitResult kpy = compile("fn global(a: i32): i32 {\n  return a\n}\nfn main() {\n  var y = global(7)\n}\n",
                                  findTarget("python"));

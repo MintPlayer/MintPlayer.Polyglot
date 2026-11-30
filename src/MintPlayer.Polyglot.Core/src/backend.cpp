@@ -99,6 +99,7 @@ public:
     std::vector<std::string> unboundImports() const override { return spec_.unboundImports; }
     LocalScoping localScoping() const override { return spec_.localScoping; }
     NamespaceGranularity namespaceGranularity() const override { return spec_.namespaceGranularity; }
+    const ModuleLayout& moduleLayout() const override { return spec_.moduleLayout; }
     bool expressionOnlyLambdas() const override { return spec_.expressionOnlyLambdas; }
     bool nativeCompoundAssign() const override { return spec_.nativeCompoundAssign; }
     bool lateOperandReads() const override { return !spec_.operandSnapshot.empty(); }
@@ -617,6 +618,17 @@ std::unique_ptr<LoadedBackend> buildBackend(const std::string& artifactJson, std
             for (const auto& d : optionDecls) declared = declared || d.name == ref;
             if (!declared) {
                 error = "plugin '" + name + "': a rule reads 'option." + ref +
+                        "', which the manifest's 'options' block does not declare";
+                return nullptr;
+            }
+        }
+        // P43 D18: the module layout's root namespace is an option too — the same contract.
+        const std::string& root = spec.spec.moduleLayout.rootOption;
+        if (!root.empty()) {
+            bool declared = false;
+            for (const auto& d : optionDecls) declared = declared || d.name == root;
+            if (!declared) {
+                error = "plugin '" + name + "': 'moduleLayout.rootOption' names option '" + root +
                         "', which the manifest's 'options' block does not declare";
                 return nullptr;
             }

@@ -608,10 +608,15 @@ void checkReservedNames(const CompilationUnit& unit, const Backend& backend,
         if (optionReserved)
             for (const auto& [opt, value] : *optionReserved)
                 if (value == name)
-                    diags.error(pos, "identifier '" + name + "' is reserved by target '" + backend.name() +
-                                         "' (its option '" + opt + "' names generated code '" + value +
-                                         "'); rename it or set " + backend.name() + "." + opt + " to another name");
+                    // P43 D18: an entry without an option is a class the target generates for modules
+                    diags.error(pos, opt.empty()
+                                         ? "identifier '" + name + "' is the class target '" + backend.name() +
+                                               "' generates for a module's functions and values; rename it"
+                                         : "identifier '" + name + "' is reserved by target '" + backend.name() +
+                                               "' (its option '" + opt + "' names generated code '" + value +
+                                               "'); rename it or set " + backend.name() + "." + opt + " to another name");
     }
+    // (A `directory` target's namespaces are checked by the compiler, which knows each module's directory.)
     if (backend.namespaceGranularity() == NamespaceGranularity::Closure) checkClosureNames(unit, backend, diags);
 }
 

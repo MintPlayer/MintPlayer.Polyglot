@@ -3758,7 +3758,6 @@ void injectStdOverlays(CompilationUnit& unit, const Backend& backend) {
         a.name = f.name;
         a.mangledName = f.mangledName;
         a.linkName = f.linkName;
-        a.uniqueName = f.uniqueName;
         a.pos = f.pos;
         a.namePos = f.namePos;
         a.generics = f.generics;
@@ -4147,6 +4146,366 @@ private:
     std::vector<std::size_t> enums_, unions_, records_, classes_, interfaces_, globals_, extensions_, functions_;
 };
 
+// ---- P43 D18: directory = namespace, file = class (a target with a manifest `moduleLayout`: C#, PHP) ----------------
+namespace {
+struct LayoutInfo {
+    const ModuleLayout* spec = nullptr; // null = the target has no module layout
+    std::string rootNs;                 // the root namespace option ("" = the global namespace)
+    std::map<int, std::string> nsOf;    // file id -> its namespace, spelled with the target's separator
+    std::map<int, std::string> classOf; // file id -> its module class: a declaration key ("" = free functions)
+    // Every keyed name a reference may need qualified: the user types, union cases and module classes (a module value
+    // is always read through its class, so it never stands alone). A key inside a longer identifier — a composite
+    // such as `_pg_Shape__m` — is not one of these, and is only stripped.
+    std::set<std::string> qualifiable;
+    std::vector<std::string> stdTypes; // the std types the target emits as namespace members (root namespace)
+    // The std types a file of namespace `here` names by their qualified name (none in the root namespace).
+    std::vector<std::string> stdTypeImportsFor(const std::string& here) const {
+        std::vector<std::string> out;
+        if (here == rootNs) return out;
+        for (const auto& t : stdTypes) out.push_back(rootNs.empty() ? t : rootNs + spec->separator + t);
+        return out;
+    }
+    std::string nsOfFile(int fid) const {
+        auto it = nsOf.find(fid);
+        return it == nsOf.end() ? rootNs : it->second;
+    }
+    std::string classOfFile(int fid) const {
+        auto it = classOf.find(fid);
+        return it == classOf.end() ? std::string() : it->second;
+    }
+    // How a file in namespace `here` must spell a declaration of file `fid`: nothing when they share a namespace,
+    // else fully qualified from the global namespace (`global::Root.Sub.` / `\Root\Sub\`) — a `using` would let a
+    // same-named type of another module of that folder, or of the reader's own folder, win (PRD §3.6).
+    std::string prefixFor(int fid, const std::string& here) const {
+        const std::string ns = nsOfFile(fid);
+        if (ns == here) return {};
+        return spec->qualifiedPrefix + (ns.empty() ? std::string() : ns + spec->separator);
+    }
+};
+
+bool isAsciiIdent(const std::string& s) {
+    if (s.empty() || !(std::isalpha(static_cast<unsigned char>(s[0])) || s[0] == '_')) return false;
+    for (char c : s)
+        if (static_cast<unsigned char>(c) >= 0x80 || !(std::isalnum(static_cast<unsigned char>(c)) || c == '_'))
+            return false;
+    return true;
+}
+// `blockdude_solver` -> `BlockdudeSolver`, `io` -> `Io`: each word's first letter uppercased, words split on `_`/`-`.
+std::string pascalWords(const std::string& s) {
+    std::string out;
+    bool start = true;
+    for (char c : s) {
+        if (c == '_' || c == '-') { start = true; continue; }
+        out += start && c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+        start = false;
+    }
+    return out;
+}
+// A path's directory segments, `\` read as `/`, `.` dropped and `..` popped (lexical, like the origins).
+std::vector<std::string> pathSegments(const std::string& path) {
+    std::vector<std::string> out;
+    std::string cur;
+    auto flush = [&] {
+        if (cur == "..") { if (!out.empty()) out.pop_back(); }
+        else if (!cur.empty() && cur != ".") out.push_back(cur);
+        cur.clear();
+    };
+    for (char c : path) {
+        if (c == '/' || c == '\\') flush();
+        else cur += c;
+    }
+    flush();
+    return out;
+}
+std::string dirPart(const std::string& path) {
+    const std::size_t at = path.find_last_of("/\\");
+    return at == std::string::npos ? std::string() : path.substr(0, at);
+}
+std::string stemPart(const std::string& path) {
+    std::string base = path.substr(path.find_last_of("/\\") == std::string::npos ? 0 : path.find_last_of("/\\") + 1);
+    if (base.size() > 3 && base.compare(base.size() - 3, 3, ".pg") == 0) base.resize(base.size() - 3);
+    return base;
+}
+std::string foldAscii(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+std::vector<std::string> splitOn(const std::string& s, const std::string& sep) {
+    std::vector<std::string> out;
+    std::size_t from = 0;
+    for (std::size_t at; (at = s.find(sep, from)) != std::string::npos; from = at + sep.size())
+        out.push_back(s.substr(from, at - from));
+    out.push_back(s.substr(from));
+    return out;
+}
+} // namespace
+
+// Each module's namespace and class (PRD §3.6, settled 2026-11-30): the namespace is the root namespace option followed
+// by the module's directory relative to the source root (the pgconfig's directory; else the entry's), each folder name
+// PascalCased and a dotted folder name read as several segments; the class is `<PascalStem><classSuffix>`. A std module
+// sits in the root namespace (D12). Then the one collision rule left (D18): two members of one namespace — types the
+// target emits as namespace members, and module classes — must not share a name (case-folded where the target ignores
+// case), nor may a type share its name with a child namespace where that hides it (C#).
+static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& unit, const SourceMap& sources,
+                                int entryFileId, const std::string& entryPath, const std::string& sourceRoot,
+                                const std::string& rootNs, DiagnosticBag& diags) {
+    LayoutInfo info;
+    const ModuleLayout& ml = backend.moduleLayout();
+    if (!ml.present) return info;
+    info.spec = &ml;
+    info.rootNs = rootNs;
+    const std::vector<std::string> root = pathSegments(sourceRoot.empty() ? dirPart(entryPath) : sourceRoot);
+    auto join = [&](const std::vector<std::string>& segs) {
+        std::string ns = rootNs;
+        for (const auto& s : segs) ns += (ns.empty() ? "" : ml.separator) + s;
+        return ns;
+    };
+    for (int fid = 1; fid < static_cast<int>(sources.files.size()); ++fid) {
+        const std::string& path = sources.files[fid];
+        if (path.rfind("std.", 0) == 0) { // std (and std.core): the root namespace (D12)
+            info.nsOf[fid] = rootNs;
+            if (path == kCoreModuleName || !backend.preludePerFile()) {
+                // kept in the prelude: one class (C#), or free helpers each file defines in its own namespace (PHP)
+                info.classOf[fid] = ml.preludeClass;
+            } else {
+                // a std module with a file of its own (PHP): a class like a user module's, `std.text.utf8` ->
+                // `StdTextUtf8Module` — a free function there would be out of reach of a sub-namespace (PHP falls back
+                // from the current namespace to the GLOBAL one, never to the root)
+                std::string cls;
+                for (const auto& w : splitOn(path, ".")) cls += pascalWords(w);
+                info.classOf[fid] = declkey::make(cls + ml.classSuffix, fid);
+            }
+            continue;
+        }
+        const bool unnamedEntry = fid == entryFileId && entryPath.empty();
+        std::vector<std::string> segs;
+        if (!unnamedEntry) {
+            const std::vector<std::string> dir = pathSegments(dirPart(path));
+            bool inside = dir.size() >= root.size();
+            for (std::size_t i = 0; inside && i < root.size(); ++i)
+                inside = dir[i] == root[i] || foldAscii(dir[i]) == foldAscii(root[i]);
+            if (!inside) {
+                diags.error(SourcePos{1, 1, fid},
+                            "module '" + path + "' lies outside the source root '" +
+                                (sourceRoot.empty() ? dirPart(entryPath) : sourceRoot) + "': on target '" +
+                                backend.name() + "' a module's namespace is its directory relative to that root (the "
+                                "pgconfig's directory); move the module under it");
+                continue;
+            }
+            for (std::size_t i = root.size(); i < dir.size(); ++i) {
+                for (const auto& word : splitOn(dir[i], ".")) { // a dotted folder: several segments
+                    const std::string piece = pascalWords(word);
+                    if (piece.empty()) continue;
+                    if (!isAsciiIdent(piece)) {
+                        diags.error(SourcePos{1, 1, fid},
+                                    "the folder '" + dir[i] + "' of module '" + path + "' gives the namespace segment '" +
+                                        piece + "', which is not an identifier on target '" + backend.name() +
+                                        "'; rename the folder");
+                        segs.clear();
+                        break;
+                    }
+                    segs.push_back(piece);
+                }
+            }
+        }
+        info.nsOf[fid] = join(segs);
+        const std::string cls = pascalWords(unnamedEntry ? std::string("main") : stemPart(path)) + ml.classSuffix;
+        if (!isAsciiIdent(cls)) {
+            diags.error(SourcePos{1, 1, fid}, "module '" + path + "' would get the class '" + cls + "' on target '" +
+                                                  backend.name() + "', which is not an identifier; rename the file");
+            continue;
+        }
+        info.classOf[fid] = declkey::make(cls, fid);
+    }
+
+    // The namespace rule. Each member: its printed name, the file declaring it, where, and what it is.
+    struct Member {
+        std::string name;
+        int fid;
+        SourcePos pos;
+        std::string what;
+    };
+    std::map<std::string, std::map<std::string, std::vector<Member>>> byNs; // folded ns -> folded name -> members
+    std::map<std::string, std::string> nsShown;                            // folded ns -> as spelled
+    auto fold = [&](const std::string& s) { return ml.caseInsensitive ? foldAscii(s) : s; };
+    auto add = [&](const std::string& keyed, int fid, SourcePos pos, const std::string& what) {
+        if (keyed.empty()) return;
+        if (declkey::isKey(keyed)) info.qualifiable.insert(keyed);
+        else if (fid > 0 && fid < static_cast<int>(sources.files.size()) &&
+                 sources.files[fid].rfind("std.", 0) == 0 && what != "the module class" &&
+                 std::find(info.stdTypes.begin(), info.stdTypes.end(), keyed) == info.stdTypes.end())
+            info.stdTypes.push_back(keyed);
+        const std::string ns = info.nsOfFile(fid);
+        nsShown[fold(ns)] = ns;
+        const std::string name = declkey::strip(keyed);
+        byNs[fold(ns)][fold(name)].push_back({name, fid, pos, what});
+    };
+    for (const auto& [fid, cls] : info.classOf)
+        if (!cls.empty() && declkey::isKey(cls)) add(cls, fid, SourcePos{1, 1, fid}, "the module class");
+    if (!ml.preludeClass.empty()) add(ml.preludeClass, 0, SourcePos{}, "the std library class");
+    auto kind = [&](const char* k) {
+        return std::find(ml.namespaceMembers.begin(), ml.namespaceMembers.end(), k) != ml.namespaceMembers.end();
+    };
+    auto at = [](const SourcePos& name, const SourcePos& decl) { return name.line ? name : decl; };
+    if (kind("record"))
+        for (const auto& d : unit.records) add(d.name, d.pos.fileId, at(d.namePos, d.pos), "the record");
+    if (kind("class"))
+        for (const auto& d : unit.classes)
+            if (!d.isExtern) add(d.name, d.pos.fileId, at(d.namePos, d.pos), "the class");
+    if (kind("interface"))
+        for (const auto& d : unit.interfaces) add(d.name, d.pos.fileId, at(d.namePos, d.pos), "the interface");
+    if (kind("enum"))
+        for (const auto& d : unit.enums) add(d.name, d.pos.fileId, at(d.namePos, d.pos), "the enum");
+    for (const auto& d : unit.unions) {
+        if (kind("union")) add(d.name, d.pos.fileId, at(d.namePos, d.pos), "the union");
+        if (kind("unionCase"))
+            for (const auto& c : d.cases) add(c.name, d.pos.fileId, c.pos.line ? c.pos : d.pos, "the union case");
+    }
+    auto where = [&](const Member& m) {
+        if (m.fid <= 0 || m.fid >= static_cast<int>(sources.files.size())) return std::string("the std library");
+        const std::string& f = sources.files[m.fid];
+        return f.rfind("std.", 0) == 0 ? std::string("the std library") : "'" + f + "'";
+    };
+    for (const auto& [ns, names] : byNs)
+        for (const auto& [n, members] : names) {
+            if (members.size() < 2) continue;
+            const Member& a = members[0];
+            const Member& b = members[1];
+            const Member& at2 = b.fid > 0 ? b : a; // report at a user declaration
+            const std::string shown = nsShown[ns].empty() ? std::string("the global namespace")
+                                                          : "namespace '" + nsShown[ns] + "'";
+            diags.error(at2.pos, "'" + b.name + "' is declared twice in " + shown + " on target '" + backend.name() +
+                                     "': " + a.what + " '" + a.name + "' in " + where(a) + " and " + b.what + " '" +
+                                     b.name + "' in " + where(b) + " — a namespace holds one name once (one source "
+                                     "folder is one namespace); rename one, or move its module to another folder");
+        }
+    // A std type is referred to by its bare name from every namespace (it sits in the root one, D12), so a user type of
+    // that name in ANY namespace would hide it from the modules of its folder. (In the root namespace the rule above
+    // already caught it.)
+    {
+        std::set<std::string> stdTypes;
+        for (const auto& [ns, names] : byNs)
+            for (const auto& [n, members] : names)
+                for (const auto& m : members)
+                    if (where(m) == "the std library" && m.what != "the module class" && m.what != "the std library class")
+                        stdTypes.insert(n);
+        for (const auto& [ns, names] : byNs) {
+            if (ns == fold(rootNs)) continue;
+            for (const auto& [n, members] : names)
+                if (stdTypes.count(n))
+                    for (const auto& m : members)
+                        if (where(m) != "the std library") {
+                            diags.error(m.pos, m.what + " '" + m.name + "' has the name of a std library type this build "
+                                                        "uses: on target '" + backend.name() + "' it would hide that type "
+                                                        "from the other modules of namespace '" + nsShown[ns] +
+                                                        "'; rename it");
+                            break;
+                        }
+        }
+    }
+    if (ml.namespacesHideTypes) {
+        // `Root` + folder `line` = namespace `Root.Line`: inside `Root`, the name `Line` reads as that namespace.
+        for (const auto& [fid, ns] : info.nsOf) {
+            if (ns.size() <= rootNs.size()) continue;
+            std::string parent = rootNs;
+            for (const auto& child : splitOn(rootNs.empty() ? ns : ns.substr(rootNs.size() + ml.separator.size()),
+                                             ml.separator)) {
+                auto names = byNs.find(fold(parent));
+                if (names != byNs.end())
+                    if (auto hit = names->second.find(fold(child)); hit != names->second.end()) {
+                        const Member& m = hit->second.front();
+                        diags.error(m.pos, m.what + " '" + m.name + "' has the name of the namespace '" +
+                                               (parent.empty() ? child : parent + ml.separator + child) +
+                                               "' (a source folder) beside it: on target '" + backend.name() +
+                                               "' the namespace would hide it; rename one");
+                        names->second.erase(hit); // once
+                    }
+                parent = parent.empty() ? child : parent + ml.separator + child;
+            }
+        }
+    }
+    return info;
+}
+
+// Every free call, function reference, module-value read and extension call names its declaring module's class
+// (`node.moduleClass`), from the file id lowering recorded. A target without a module layout reads none of it.
+static void stampModuleClasses(ir::Module& m, const LayoutInfo& layout) {
+    if (!layout.spec) return;
+    std::function<void(ir::ExprPtr&)> expr;
+    std::function<void(std::vector<ir::StmtPtr>&)> block;
+    expr = [&](ir::ExprPtr& e) {
+        if (!e) return;
+        switch (e->kind) {
+            case ir::ExprKind::Var: {
+                auto& v = static_cast<ir::Var&>(*e);
+                if (v.declFile) v.moduleClass = layout.classOfFile(v.declFile);
+                break;
+            }
+            case ir::ExprKind::Call: {
+                auto& c = static_cast<ir::Call&>(*e);
+                if (c.isFree && c.declFile) c.moduleClass = layout.classOfFile(c.declFile);
+                break;
+            }
+            case ir::ExprKind::MethodCall: {
+                auto& mc = static_cast<ir::MethodCall&>(*e);
+                if (mc.isExtension && mc.declFile) mc.moduleClass = layout.classOfFile(mc.declFile);
+                break;
+            }
+            default: break;
+        }
+        ir::forEachChild(*e, expr, block);
+    };
+    block = [&](std::vector<ir::StmtPtr>& b) {
+        for (auto& s : b)
+            if (s) ir::forEachChild(*s, expr, block);
+    };
+    auto params = [&](std::vector<ir::Param>& ps) {
+        for (auto& p : ps) expr(p.defaultValue);
+    };
+    for (auto* list : {&m.functions, &m.extensions})
+        for (auto& f : *list) {
+            params(f.params);
+            block(f.body);
+            expr(f.exprBody);
+        }
+    auto method = [&](ir::Method& mm) {
+        params(mm.params);
+        block(mm.body);
+        expr(mm.exprBody);
+        block(mm.setterBody);
+    };
+    for (auto& r : m.records) for (auto& mm : r.methods) method(mm);
+    for (auto& c : m.classes) {
+        for (auto& mm : c.methods) method(mm);
+        params(c.initParams);
+        block(c.superHoisted);
+        for (auto& a : c.superArgs) expr(a);
+        block(c.initBody);
+        for (auto& fl : c.fields) {
+            block(fl.hoisted);
+            expr(fl.init);
+        }
+    }
+    for (auto& g : m.globals) {
+        block(g.hoisted);
+        expr(g.init);
+    }
+    // A value whose module has a class is a static member of it, read through the class — never a global a body must
+    // declare (PHP `global $x;`). Only a value of a class-less module (the core prelude on PHP) stays one.
+    std::unordered_set<std::string> classed;
+    for (const auto& g : m.globals)
+        if (!layout.classOfFile(g.pos.fileId).empty()) classed.insert(g.name);
+    auto prune = [&](std::vector<std::string>& refs) {
+        refs.erase(std::remove_if(refs.begin(), refs.end(), [&](const std::string& n) { return classed.count(n) != 0; }),
+                   refs.end());
+    };
+    for (auto* list : {&m.functions, &m.extensions})
+        for (auto& f : *list) prune(f.globalRefs);
+    for (auto& r : m.records) for (auto& mm : r.methods) prune(mm.globalRefs);
+    for (auto& c : m.classes) for (auto& mm : c.methods) prune(mm.globalRefs);
+}
+
 // P43 D15: the last step of every emitted file. Module-level names reach the emitter as declaration keys (declkey.hpp),
 // so the finished text still tells two same-named declarations apart; this is where the keys leave. A file that would
 // print two DIFFERENT declarations under one spelling — a target namespace holds one, and Polyglot never renames a
@@ -4172,17 +4531,31 @@ static std::set<std::string> bareImportedNames(const std::vector<ir::ModuleImpor
             }
     return out;
 }
+// P43 D18: on a module-layout target, `layout` and `here` (this file's namespace) qualify each standalone reference to a
+// type, case or module class of ANOTHER namespace from the global namespace — never a member (after `.`, `::`, `->`,
+// `\`), nor a key inside a longer identifier.
 static std::string finishEmit(const std::string& code, const std::string& fileLabel, const SourceMap& sources,
-                              DiagnosticBag& diags, const std::set<std::string>* bareImports = nullptr) {
+                              DiagnosticBag& diags, const std::set<std::string>* bareImports = nullptr,
+                              const LayoutInfo* layout = nullptr, const std::string& here = {}) {
     if (code.find(declkey::kOpen) == std::string::npos && code.find(declkey::kClose) == std::string::npos) return code;
     std::map<std::string, std::set<std::string>> spellings; // printed spelling -> the declarations printed as it
+    std::vector<std::pair<std::size_t, std::string>> qualify; // (where a standalone reference starts, its prefix)
     for (std::size_t i = code.find(declkey::kOpen); i != std::string::npos; i = code.find(declkey::kOpen, i + 1)) {
         const std::size_t n = declkey::infixAt(code, i);
         if (!n) continue;
         std::size_t from = i;
         while (from > 0 && emittedNameByte(code[from - 1])) --from;
         const std::string raw = code.substr(from, i + n - from);
-        spellings[declkey::strip(raw)].insert(raw);
+        std::string prefix;
+        if (layout && layout->spec && layout->qualifiable.count(raw) &&
+            (i + n >= code.size() || !emittedNameByte(code[i + n]))) {
+            const char before = from > 0 ? code[from - 1] : '\0';
+            const bool member = before == '.' || before == ':' || before == '\\' ||
+                                (before == '>' && from > 1 && code[from - 2] == '-');
+            if (!member) prefix = layout->prefixFor(declkey::fileOf(raw), here);
+            if (!prefix.empty()) qualify.push_back({from, prefix});
+        }
+        spellings[prefix + declkey::strip(raw)].insert(raw);
         i += n - 1;
     }
     // A std declaration (or a function) imported under the spelling of a user declaration this file prints.
@@ -4212,7 +4585,17 @@ static std::string finishEmit(const std::string& code, const std::string& fileLa
                         " and in " + moduleOf(b) + "): one file of the target is one namespace, and Polyglot never "
                         "renames a declaration; rename one, or keep them out of one file");
     }
-    std::string out = declkey::strip(code);
+    std::string qualified;
+    if (!qualify.empty()) { // insert each prefix where its reference starts (positions ascend)
+        std::size_t last = 0;
+        for (const auto& [at, prefix] : qualify) {
+            qualified.append(code, last, at - last);
+            qualified += prefix;
+            last = at;
+        }
+        qualified.append(code, last, std::string::npos);
+    }
+    std::string out = declkey::strip(qualify.empty() ? code : qualified);
     if (out.find(declkey::kOpen) != std::string::npos || out.find(declkey::kClose) != std::string::npos)
         diags.error(SourcePos{}, "internal error: " + fileLabel + " holds a malformed declaration key — a target rule "
                                  "changed a name's key bytes; this is a Polyglot bug, please report it");
@@ -4322,6 +4705,22 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         return it != fileOptions.end() ? it->second : fileOptions[""];
     };
 
+    // P43 D18: on a target with a module layout, each module's namespace and class — and the namespace collision rule.
+    // The module classes are generated names: a user identifier spelling one is refused like an option's class was.
+    const ModuleLayout& moduleLayout = target.backend()->moduleLayout();
+    const LayoutInfo layout =
+        computeLayout(*target.backend(), unit, result.sources, entryFileId, entryPath, lib.sourceRoot,
+                      moduleLayout.rootOption.empty() ? std::string() : optionsOf("").count(moduleLayout.rootOption)
+                                                                            ? optionsOf("").at(moduleLayout.rootOption)
+                                                                            : std::string(),
+                      diags);
+    if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
+    {
+        std::set<std::string> classes;
+        for (const auto& [fid, cls] : layout.classOf)
+            if (!cls.empty() && classes.insert(declkey::strip(cls)).second) optionReserved.push_back({"", declkey::strip(cls)});
+    }
+
     // P19 §7: user identifiers colliding with the target's generated names/globals (or pgconfig-forbidden
     // names) refuse here — the silent-collision miscompiles, made loud.
     checkReservedNames(unit, *target.backend(), lib.forbiddenIdentifiers, diags, &optionReserved);
@@ -4332,7 +4731,12 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // inlining it, so N independent link roots don't each emit it (C#: CS0101/CS8863 in one assembly).
     // P39: manifest data (`sharedPreludeFile`), not a target-name comparison — the Core never asks
     // "is this C#?".
-    const bool splitPrelude = !sharedOnly && target.backend()->sharedPreludeFile() && lib.sharedPrelude;
+    // P43 D18/D12: the prelude-origin (core + std) declarations of a module-layout target live in the ROOT namespace;
+    // an entry in another namespace cannot hold them (one file is one namespace), so they move to their own file.
+    const bool entryOffRoot = layout.spec && !moduleLayout.preludeClass.empty() &&
+                              layout.nsOfFile(entryFileId) != layout.rootNs;
+    const bool splitPrelude =
+        !sharedOnly && target.backend()->sharedPreludeFile() && (lib.sharedPrelude || entryOffRoot);
 
     // P40 A2 backstop: an expression lowering had no rule for is a compiler bug — report it and write nothing,
     // instead of shipping the `__polyglot_unlowered_expr__` placeholder (a runtime-only failure on TS/Python/PHP).
@@ -4354,6 +4758,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     lowerTimer.reset();
     PhaseTimer emitTimer("emit"); // P43 S1: slicing + every emitted file, to the end of the compile
     if (loweringFailed(whole)) { result.diagnostics = diags.items(); return result; } // P40 A2: write nothing
+    stampModuleClasses(whole, layout); // P43 D18
     // P42 D21: where every file carries its own prelude (manifest `preludePerFile`), each non-core std module with
     // emitted declarations becomes a shared file of its own; C# keeps them in the entry or the shared prelude.
     const std::set<std::string> stdOrigins = target.backend()->preludePerFile() && !sharedOnly
@@ -4366,6 +4771,11 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         pruneUnreachablePrelude(module); // P40 §0: only the prelude this program reaches
         deriveAttrImports(module);       // P41 D5: the import lines the kept declarations use
         module.options = optionsOf(""); // P40 B1: rules read `option.<name>` (defaults = byte-identical)
+        if (layout.spec) { // P43 D18
+            module.moduleNamespace = layout.nsOfFile(entryFileId);
+            module.moduleClass = layout.classOfFile(entryFileId);
+            module.stdTypeImports = layout.stdTypeImportsFor(module.moduleNamespace);
+        }
         module.originInfo = lib.originInfo;      // P38: off => byte-identical
         module.sourceFiles = result.sources.files;
         if (lib.originInfo && lib.originBaseDir) module.originBaseDir = lib.originBaseDir(""); // P40 B7
@@ -4374,10 +4784,11 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             // Core never learns where a file is routed, so it cannot compute map-relative paths itself.
             std::vector<std::array<int, 3>> origins;
             result.code = finishEmit(target.backend()->emitWithOrigins(module, origins), "the output file",
-                                     result.sources, diags);
+                                     result.sources, diags, nullptr, &layout, module.moduleNamespace);
             for (const auto& o : origins) result.origins.push_back(OriginRecord{o[0], o[1], o[2]});
         } else {
-            result.code = finishEmit(target.backend()->emit(module), "the output file", result.sources, diags);
+            result.code = finishEmit(target.backend()->emit(module), "the output file", result.sources, diags, nullptr,
+                                     &layout, module.moduleNamespace);
         }
         result.diagnostics = diags.items(); // warnings reach the host on success too (P40 A1)
         result.ok = !diags.hasErrors();     // P43 D15: finishEmit refuses a file that prints two declarations as one
@@ -4516,6 +4927,16 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     const SlotsByOrigin slots = slotsByOrigin(whole);
     std::optional<ClosureIndex> closureIndex;
 
+    // P43 D18: an emitted file's origin -> its file id (a module's canonical path and a std module's name are its
+    // SourceMap entry; the prelude file has none: 0).
+    std::map<std::string, int> fileIdByOrigin;
+    for (std::size_t f = 1; f < result.sources.files.size(); ++f)
+        fileIdByOrigin.emplace(result.sources.files[f], static_cast<int>(f));
+    auto fileIdOfOrigin = [&](const std::string& origin) {
+        auto it = fileIdByOrigin.find(origin);
+        return it == fileIdByOrigin.end() ? 0 : it->second;
+    };
+
     // Emit one file: slice `whole` to the `keep`-origin decls, set link/access, resolve imports, emit.
     // P40 §0: `forcedReach` names prelude declarations reached ELSEWHERE (the shared prelude's union across
     // roots); null = compute it here. A per-file-prelude target keeps only what THIS file reaches.
@@ -4556,6 +4977,13 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         deriveAttrImports(m);                       // P41 D5: exactly the lines this file's declarations use
         m.linked = true;
         m.options = optionsOf(importOrigin); // the prelude file (importOrigin = its basename) takes the entry's
+        if (layout.spec) { // P43 D18: the prelude file is in the root namespace, holding no module's class
+            const int fid = importOrigin.empty() ? entryFileId : fileIdOfOrigin(importOrigin);
+            m.moduleNamespace = fid ? layout.nsOfFile(fid) : layout.rootNs;
+            m.moduleClass = fid ? layout.classOfFile(fid) : std::string();
+            m.stdTypeImports = layout.stdTypeImportsFor(m.moduleNamespace);
+            m.moduleIsStd = ir::isStdOrigin(importOrigin);
+        }
         m.originInfo = lib.originInfo;      // P38: off => byte-identical
         // P40 B7: the entry and the prelude file (which follows the entry's directory) route as origin "" — and so
         // does a std file (P42 D21).
@@ -4571,12 +4999,14 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
                                  : "output file '" + (baseByCanon.count(importOrigin) ? baseByCanon[importOrigin]
                                                                                       : importOrigin) + "'";
         const std::set<std::string> bareImports = bareImportedNames(m.imports);
-        if (!lib.originInfo) return finishEmit(target.backend()->emit(m), label, result.sources, diags, &bareImports);
+        if (!lib.originInfo)
+            return finishEmit(target.backend()->emit(m), label, result.sources, diags, &bareImports, &layout,
+                              m.moduleNamespace);
         // P38: same as the single-file path, but each emitted FILE gets its own origin list — the caller
         // below stashes it on the matching ModuleFile.
         std::vector<std::array<int, 3>> origins;
-        std::string code =
-            finishEmit(target.backend()->emitWithOrigins(m, origins), label, result.sources, diags, &bareImports);
+        std::string code = finishEmit(target.backend()->emitWithOrigins(m, origins), label, result.sources, diags,
+                                      &bareImports, &layout, m.moduleNamespace);
         lastOrigins.clear();
         for (const auto& o : origins) lastOrigins.push_back(OriginRecord{o[0], o[1], o[2]});
         return code;

@@ -366,35 +366,39 @@ void run_routing_origin() {
         check(!castStr.ok, "issue#34: (i32) on a string stays rejected (regression)");
     }
 
-    // issue #35 — PHP: module globals must be visible inside methods and property getters, not just free
-    // functions (ir::Method now carries globalRefs; the PHP MethodDecl emits the `global $…;` prologue).
+    // issue #35 — module values must be visible inside methods and property getters, not just free functions.
+    // P43 D18: a module's values are static members of its class (PHP `public static $TABLE;`, C# `internal static
+    // readonly`), read through the class from anywhere — no `global $x;` prologue, no `using static`.
     {
         auto phpOf = [&](const char* src) { return compileStd(src, findTarget("php")); };
         EmitResult method = phpOf("let TABLE: i32[] = [10, 20, 30]\n"
                                   "class Box {\n  fn lookup(i: i32): i32 => TABLE[i]\n}\nfn main() {}\n");
-        check(method.ok && has(method.code, "global $TABLE;"), "issue#35: PHP class method gets `global`");
+        check(method.ok && has(method.code, "MainModule::$TABLE[$i]") && has(method.code, "public static $TABLE;") &&
+                  !has(method.code, "global $"),
+              "issue#35 / D18: a PHP class method reads the module value through its class");
         EmitResult getter = phpOf("const LIMIT: i32 = 7\n"
                                   "record Vec(x: i32) {\n  let cap: i32 => LIMIT\n}\nfn main() {}\n");
-        check(getter.ok && has(getter.code, "global $LIMIT;"), "issue#35: PHP property getter gets `global`");
+        check(getter.ok && has(getter.code, "MainModule::$LIMIT") && !has(getter.code, "global $"),
+              "issue#35 / D18: a PHP property getter reads the module value through its class");
         EmitResult lambda = phpOf("let BASE: i32 = 5\n"
                                   "class Box {\n  fn all(): i32 {\n    let f = (x: i32) => x + BASE\n    return f(1)\n  }\n}\nfn main() {}\n");
-        check(lambda.ok && has(lambda.code, "global $BASE;"), "issue#35: closure inside a method reaches the global");
+        check(lambda.ok && has(lambda.code, "MainModule::$BASE") && !has(lambda.code, "global $") &&
+                  !has(lambda.code, "$GLOBALS"),
+              "issue#35 / D18: a closure inside a method reads the module value through its class");
         EmitResult shadow = phpOf("let TABLE: i32[] = [1]\n"
                                   "class Box {\n  fn own(TABLE: i32): i32 => TABLE\n}\nfn main() {}\n");
-        check(shadow.ok && !has(shadow.code, "global $TABLE;"), "issue#35: a shadowing param suppresses `global`");
+        check(shadow.ok && !has(shadow.code, "return MainModule::$TABLE"), "issue#35: a shadowing param wins");
         EmitResult freeFn = phpOf("let TABLE: i32[] = [10, 20]\nfn readIt(): i32 => TABLE[1]\nfn main() {}\n");
-        check(freeFn.ok && has(freeFn.code, "global $TABLE;"), "issue#35: free-function path unchanged (regression)");
-        // The C# leg (found by module_globals.pg): globals are fields of PolyglotProgram, so a member of
-        // ANOTHER type referencing one bare didn't compile. `using static PolyglotProgram;` (emitted only
-        // when globals exist) + `internal` fields make them reachable with correct shadowing semantics.
+        check(freeFn.ok && has(freeFn.code, "MainModule::$TABLE[1]") && has(freeFn.code, "MainModule::$TABLE = ") &&
+                  !has(freeFn.code, "global $"),
+              "issue#35 / D18: the module's own functions read it through the class too; its init follows the class");
+        // The C# leg (found by module_globals.pg): a member of ANOTHER type referencing a module value.
         EmitResult cs = compileStd("let TABLE: i32[] = [10, 20]\n"
                                    "class Box {\n  fn lookup(i: i32): i32 => TABLE[i]\n}\nfn main() {}\n",
                                    findTarget("csharp"));
-        check(cs.ok && has(cs.code, "using static PolyglotProgram;") && has(cs.code, "internal static readonly"),
-              "issue#35: C# type members reach module globals (using static + internal fields)");
-        EmitResult csNone = compileStd("fn main() {}\n", findTarget("csharp"));
-        check(csNone.ok && !has(csNone.code, "using static"),
-              "issue#35: no globals -> no using-static line (byte-gate)");
+        check(cs.ok && has(cs.code, "MainModule.TABLE[i]") && has(cs.code, "internal static readonly") &&
+                  !has(cs.code, "using static"),
+              "issue#35 / D18: C# type members read module values through the module's class");
     }
 
     // issue #36 — PHP List<T>/T[] are \ArrayObject (true reference semantics): construction boxes, and

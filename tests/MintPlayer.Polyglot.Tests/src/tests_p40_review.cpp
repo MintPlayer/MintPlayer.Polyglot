@@ -105,8 +105,8 @@ void run_p40_review() {
                           "a contravariant function value converts");
                 refusesR5("fn feed(f: (i32) => i32): i32 => f(1)\nfn g(): i32 {\n  let h: (i64) => i32 = (a: i64) => 1\n"
                           "  return feed(h)\n}\n", "function types must match exactly", "scalar parameters stay exact");
-                emitsR5("let later: i32 = 5\nfn mk(): () => i32 => () => later * 2\n", "php", {"$GLOBALS['later']"}, {},
-                        "PHP reads a module value live inside a lambda");
+                emitsR5("let later: i32 = 5\nfn mk(): () => i32 => () => later * 2\n", "php", {"MainModule::$later * 2"},
+                        {"$GLOBALS"}, "PHP reads a module value live inside a lambda (through its class, P43 D18)");
                 refusesR5("fn f(): i32 {\n  let cb: () => unit = null\n  return 0\n}\n", "declare the slot '(() => unit)?'",
                           "a nullable function slot hint is parenthesized");
                 // #4: a class a module value reaches is defined before the value.
@@ -137,7 +137,7 @@ void run_p40_review() {
                       "r5: a class nothing derives from may call its own override in its constructor (#6)");
                 // #7: C# assigns a subclass's non-literal field initializers after the base call.
                 emitsR5("fn n(): i32 => 1\nopen class A {\n  var a: i32 = n()\n}\nclass B : A {\n  var b: i32 = n()\n  var c: i32 = 3\n}\n",
-                        "csharp", {"public int b;", "public int c = 3;", "this.b = PolyglotProgram.n();"}, {},
+                        "csharp", {"public int b;", "public int c = 3;", "this.b = MainModule.n();"}, {},
                         "C# defers a subclass's non-literal field initializer into its constructor (#7)");
                 // #8, #10
                 refusesR5("open class A {\n  constructor(v: i32) {\n  }\n}\nclass B : A {\n  constructor(n: i32) {\n"
@@ -517,7 +517,7 @@ void run_p40_review() {
                 emitsR6("fn g(): string {\n  let f = () => \"x\"\n  return f() + \"|\" + \"z\"\n}\n", "php", {"$f() . \"|\" . \"z\""}, {},
                         "PHP concatenates a typed lambda local's result");
                 emitsR6("fn f(): string => \"top\"\nfn k(): string {\n  let f = () => \"loc\"\n  return f()\n}\n", "csharp",
-                        {"return f();"}, {"PolyglotProgram.f()"}, "a local lambda shadowing a function is called through its value");
+                        {"return f();"}, {"MainModule.f()"}, "a local lambda shadowing a function is called through its value");
                 // Part 2 — C#: a generic T? compared with null is a presence test (no `(T?)` switch arms: CS8506).
                 emitsR6("fn has<T>(a: T?): bool => a != null\n", "csharp", {"=> true", "=> false"}, {"(T?)"},
                         "a generic T? null test matches on the case");

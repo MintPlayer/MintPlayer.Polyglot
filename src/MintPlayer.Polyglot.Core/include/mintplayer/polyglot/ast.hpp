@@ -268,7 +268,9 @@ struct Expr {
     TypeRef castType;              // Cast/Is/As: the target/tested type (operand is `lhs`; Is binding is `text`)
     std::string overloadName;      // Call: the resolved overload's mangled name (set by sema); empty = none
     std::string linkName;          // Call: the resolved overload's LINK name (FunctionDecl::linkName); empty = none
-    std::string uniqueName;        // Call: the resolved overload's UNIQUE name (FunctionDecl::uniqueName); empty = none
+    // P43 D18: the file of the module-level declaration a Call, a function reference or a module-value Name
+    // resolved to (set by sema) — C# and PHP reach it through that module's class. 0 = none (a local, a lambda).
+    int declFile = 0;
     std::string staticOwner;       // Name/Call: resolves to a static/const member of this enclosing class
                                    // (set by sema so lowering can qualify it as `Owner.member`); empty = none
     // Member (the callee of a call, set by sema — P42 slice 6): the key (`extensionKey`) of the extension the call
@@ -323,15 +325,13 @@ struct Stmt {
 struct FunctionDecl {
     std::string name;
     std::string mangledName;       // per-target name for overloads (set by sema); == name when not overloaded
-    // P40 review r3 2(e) / r4 #12-#13: the name for a target that links every module's free functions into ONE
-    // scope WITH native overloading (C#'s PolyglotProgram): == name unless the program has a REAL clash — a
-    // call where a second same-named declaration of that one scope could also apply, so the target's own
-    // overload resolution might bind another overload than sema chose (a generic beside a specific one, or an
-    // overload from a module the caller never imported). Then the always-mangled signature name.
+    // P40 review r3 2(e) / r4 #12-#13: the name for a target that puts a module's functions into one class WITH
+    // native overloading (C#; P43 D18 made that class per module): == name unless the module has a REAL clash — a
+    // call where a second same-named declaration of that class could also apply, so the target's own overload
+    // resolution might bind another overload than sema chose (a generic beside a specific one). Then the
+    // always-mangled signature name. (A target WITHOUT overloading names a function by its `mangledName`: since
+    // D18 no target links two modules' functions into one scope, so no program-wide unique name is needed.)
     std::string linkName;
-    // P40 review r4 #13: the name for a one-scope target WITHOUT overloading (PHP's function namespace): the
-    // signature name whenever the program declares the name more than once, else the name.
-    std::string uniqueName;
     SourcePos pos;                 // the `fn` keyword
     SourcePos namePos;             // the function-name identifier (where go-to-definition targets it; §4.8)
     std::vector<GenericParam> generics;

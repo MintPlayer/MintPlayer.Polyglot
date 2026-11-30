@@ -202,6 +202,23 @@ one semantically correct answer each.
   one folder collide. The Core refuses that, by data only.
 - **The C# entry** (`isEntry`, lower.cpp:639) is hosted in the entry module's class.
 
+**Settled with the maintainer, 2026-11-30 (slice 10, after surveying the consumers MintPlayer.AI and MintPlayer.Spark):**
+- **The module class is `<Stem>Module`**, the file stem PascalCased: `color.pg` → `ColorModule`,
+  `blockdude_solver.pg` → `BlockdudeSolverModule`. A bare stem was ruled out: 37 Mercator.Cad modules declare a type
+  with their own name (`color.pg` declares `Color`), and PHP class names ignore case. The `class` option is removed
+  (no backward compatibility); `namespace` becomes the target-wide root.
+- **The relative directory is taken from the pgconfig's directory** (without a pgconfig, the entry file's directory).
+  A module outside it is a build error.
+- **Segments are PascalCased**: each word's first letter is uppercased, words split on `_` and `-`
+  (`io/dwg` → `Io.Dwg`). A dot in a folder name separates segments, as .NET maps a dotted folder
+  (`MintPlayer.AI.Environments` → three segments). A segment that is still not an identifier is an error.
+- **The collision rule is per namespace, not per folder**: two modules whose types or module classes meet in one
+  namespace (`io` and `Io`, or `a.b` and `a/b`, land on one) are refused. PHP compares case-folded (a manifest fact).
+- **References across namespaces are fully qualified** (C# `global::Root.Sub.Name`, PHP `\Root\Sub\Name`). A
+  `using Root.Sub;` is unsound under D15: another module of that folder may declare a same-named type (CS0104), and
+  a folder-mate's type would win over an imported one. The qualification is applied where keys leave the output
+  (`finishEmit`), which knows each key's module, so every type, case and module-class reference is covered in one place.
+
 ### 3.7 The shared directory and Python packages (D11, D12, D13) — #90, #85
 
 - **The host computes `sharedDir[target]` from the config** (D11), before compiling.

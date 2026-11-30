@@ -119,7 +119,7 @@ void printUsage() {
         << "         are relative to the generated file (absolute only across drives), so committed\n"
         << "         output does not depend on the checkout location.\n"
         << "         --target-option sets an option a target plugin declares (csharp.namespace=My.Lib,\n"
-        << "         csharp.class, csharp.access=public, php.namespace=...). It wins over pgconfig\n"
+        << "         csharp.access=public, php.namespace=...). It wins over pgconfig\n"
         << "         \"targetOptions\" (project level or per include rule). Repeatable.\n"
         << "         --watch rebuilds whenever the input, an imported .pg, or pgconfig.json changes\n"
         << "         (a failed rebuild keeps watching and never touches the last good outputs).\n"
@@ -478,6 +478,15 @@ std::string sinkPut(cli::OutputSink& sink, const fs::path& out, const std::strin
 // directories correctly (P30 slice 8); under origin info it carries the canonical output directory of
 // every file, so origin paths are emitted relative to it (P40 B7). Otherwise it's the caller's lib.
 // P40 B1: it always carries the per-file target-options lookup (project / include rule / --target-option).
+// P43 D18: the directory a module's C#/PHP namespace is relative to — the pgconfig's, canonicalised like the module
+// origins (weakly_canonical), so the Core's lexical comparison is exact. No pgconfig: "" (the entry's directory).
+std::string sourceRootOf(const PgConfig& pc) {
+    if (!pc.found) return {};
+    std::error_code ec;
+    const fs::path canon = fs::weakly_canonical(fs::absolute(pc.dir, ec), ec);
+    return (ec ? fs::absolute(pc.dir) : canon).string();
+}
+
 LibConfig libForTarget(const LibConfig& lib, const BackendHandle& target, const PgConfig& pc,
                        bool flagRouted, const fs::path& input, const fs::path& fallbackDir,
                        const cli::TargetOptionsByTarget& optionFlags) {
@@ -487,6 +496,7 @@ LibConfig libForTarget(const LibConfig& lib, const BackendHandle& target, const 
     const fs::path inputAbs = fs::absolute(input, ec).lexically_normal();
     const fs::path fbAbs = fs::absolute(fallbackDir, ec).lexically_normal();
     out.targetOptions = cli::targetOptionsFn(pc, optionFlags, inputAbs);
+    out.sourceRoot = sourceRootOf(pc); // P43 D18
     if (lib.originInfo) {
         // Mirrors resolveClosureOutputs: an include rule (unless --target+--out bypasses them), else the
         // fallback dir; the prelude follows the entry. Canonicalised the same way as the source paths
@@ -1199,7 +1209,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
     // `build g1/a.pg g2/c.pg` wrote g2's `c.cs` into g1/ (and a g1/c.pg then "conflicted" with it). The default
     // sink is per group, not per input: a group is one project, and its multi-file C# build shares ONE prelude
     // (`__polyglot_prelude.cs`, keyed by output folder); a sink per input folder would emit one prelude per folder,
-    // and compiled together their `PolyglotProgram` members collide (CS0111).
+    // and compiled together their `PolyglotStd` members collide (CS0111).
     const fs::path defaultSink = o.outDirGiven ? o.outDir : entryDir;
     auto newSection = [&](const BackendHandle& h) -> SectionOut& {
         SectionOut& s = run.sections.emplace_back();
@@ -1815,6 +1825,7 @@ int runCheck(const std::vector<std::string>& args) {
     LibConfig lib = parseLibList(libArg);
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
     lib.targetOptions = cli::targetOptionsFn(pc, {}, fs::absolute(input)); // P40 B1: same refusals as build
+    lib.sourceRoot = sourceRootOf(pc);                                     // P43 D18: as build
 
     // The reference target carries the full §3.A surface so a pure frontend gate never refuses
     // spuriously — derived from capabilities (P30 slice 4), not the name "csharp".
@@ -2296,6 +2307,7 @@ struct LspServer {
         LibConfig lib = parseLibList(ctx.libStr);
         lib.forbiddenIdentifiers = ctx.forbidden;
         lib.targetOptions = cli::targetOptionsFn(ctx.pc, {}, fs::path(uriToPath(uri)));
+        lib.sourceRoot = sourceRootOf(ctx.pc); // P43 D18: as build
         EmitResult r = compile(text_[uri], tgt, &resolver, lib,
                                uriToPath(uri)); // P38: the open document is the entry (fileId 1)
         return "{\"target\":" + json::quote(targetName) + ",\"code\":" + json::quote(r.code) +
