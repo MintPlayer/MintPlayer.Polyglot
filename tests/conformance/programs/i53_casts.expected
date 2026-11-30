@@ -1,0 +1,31 @@
+i32 -> i53 = -5
+u32 -> i53 = 4294967295
+i53 + u8 = 9007199254740946
+i53 -> i64 = 9007199254740991
+i64 max + 1 = 9007199254740992
+i53 -> f64 = 9007199254740991
+max + 0.5 = 9007199254740992
+(f64)min = -9007199254740991
+(i53)(i64 2^53 - 2) = 9007199254740990
+(i53)(i64 2^53) threw: Arithmetic operation resulted in an overflow.
+(i53)(i64 -(2^53)) threw: Arithmetic operation resulted in an overflow.
+(i53)(u64 2^53 - 1) = 9007199254740991
+(i53)(u64 2^53) threw: Arithmetic operation resulted in an overflow.
+(i53)(u64 max) threw: Arithmetic operation resulted in an overflow.
+(i53)(-2.75) = -2
+(i53)(2.75) = 2
+(i53)(2^53 - 1 as f64) = 9007199254740991
+(i53)(2^53 as f64) threw: Arithmetic operation resulted in an overflow.
+(i53)(-(2^53) as f64) threw: Arithmetic operation resulted in an overflow.
+(i53)NaN threw: Arithmetic operation resulted in an overflow.
+(i53)Infinity threw: Arithmetic operation resulted in an overflow.
+1 / (f64)(i53)(-0.5) = Infinity
+(i32)max = -1
+(i32)min = 1
+(i32)(2^32 + 5) = 5
+(u32)(-1) = 4294967295
+(u8)300 = 44
+(i16)40000 = -25536
+(u64)(i32 -5) = FFFFFFFFFFFFFFFB
+(u64)(i53 min) = FFE0000000000001
+(u64)(i53 -1) = FFFFFFFFFFFFFFFF

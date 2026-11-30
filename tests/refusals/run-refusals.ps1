@@ -249,6 +249,7 @@ $cases = [ordered]@{
     "typeparam_negate.pg"            = @("unary '-' on the type parameter 'T' has no form that is faithful on every target")
     "typeparam_complement.pg"        = @("unary '~' on the type parameter 'T' has no form that is faithful on every target")
     "typeparam_compound.pg"          = @("'+=' on the type parameter 'T' has no form that is faithful on every target")
+    "i53_bitwise.pg"                 = @("'&' is not supported on 'i53', a checked integer type", "cast to 'i64' or 'u64' for bit operations")
 }
 
 foreach ($fx in $cases.Keys) {

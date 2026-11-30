@@ -48,6 +48,17 @@ inline TypeRef namedType(std::string n) {
     return t;
 }
 
+// P42 R7 (D15): the CHECKED integer types. Arithmetic on one throws (.NET's overflow text, on every target) outside the
+// type's range instead of wrapping (§3.C), and so does a narrowing cast into it. `i53` (±(2^53−1)) is the only one: a
+// plain number on JS, so handles and Map keys skip `bigint`. Each target plugin declares the check as data
+// (spec.checkInt), and the loader refuses a plugin that lacks one.
+inline constexpr const char* kCheckedIntTypes[] = {"i53"};
+inline bool isCheckedIntName(const std::string& n) {
+    for (const char* c : kCheckedIntTypes)
+        if (n == c) return true;
+    return false;
+}
+
 // Collapse a TypeRef to the scalar lattice for the MVP checker; non-scalar/named types are Unknown.
 inline Ty scalarTyOf(const TypeRef& t) {
     if (t.kind != TypeRef::Kind::Named || t.nullable || !t.args.empty()) return Ty::Unknown;

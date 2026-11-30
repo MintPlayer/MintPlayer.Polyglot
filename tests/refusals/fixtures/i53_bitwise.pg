@@ -1,0 +1,8 @@
+// REFUSED (P42 slice 7, T7.6): a bit operator on i53, the checked integer type. On TS an i53 is a JS number, whose
+// bit operators work on 32 bits, so a faithful `&` would need a 53-bit shim. The diagnostic points at the cast
+// that gives bit operations: to i64 or u64.
+fn lowByte(h: i53): i53 => h & 255
+
+fn main() {
+  let b = lowByte(9007199254740991)
+}

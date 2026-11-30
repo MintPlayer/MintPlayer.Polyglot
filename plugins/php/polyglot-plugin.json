@@ -106,6 +106,9 @@
       "i16": "(((($x) & 0xffff) ^ 0x8000) - 0x8000)",
       "i32": "(((($x) & 0xffffffff) ^ 0x80000000) - 0x80000000)"
     },
+    "checkInt": {
+      "i53": { "template": "__pg_ck53($x)", "requires": ["pgCk53"] }
+    },
     "wrapAtom": {
       "recvPrimary": [
         "var",
@@ -284,6 +287,7 @@
       }
     },
     "preludes": {
+      "pgCk53": "if (!function_exists(__NAMESPACE__.'\\\\__pg_ck53')) {\n    // i53 (P42 R7): a checked integer held to +-(2**53 - 1), the range a JS number holds exactly. Out of range, or a\n    // product PHP turned into a float, throws .NET's own text, as C#'s checked long does\n    function __pg_ck53($x) {\n        if (!\\is_int($x) || $x < -9007199254740991 || $x > 9007199254740991) {\n            throw new \\Exception('Arithmetic operation resulted in an overflow.');\n        }\n        return $x;\n    }\n    // a u64 to i53: a u64 at or above 2**63 is held as its negative bit pattern (SPEC 9), which is never in range\n    function __pg_ck53u($x) {\n        if ($x < 0 || $x > 9007199254740991) {\n            throw new \\Exception('Arithmetic operation resulted in an overflow.');\n        }\n        return $x;\n    }\n    // a float to i53, truncated toward zero; NaN, an infinity and anything at or past 2**53 throw\n    function __pg_ck53f($x) {\n        if (!($x > -9007199254740992.0 && $x < 9007199254740992.0)) {\n            throw new \\Exception('Arithmetic operation resulted in an overflow.');\n        }\n        return (int)$x;\n    }\n}\n",
       "pgCodec": "if (!function_exists(__NAMESPACE__.'\\\\__pg_units')) {\n    // std.encoding (P42 R2): a string's UTF-16 code units, and a string from scalar values (UTF-8, as PHP holds text)\n    function __pg_units($s) {\n        if ($s === '') {\n            return new \\ArrayObject([]);\n        }\n        $v = __pg_u16($s);\n        return new \\ArrayObject(array_values($v === null ? unpack('C*', $s) : unpack('v*', $v)));\n    }\n    function __pg_from_cps($cps) {\n        $out = '';\n        foreach ($cps as $c) {\n            if ($c < 0x80) {\n                $out .= chr($c);\n            } elseif ($c < 0x800) {\n                $out .= chr(0xC0 | ($c >> 6)) . chr(0x80 | ($c & 0x3F));\n            } elseif ($c < 0x10000) {\n                $out .= chr(0xE0 | ($c >> 12)) . chr(0x80 | (($c >> 6) & 0x3F)) . chr(0x80 | ($c & 0x3F));\n            } else {\n                $out .= chr(0xF0 | ($c >> 18)) . chr(0x80 | (($c >> 12) & 0x3F)) . chr(0x80 | (($c >> 6) & 0x3F)) . chr(0x80 | ($c & 0x3F));\n            }\n        }\n        return $out;\n    }\n}\n",
       "pgUeq":"if (!function_exists(__NAMESPACE__.'\\\\__pg_ueq')) {\n    // a union value (a tagged array) compared as C# compares its generated case records (review r5): a record\n    // payload by its equals(), a nested union recursively, anything else (a scalar, a class instance, a list) by ===\n    function __pg_ueq($a, $b) {\n        if (is_array($a)) {\n            if (!is_array($b) || count($a) !== count($b)) {\n                return false;\n            }\n            foreach ($a as $k => $v) {\n                if (!array_key_exists($k, $b) || !__pg_ueq($v, $b[$k])) {\n                    return false;\n                }\n            }\n            return true;\n        }\n        if (is_object($a) && is_object($b) && get_class($a) === get_class($b) && method_exists($a, 'equals')) {\n            return $a->equals($b);\n        }\n        return $a === $b;\n    }\n}\n",
       "pgBytes": "if (!function_exists(__NAMESPACE__.'\\\\__pg_bytes_new')) {\n    // std.binary Bytes over an \\ArrayObject of ints (P42 R1): checked like C#'s byte[], with .NET's own texts\n    function __pg_bytes_new($n) {\n        if ($n < 0) {\n            throw new \\Exception('Arithmetic operation resulted in an overflow.');\n        }\n        return new \\ArrayObject(array_fill(0, $n, 0));\n    }\n    function __pg_byte_at($b, $i) {\n        if ($i < 0 || $i >= count($b)) {\n            throw new \\Exception('Index was outside the bounds of the array.');\n        }\n        return $b[$i];\n    }\n    function __pg_byte_set($b, $i, $v) {\n        if ($i < 0 || $i >= count($b)) {\n            throw new \\Exception('Index was outside the bounds of the array.');\n        }\n        $b[$i] = $v;\n    }\n    function __pg_bytes_fill($b, $v) {\n        $b->exchangeArray(array_fill(0, count($b), $v));\n    }\n    function __pg_bytes_copy($s, $t, $to, $so, $n) {\n        // memmove: copy backwards when the target overlaps the source from above\n        if ($s === $t && $so < $to) {\n            for ($i = $n - 1; $i >= 0; $i--) {\n                $t[$to + $i] = $s[$so + $i];\n            }\n        } else {\n            for ($i = 0; $i < $n; $i++) {\n                $t[$to + $i] = $s[$so + $i];\n            }\n        }\n    }\n    function __pg_bytes_slice($b, $a, $e) {\n        $r = [];\n        for ($i = $a; $i < $e; $i++) {\n            $r[] = $b[$i];\n        }\n        return new \\ArrayObject($r);\n    }\n    function __pg_bytes_read($path) {\n        $s = file_get_contents($path);\n        return new \\ArrayObject($s === '' ? [] : array_values(unpack('C*', $s)));\n    }\n    function __pg_bytes_write($path, $b) {\n        $a = $b->getArrayCopy();\n        file_put_contents($path, count($a) === 0 ? '' : pack('C*', ...$a));\n    }\n}\n",
@@ -386,6 +390,7 @@
       "i16.__pgParse": "intval($0)",
       "i32.__pgParse": "intval($0)",
       "i64.__pgParse": "intval($0)",
+      "i53.__pgParse": "intval($0)",
       "u8.__pgParse": "intval($0)",
       "u16.__pgParse": "intval($0)",
       "u32.__pgParse": "intval($0)",
@@ -1031,6 +1036,10 @@
             "PHP_INT_MIN"
           ],
           [
+            { "eq": [ "node.type", "i53" ] },
+            { "tmpl": [ { "get": "node.op" }, { "emitChild": "node.operand", "side": "unary" } ] }
+          ],
+          [
             {
               "and": [
                 {
@@ -1158,6 +1167,18 @@
             {
               "emit": "node.operand"
             }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.fromIsFloat", "true" ] } ] },
+            { "tmpl": [ { "fn": "require", "args": [ "pgCk53" ] }, "__pg_ck53f(", { "emit": "node.operand" }, ")" ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.operandTypeName", "u64" ] } ] },
+            { "tmpl": [ { "fn": "require", "args": [ "pgCk53" ] }, "__pg_ck53u(", { "emit": "node.operand" }, ")" ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.fromIsInt", "true" ] }, { "not": { "eq": [ "node.fromIsInt64", "true" ] } } ] },
+            { "emit": "node.operand" }
           ],
           [
             {

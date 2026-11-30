@@ -116,7 +116,7 @@ bool isNumeric(Ty t) { return t == Ty::I32 || t == Ty::F64; }
 bool isNumericTypeName(const TypeRef& t) {
     if (t.kind != TypeRef::Kind::Named || t.nullable || !t.args.empty()) return false;
     const std::string& n = t.name;
-    return n == "i8" || n == "i16" || n == "i32" || n == "i64" || n == "u8" || n == "u16" ||
+    return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" || n == "u8" || n == "u16" ||
            n == "u32" || n == "u64" || n == "f32" || n == "f64";
 }
 bool sameNamedType(const TypeRef& a, const TypeRef& b) {
@@ -128,12 +128,26 @@ int numWidth(const std::string& n) {
     if (n == "i8" || n == "u8") return 8;
     if (n == "i16" || n == "u16") return 16;
     if (n == "i32" || n == "u32") return 32;
+    if (n == "i53") return 53; // P42 R7: checked, ±(2^53−1) — so it widens from 32 bits and into i64 and f64 exactly
     if (n == "i64" || n == "u64") return 64;
     return 0;
 }
-bool isSignedInt(const std::string& n)   { return n == "i8" || n == "i16" || n == "i32" || n == "i64"; }
+bool isSignedInt(const std::string& n)   { return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64"; }
 bool isUnsignedInt(const std::string& n) { return n == "u8" || n == "u16" || n == "u32" || n == "u64"; }
 bool isFloatName(const std::string& n)   { return n == "f32" || n == "f64"; }
+// An integer type's largest value, and the magnitude of its smallest. The checked i53 is symmetric, ±(2^53−1)
+// (P42 R7), so no value's negation leaves the type; the two's-complement types have one more negative value.
+unsigned long long intMaxPos(const std::string& n) {
+    if (isCheckedIntName(n)) return (1ull << 53) - 1;
+    const int w = numWidth(n);
+    if (w == 0) return 0;
+    return isUnsignedInt(n) ? (w == 64 ? ~0ull : (1ull << w) - 1) : (1ull << (w - 1)) - 1;
+}
+unsigned long long intMaxNeg(const std::string& n) {
+    if (isCheckedIntName(n)) return (1ull << 53) - 1;
+    const int w = numWidth(n);
+    return w == 0 || isUnsignedInt(n) ? 0 : 1ull << (w - 1);
+}
 
 // Does an (unsuffixed) integer-literal text hold a value representable in i64/u64? Used by literal
 // adoption in checkConvert (G3, wave 2). Base 0: decimal and 0x hex alike. The one edge left out is
@@ -169,8 +183,8 @@ bool isLosslessWiden(const TypeRef& from, const TypeRef& to) {
     if (!isNumericTypeName(from) || !isNumericTypeName(to) || from.name == to.name) return false;
     const std::string& f = from.name;
     const std::string& t = to.name;
-    if (isFloatName(t)) // ints up to 32 bits (and f32) fit exactly in an f64 mantissa; ->f32 is lossy
-        return t == "f64" && (f == "f32" || ((isSignedInt(f) || isUnsignedInt(f)) && numWidth(f) <= 32));
+    if (isFloatName(t)) // ints up to 32 bits, i53 (P42 R7) and f32 fit exactly in an f64 mantissa; ->f32 is lossy
+        return t == "f64" && (f == "f32" || ((isSignedInt(f) || isUnsignedInt(f)) && numWidth(f) <= 53));
     if (isFloatName(f)) return false; // float -> int is never implicit
     if (isSignedInt(f) && isSignedInt(t))     return numWidth(t) > numWidth(f);
     if (isUnsignedInt(f) && isUnsignedInt(t)) return numWidth(t) > numWidth(f);
@@ -180,7 +194,7 @@ bool isLosslessWiden(const TypeRef& from, const TypeRef& to) {
 
 bool isBuiltinType(const std::string& n) {
     static const std::unordered_set<std::string> b = {
-        "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+        "i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64",
         "f32", "f64", "bool", "char", "string", "unit",
         // (`Error` and `Iterable` are NOT builtins — they are `extern class`es in the always-linked core
         //  prelude (compiler.cpp STD_CORE), so they resolve like any declared type.)
@@ -190,7 +204,7 @@ bool isBuiltinType(const std::string& n) {
 
 // An integer literal's type comes from its width suffix (`100u8`, `0i64`); a bare literal is i32.
 std::string intLitType(const std::string& text) {
-    static const char* suffixes[] = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"};
+    static const char* suffixes[] = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64"};
     for (const char* s : suffixes) {
         std::size_t n = std::char_traits<char>::length(s);
         if (text.size() > n && text.compare(text.size() - n, n, s) == 0) return s;
@@ -1287,7 +1301,7 @@ private:
     void requirePrintable(const TypeRef& t, SourcePos pos, bool hole) {
         if (t.nullable || (t.kind == TypeRef::Kind::Named && t.name.empty())) return;
         static const std::unordered_set<std::string> kPrintable = {
-            "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "string"};
+            "i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "string"};
         if (t.kind == TypeRef::Kind::Named && t.args.empty() &&
             (kPrintable.count(t.name) || genericsInScope_.count(t.name)))
             return;
@@ -2765,6 +2779,10 @@ private:
         // P42 slice 6 (PR #84 review): `s += x` with `s: T` is the binary `s + x`, refused on a type parameter.
         if (s.op != "=" && s.op != "??=" && refuseTypeParamOperator(slot, "'" + s.op + "'", s.op.substr(0, s.op.size() - 1), s.pos))
             return;
+        // P42 R7: and a compound bit operator on an i53 slot is its refused bit operator.
+        if ((s.op == "&=" || s.op == "|=" || s.op == "^=" || s.op == "<<=" || s.op == ">>=") &&
+            refuseCheckedBitOp(slot, s.op, s.pos))
+            return;
         if (s.op == ">>>=") { // refused like the binary `>>>` (see checkBinary)
             diags_.error(s.pos, "'>>>=' (unsigned shift) is not supported — the targets disagree on its result "
                                 "type; shift an unsigned value with '>>=' instead");
@@ -2902,6 +2920,21 @@ private:
                 return;
             }
         }
+        // P42 R7: likewise into an i53 slot, when the literal is inside ±(2^53−1): it is that i53 value (C# `…L`),
+        // not an i32 widened at run time, and a literal past 2^31 is no i32 at all. One outside is intLiteralFits's.
+        if (target.kind == TypeRef::Kind::Named && !target.nullable && isCheckedIntName(target.name)) {
+            Expr* lit = slot->kind == ExprKind::IntLit ? slot.get()
+                        : slot->kind == ExprKind::Unary && slot->text == "-" && slot->lhs &&
+                                  slot->lhs->kind == ExprKind::IntLit
+                            ? slot->lhs.get()
+                            : nullptr;
+            if (lit && lit->text.find_first_of("iu") == std::string::npos &&
+                literalMagnitude(lit->text) <= intMaxPos(target.name)) {
+                lit->type = target;
+                slot->type = target;
+                return;
+            }
+        }
         if (!intLiteralFits(*slot, target, ctx)) return;
         TypeRef from = slot->type;
         // P40 review r4 item 14: a value that may be null flowing into a slot that may not — `fn f(x: i32?): i32
@@ -3021,15 +3054,14 @@ private:
         if (target.kind != TypeRef::Kind::Named || target.nullable) return true;
         const bool sgn = isSignedInt(target.name), uns = isUnsignedInt(target.name);
         const int w = numWidth(target.name);
-        if ((!sgn && !uns) || w == 0 || w > 32) return true;
+        // (P42 R7: an i53 slot too — its literal adoption, in checkConvert, takes only a literal that fits.)
+        if ((!sgn && !uns) || w == 0 || (w > 32 && !isCheckedIntName(target.name))) return true;
         const Expr* lit = &slot;
         bool neg = false;
         if (lit->kind == ExprKind::Unary && lit->text == "-" && lit->lhs) { neg = true; lit = lit->lhs.get(); }
         if (lit->kind != ExprKind::IntLit || lit->text.find_first_of("iu") != std::string::npos) return true;
         const unsigned long long mag = literalMagnitude(lit->text);
-        const unsigned long long maxPos = uns ? (1ull << w) - 1 : (1ull << (w - 1)) - 1;
-        const unsigned long long maxNeg = uns ? 0 : 1ull << (w - 1);
-        if (neg ? mag <= maxNeg : mag <= maxPos) return true;
+        if (neg ? mag <= intMaxNeg(target.name) : mag <= intMaxPos(target.name)) return true;
         diags_.error(slot.pos, "the integer literal " + std::string(neg ? "-" : "") + lit->text + " does not fit '" +
                                    target.name + "' (" + ctx + "); give it a wider type (e.g. '" + lit->text + "i64')");
         return false;
@@ -3103,9 +3135,7 @@ private:
         char* end = nullptr;
         const unsigned long long v = std::strtoull(digits.c_str(), &end, 0);
         if (errno == ERANGE || end == digits.c_str() || *end != '\0') return false;
-        const unsigned long long max = isUnsignedInt(t.name) ? (w == 64 ? ~0ull : (1ull << w) - 1)
-                                                             : (1ull << (w - 1)) - 1;
-        return v < max;
+        return v < intMaxPos(t.name);
     }
     TypeRef checkRangeBoundsImpl(Expr& r) {
         TypeRef lo = checkExpr(*r.lhs);
@@ -3525,7 +3555,7 @@ private:
         }
         if (!t.args.empty()) return false;
         if (enumNames_.count(n)) return true;
-        return n == "bool" || n == "string" || n == "i8" || n == "i16" || n == "i32" || n == "i64" ||
+        return n == "bool" || n == "string" || n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" ||
                n == "u8" || n == "u16" || n == "u32" || n == "u64" || n == "f32" || n == "f64";
     }
     // A compile-time-constant attribute argument: a literal, a signed numeric literal, an enum member,
@@ -5119,9 +5149,19 @@ private:
         }
         // P42 slice 6 (PR #84 review): `-a` and `~a` on a type parameter are refused like the binary operators.
         if (refuseTypeParamOperator(ot, "unary '" + e.text + "'", e.text, e.pos)) return tUnknown();
+        if (e.text == "~" && refuseCheckedBitOp(ot, "~", e.pos)) return tUnknown();
         if (e.text == "~") return ot;
         if (o != Ty::Unknown && !isNumeric(o)) diags_.error(e.pos, std::string("unary '-' expects a numeric operand, found ") + tyName(o));
         return ot;
+    }
+
+    // P42 R7: bit operators on a checked type (i53) are refused in v1. On JS numbers they act on 32 bits, so each would
+    // need a hi/lo shim, and handles are assembled arithmetically (`h * 256 + b`). Reports and returns true for one.
+    bool refuseCheckedBitOp(const TypeRef& t, const std::string& op, const SourcePos& pos) {
+        if (t.kind != TypeRef::Kind::Named || t.nullable || !isCheckedIntName(t.name)) return false;
+        diags_.error(pos, "'" + op + "' is not supported on '" + t.name + "', a checked integer type (on JS numbers its "
+                          "bit operations would need a shim); cast to 'i64' or 'u64' for bit operations");
+        return true;
     }
 
     // P42 slice 6: an operator on a value of a type parameter. Its scalar kind is unknown, so the operand checks skip
@@ -5295,6 +5335,7 @@ private:
             return lt;
         }
         if (op == "<<" || op == ">>") {
+            if (refuseCheckedBitOp(lt, op, e.pos)) return tUnknown();
             if (!(isSignedInt(lt.name) || isUnsignedInt(lt.name))) {
                 diags_.error(e.pos, "'" + op + "' expects an integer left operand, found " + lt.name);
                 return lt;
@@ -5309,7 +5350,10 @@ private:
         }
         // arithmetic / bitwise
         if (op == "+" && l == Ty::String && r == Ty::String) return tNamed("string");
-        if (reconcileNumeric(e, lt, rt, common)) return common; // widen the narrower operand to the wider
+        if (reconcileNumeric(e, lt, rt, common)) { // widen the narrower operand to the wider
+            if ((op == "&" || op == "|" || op == "^") && refuseCheckedBitOp(common, op, e.pos)) return tUnknown();
+            return common;
+        }
         if (isNumericTypeName(lt) && isNumericTypeName(rt)) { // both numeric but neither widens -> needs a cast
             diags_.error(e.pos, "'" + op + "' has mismatched operand types " + lt.name + " and " + rt.name + "; add an explicit cast");
             return tUnknown();

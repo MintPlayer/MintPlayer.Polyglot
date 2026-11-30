@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "mintplayer/polyglot/ast.hpp"     // isCheckedIntName: spec.checkInt keys are checked integer types
 #include "mintplayer/polyglot/backend.hpp" // kPluginSchemaVersion: a missing required key names the schema
 #include "mintplayer/polyglot/json.hpp"
 
@@ -100,6 +101,45 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
             }
         } else if (pr.kind != json::Value::Kind::Null) {
             r.errors.push_back("backend spec: preludeRequires must be an object of prelude -> [prelude, ...]");
+        }
+    }
+    { // P42 R7: checked type -> {"template": "...$x...", "requires": [prelude, ...]}
+        const json::Value& ck = doc["checkInt"];
+        if (ck.kind == json::Value::Kind::Object) {
+            for (const auto& [k, v] : ck.members) {
+                if (!isCheckedIntName(k)) {
+                    r.errors.push_back("backend spec: checkInt names '" + k + "', which is not a checked integer type");
+                    continue;
+                }
+                if (r.spec.wrapInt.count(k))
+                    r.errors.push_back("backend spec: '" + k + "' has both a wrapInt row and a checkInt entry; a checked "
+                                       "type is checked, never wrapped");
+                const bool isObject = v.kind == json::Value::Kind::Object;
+                if (!isObject || v["template"].kind != json::Value::Kind::String ||
+                    v["template"].asString().find("$x") == std::string::npos) {
+                    r.errors.push_back("backend spec: checkInt['" + k + "'] must be an object whose 'template' is a "
+                                       "string holding '$x'");
+                    continue;
+                }
+                BackendSpec::CheckInt entry;
+                entry.tmpl = v["template"].asString();
+                const json::Value& req = v["requires"];
+                if (req.kind == json::Value::Kind::Array) {
+                    for (const auto& d : req.items()) {
+                        if (d.kind != json::Value::Kind::String)
+                            r.errors.push_back("backend spec: checkInt['" + k + "'].requires must hold prelude names (strings)");
+                        else if (!r.spec.preludes.count(d.asString()))
+                            r.errors.push_back("backend spec: checkInt['" + k + "'].requires names '" + d.asString() +
+                                               "', which is not a declared prelude");
+                        else entry.preludeKeys.push_back(d.asString());
+                    }
+                } else if (req.kind != json::Value::Kind::Null) {
+                    r.errors.push_back("backend spec: checkInt['" + k + "'].requires must be an array of prelude names");
+                }
+                r.spec.checkInt[k] = std::move(entry);
+            }
+        } else if (ck.kind != json::Value::Kind::Null) {
+            r.errors.push_back("backend spec: checkInt must be an object of checked type -> {template, requires}");
         }
     }
 
@@ -491,6 +531,21 @@ std::string backendSpecToJson(const BackendSpec& spec) {
            ",\"intSuffix\":" + mapJson(spec.intSuffix) +
            ",\"binaryOp\":" + mapJson(spec.binaryOp) +
            ",\"wrapInt\":" + mapJson(spec.wrapInt) +
+           [&] { // P42 R7: deterministic serialization of checkInt (omitted when empty)
+               if (spec.checkInt.empty()) return std::string();
+               std::vector<std::string> ks;
+               for (const auto& [k, v] : spec.checkInt) ks.push_back(k);
+               std::sort(ks.begin(), ks.end());
+               std::string o = ",\"checkInt\":{";
+               for (std::size_t i = 0; i < ks.size(); ++i) {
+                   const auto& c = spec.checkInt.at(ks[i]);
+                   o += (i ? "," : "") + json::quote(ks[i]) + ":{\"template\":" + json::quote(c.tmpl) + ",\"requires\":[";
+                   for (std::size_t j = 0; j < c.preludeKeys.size(); ++j)
+                       o += (j ? "," : "") + json::quote(c.preludeKeys[j]);
+                   o += "]}";
+               }
+               return o + "}";
+           }() +
            ",\"preludes\":" + mapJson(spec.preludes) +
            [&] { // review r5: deterministic serialization of preludeRequires (omitted when empty)
                if (spec.preludeRequires.empty()) return std::string();

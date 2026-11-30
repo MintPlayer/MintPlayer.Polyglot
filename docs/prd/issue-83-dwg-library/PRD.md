@@ -505,6 +505,26 @@ class Line : Entity {
   Run-to-run spread is about ±25 %, so the checked and unchecked `number` rows are equal within noise, and
   `bigint` costs ~2× (Node) to ~2.5× (Chrome).
 
+#### Settled while building slice 7
+
+- **`spec.checkInt` replaces the `checkInt53` template.** It is a map keyed by the checked type's name, each entry
+  a `template` holding `$x` and the preludes it `requires`. The existing `fn wrap` builtin consults it: a type with
+  an entry takes its check, every other integer takes its `wrapInt` row. So the plugins' arithmetic arms did not
+  change shape, and a later checked type is one more key. The loader refuses a plugin that lacks an entry for a
+  checked type, an entry without `$x` or with an undeclared prelude, and a type with both rows (anti-silent-drop).
+- **No `++`/`--` and no `toString`**: the language has neither (the v1 list above named them by mistake). Compound
+  assignment covers the step, and on `i53` it always expands so the check applies; interpolation stringifies.
+- **Only what can leave the range is checked.** TS checks every `+ - * / %` and negation (its `/` is `Math.trunc`,
+  and a `NaN` fails the check). C# checks `+`/`-` and routes `*` through a helper that does `checked(a * b)`; its
+  `/`, `%` and negation cannot leave ±(2⁵³−1) from in-range operands, so they print plain. Python and PHP check
+  `+ - * / %` through the same arm as the other integers. The thrown text is .NET's overflow message everywhere.
+- **Division by zero is not portable** on `i53`, as on the other integers (SPEC §9).
+- **Casts into `i53`** check from `i64`, from `u64` (a separate helper on C# and PHP, because PHP holds a large
+  `u64` as its negative bit pattern) and from `f64` (NaN, infinities and values at or past ±2⁵³ throw; the rest
+  truncate). `i53` → `f64` widens implicitly; it is exact.
+- **Hex text on `i53` is 64-bit two's complement**, the same as `i64` and .NET `long.ToString("X")`.
+- **A pre-existing miscompile fixed:** `(u64)` of a negative narrower integer did not wrap on TS and Python.
+
 ### 3.8 R8 — 800-module builds
 
 The CLI already compiles only the inputs no other input imports (`main.cpp:1200`), so Mercator's

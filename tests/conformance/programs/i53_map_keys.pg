@@ -1,0 +1,55 @@
+// P42 slice 7 (T7.4): i53 is an IMapKey. A `Map<i53, string>` and a `Set<i53>` keep insertion order (a re-set
+// keeps its slot, a remove + set moves to the end), find keys at both edges of the range and past 2^32, and print
+// their keys as plain integers: a JS Map keyed by numbers, a dict of ints, a PHP array of int keys and a
+// Dictionary<long, …> all agree.
+
+import "std.io"
+import { List, Map, Set } from "std.collections"
+
+fn joinKeys(xs: List<i53>): string {
+  var out = ""
+  for x in xs {
+    if out != "" {
+      out = out + ","
+    }
+    out = out + "${x}"
+  }
+  return out
+}
+
+fn main() {
+  let max: i53 = 9007199254740991
+  let min: i53 = -9007199254740991
+  let t40: i53 = 1099511627776
+  let m = Map<i53, string>()
+  m.set(max, "max")
+  m.set(-1, "minus one")
+  m.set(0, "zero")
+  m.set(min, "min")
+  m.set(t40, "2^40")
+  m.set(-1, "minus one again")
+  m.remove(0)
+  m.set(0, "zero again")
+  print(joinKeys(m.keys()))               // 9007199254740991,-1,-9007199254740991,1099511627776,0
+  print(m.count)                          // 5
+  print(m.has(max))                       // true
+  print(m.has(max - 1))                   // false
+  print(m.get(-1) ?? "absent")            // minus one again
+  print(m.get(t40 * 2) ?? "absent")       // absent
+  print(m.get(min) ?? "absent")           // min
+  for k in m.keys() {
+    let v = m.get(k) ?? "?"
+    print("${k} -> ${v}")
+  }
+
+  let s = Set<i53>()
+  print("add max: ${s.add(max)}")
+  print("add min: ${s.add(min)}")
+  print("add t40: ${s.add(t40)}")
+  print("add max again: ${s.add(max)}")
+  print("has max: ${s.has(max)}, has 0: ${s.has(0)}")
+  print("remove min: ${s.remove(min)}")
+  print("add min back: ${s.add(min)}")
+  print("count: ${s.count}")
+  print(joinKeys(s.toList()))             // 9007199254740991,1099511627776,-9007199254740991
+}

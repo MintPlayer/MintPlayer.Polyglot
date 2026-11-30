@@ -595,6 +595,15 @@ std::unique_ptr<LoadedBackend> buildBackend(const std::string& artifactJson, std
         }
     }
 
+    // P42 R7: a checked integer type (i53) is checked on every target, so each plugin must say how. Without an entry its
+    // arithmetic would emit unchecked: a silent drop of the type's one guarantee.
+    for (const char* ct : kCheckedIntTypes)
+        if (!spec.spec.checkInt.count(ct)) {
+            error = "plugin '" + name + "': spec.checkInt has no entry for the checked integer type '" + ct +
+                    "' ({\"template\": \"…$x…\", \"requires\": [prelude, …]}; P42 R7)";
+            return nullptr;
+        }
+
     // P40 B1: the target options this plugin accepts, and every `option.<name>` its rules read must be one of
     // them (an undeclared reference would read "" forever — the anti-silent-drop contract, applied to options).
     std::vector<TargetOptionDecl> optionDecls;

@@ -18,11 +18,11 @@ namespace mintplayer::polyglot {
 // ---- IrExprCtx: the target-independent rule-interpreter seam over the IR ---------------------------------
 
 namespace {
-// An integer-width `.pg` type name (i8..u64) — the language's int family, target-independent.
+// An integer-width `.pg` type name (i8..u64, and the checked i53) — the language's int family, target-independent.
 bool isIntTypeName(const TypeRef& t) {
     if (t.kind != TypeRef::Kind::Named) return false;
     const std::string& n = t.name;
-    return n == "i8" || n == "i16" || n == "i32" || n == "i64" ||
+    return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" ||
            n == "u8" || n == "u16" || n == "u32" || n == "u64";
 }
 bool isFloatTypeName(const TypeRef& t) {
@@ -114,6 +114,16 @@ std::string IrExprCtx::get(const std::string& path) const {
             const unsigned long long v = std::strtoull(d.c_str(), &end, 0);
             return errno != ERANGE && end != d.c_str() && *end == '\0' && v == 9223372036854775808ull ? "true" : "false";
         }
+        // P42 R7: `-N` over a NONZERO integer literal — a constant whose negation needs no normalizing. JS has a -0,
+        // which an i53 `-x` with x == 0 would produce and C#'s long has no form of; a literal is never that case.
+        if (path == "node.negatesNonZeroIntLit") {
+            if (u.op != "-" || !u.operand || u.operand->kind != ir::ExprKind::Int) return "false";
+            const std::string& t = static_cast<const ir::IntLit&>(*u.operand).text;
+            const std::size_t start = t.size() > 1 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X') ? 2 : 0;
+            for (std::size_t i = start; i < t.size() && t[i] != 'i' && t[i] != 'u'; ++i)
+                if (t[i] != '0' && t[i] != '_') return "true";
+            return "false";
+        }
         if (path == "node.hasUnaryOpMethod")
             return u.operandIsUserType && !specTable(spec_, "opMethod", "u" + u.op).empty() ? "true" : "false";
     }
@@ -131,8 +141,9 @@ std::string IrExprCtx::get(const std::string& path) const {
     // Type-class predicates — which `.pg` types are ints/floats/64-bit is a LANGUAGE fact, not a target
     // fact; the per-target part is only which predicate a rule consults.
     if (path == "node.typeIsInt")      return isIntTypeName(e_.type) ? "true" : "false";
-    if (path == "node.typeIsSmallInt") // 32-bit-or-narrower (i64/u64 ride BigInt on JS, not bitwise ops)
-        return isIntTypeName(e_.type) && e_.type.name != "i64" && e_.type.name != "u64" ? "true" : "false";
+    if (path == "node.typeIsSmallInt") // 32-bit-or-narrower (i64/u64 ride BigInt on JS, not bitwise ops; i53 is wider)
+        return isIntTypeName(e_.type) && e_.type.name != "i64" && e_.type.name != "u64" && e_.type.name != "i53"
+                   ? "true" : "false";
     if (path == "node.typeIsFloat") return isFloatTypeName(e_.type) ? "true" : "false";
     if (path == "node.typeIsInt64") return isInt64Name(e_.type) ? "true" : "false";
     if (path == "node.typeIsUnsigned") // u8..u64: where a native `~` or bitwise result leaves the type's range
@@ -584,7 +595,14 @@ std::string IrExprCtx::builtin(const std::string& name, const std::vector<std::s
     if (name == "literal" && args.size() >= 2) return specLiteral(spec_, args[0], args[1]);
     if (name == "quoted" && args.size() >= 2)  return specQuoted(spec_, args[0], args[1]);
     // §3.C integer wrap — {"fn":"wrap","args":[<width>, <expr>]} over the spec's `wrapInt` templates (P19).
-    if (name == "wrap" && args.size() >= 2) return specWrapInt(spec_, args[0], args[1]);
+    // P42 R7: a checked type (i53) takes its range check instead, with the preludes the check calls.
+    if (name == "wrap" && args.size() >= 2) {
+        if (auto ck = spec_.checkInt.find(args[0]); ck != spec_.checkInt.end()) {
+            for (const auto& p : ck->second.preludeKeys) requirePrelude(p);
+            return substX(ck->second.tmpl, args[1]);
+        }
+        return specWrapInt(spec_, args[0], args[1]);
+    }
     // Named table lookup — {"fn":"table","args":[<table>, <key>]} over the spec's `tables` data (P19).
     if (name == "table" && args.size() >= 2) return specTable(spec_, args[0], args[1]);
     // Table-template substitution — {"fn":"subst","args":[<table>, <key>, <expr>]}: look the template up,
@@ -759,7 +777,7 @@ std::string TypeRefCtx::get(const std::string& path) const {
     }
     if (path == "type.isValueType") { // the value-scalar family (C# `T?` = Nullable<T> only for these)
         const std::string& n = t_.name;
-        bool v = n == "i8" || n == "i16" || n == "i32" || n == "i64" || n == "u8" || n == "u16" ||
+        bool v = n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" || n == "u8" || n == "u16" ||
                  n == "u32" || n == "u64" || n == "f32" || n == "f64" || n == "bool" || n == "char";
         return v ? "true" : "false";
     }

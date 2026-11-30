@@ -1270,7 +1270,7 @@ private:
     static bool isPrimitiveTypeName(const Token& t) {
         if (t.kind != TokKind::Identifier) return false;
         const std::string& n = t.text;
-        return n == "i8" || n == "i16" || n == "i32" || n == "i64" || n == "u8" || n == "u16" ||
+        return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" || n == "u8" || n == "u16" ||
                n == "u32" || n == "u64" || n == "f32" || n == "f64" || n == "bool" || n == "char" ||
                n == "string";
     }

@@ -22,6 +22,7 @@
       "char": "string",
       "i64": "bigint",
       "u64": "bigint",
+      "i53": "number",
       "i8": "number",
       "i16": "number",
       "i32": "number",
@@ -93,6 +94,7 @@
     },
     "rethrow": "throw __e;",
     "preludes": {
+      "pgCk53": "// i53 (P42 R7): a checked integer on a JS number. Out of range throws .NET's own text, as C#'s checked long does;\n// `+ 0` turns a -0 (from `-x` or `%`) into the 0 that a long has.\nfunction __pgCk53(x: number): number {\n    if (!(x >= -9007199254740991 && x <= 9007199254740991)) {\n        throw new globalThis.Error(\"Arithmetic operation resulted in an overflow.\");\n    }\n    return x + 0;\n}\n",
       "pgCodec": "// std.encoding (P42 R2): a string from scalar values (in chunks: an argument list has a limit), and a string's UTF-16 code units\nfunction __pgFromCps(cps: number[]): string {\n    let s = \"\";\n    for (let i = 0; i < cps.length; i += 4096) {\n        s += String.fromCodePoint(...cps.slice(i, i + 4096));\n    }\n    return s;\n}\nfunction __pgUnits(s: string): number[] {\n    const r: number[] = [];\n    for (let i = 0; i < s.length; i++) {\n        r.push(s.charCodeAt(i));\n    }\n    return r;\n}\n",
       "unionEq": "function __pgUnionEq(a: unknown, b: unknown): boolean {\n    // a union value (a tagged object literal) compared as C# compares its generated case records (review r5): the\n    // same case with equal payloads, a record payload by its equals(), a nested union recursively, anything else (a\n    // class instance, a list) by reference. (Comparing serialized text matched class payloads by content and threw on a bigint.)\n    if (a === b) {\n        return true;\n    }\n    if (typeof a === \"number\" && typeof b === \"number\") {\n        return a !== a && b !== b;\n    }\n    if (typeof a !== \"object\" || typeof b !== \"object\" || a === null || b === null) {\n        return false;\n    }\n    const proto = globalThis.Object.getPrototypeOf(a);\n    if (proto !== globalThis.Object.getPrototypeOf(b)) {\n        return false;\n    }\n    if (proto === globalThis.Object.prototype) {\n        const ra = a as { [k: string]: unknown }, rb = b as { [k: string]: unknown };\n        const ka = globalThis.Object.keys(ra);\n        if (ka.length !== globalThis.Object.keys(rb).length) {\n            return false;\n        }\n        for (const k of ka) {\n            if (!(k in rb) || !__pgUnionEq(ra[k], rb[k])) {\n                return false;\n            }\n        }\n        return true;\n    }\n    const eq = (a as { equals?: unknown }).equals;\n    return typeof eq === \"function\" && (eq as (o: unknown) => boolean).call(a, b);\n}\n",
       "nullAssert": "function __pgNullAssert(at: string): never {\n    throw new globalThis.TypeError(\"null-assert failed (\" + at + \")\");\n}\n",
@@ -201,6 +203,9 @@
       "i32": "($x | 0)",
       "i64": "BigInt.asIntN(64, $x)",
       "u64": "BigInt.asUintN(64, $x)"
+    },
+    "checkInt": {
+      "i53": { "template": "__pgCk53($x)", "requires": ["pgCk53"] }
     },
     "absentNormalize": { "prefix": "(", "suffix": " ?? null)", "foldedBy": ["coalesce", "nullAssert", "nullSafe"] },
     "nativeCoalesceAssign": true,
@@ -825,6 +830,10 @@
             }
           ],
           [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.op", "-" ] }, { "not": { "eq": [ "node.negatesNonZeroIntLit", "true" ] } } ] },
+            { "fn": "wrap", "args": [ { "get": "node.type" }, { "tmpl": [ "-", { "emitChild": "node.operand", "side": "unary" } ] } ] }
+          ],
+          [
             {
               "and": [
                 {
@@ -922,6 +931,22 @@
             {
               "emit": "node.operand"
             }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.fromIsInt64", "true" ] } ] },
+            { "fn": "wrap", "args": [ { "get": "node.type" }, { "tmpl": [ "Number(", { "emit": "node.operand" }, ")" ] } ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.fromIsFloat", "true" ] } ] },
+            { "fn": "wrap", "args": [ { "get": "node.type" }, { "tmpl": [ "Math.trunc(", { "emit": "node.operand" }, ")" ] } ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.fromIsInt", "true" ] } ] },
+            { "emit": "node.operand" }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "u64" ] }, { "eq": [ "node.fromIsInt", "true" ] }, { "not": { "eq": [ "node.fromIsInt64", "true" ] } } ] },
+            { "fn": "wrap", "args": [ { "get": "node.type" }, { "tmpl": [ "BigInt(", { "emit": "node.operand" }, ")" ] } ] }
           ],
           [
             {
@@ -4462,6 +4487,26 @@
             }
           ],
           [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "or": [ { "eq": [ "node.op", "+" ] }, { "eq": [ "node.op", "-" ] }, { "eq": [ "node.op", "*" ] }, { "eq": [ "node.op", "/" ] }, { "eq": [ "node.op", "%" ] } ] } ] },
+            {
+              "fn": "wrap",
+              "args": [
+                { "get": "node.type" },
+                {
+                  "case": {
+                    "when": [
+                      [
+                        { "eq": [ "node.op", "/" ] },
+                        { "tmpl": [ "Math.trunc(", { "emitChild": "node.lhs", "side": "l" }, " / ", { "emitChild": "node.rhs", "side": "r" }, ")" ] }
+                      ]
+                    ],
+                    "else": { "tmpl": [ { "emitChild": "node.lhs", "side": "l" }, " ", { "get": "node.op" }, " ", { "emitChild": "node.rhs", "side": "r" } ] }
+                  }
+                }
+              ]
+            }
+          ],
+          [
             {
               "and": [
                 {
@@ -4935,6 +4980,7 @@
       "i16.__pgParse": "(Number.parseInt($0, 10) << 16 >> 16)",
       "i32.__pgParse": "(Number.parseInt($0, 10) | 0)",
       "i64.__pgParse": "BigInt($0)",
+      "i53.__pgParse": "(Number.parseInt($0, 10) + 0)",
       "u8.__pgParse": "(Number.parseInt($0, 10) & 0xff)",
       "u16.__pgParse": "(Number.parseInt($0, 10) & 0xffff)",
       "u32.__pgParse": "(Number.parseInt($0, 10) >>> 0)",

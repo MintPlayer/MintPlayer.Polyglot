@@ -559,6 +559,47 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
   takes the dividend's sign, as for the other integers.
 - Scalar extern block: `i53.parse`, `tryParse`, `parseHex`, `tryParseHex`, `toHex(minWidth)`, `toString`.
 - Tests: T7.1–T7.8.
+- **Built (2026-11-30).** Settled while building it (PRD §3.7 "Settled while building slice 7"):
+  - **The check is a spec map, not a `checkInt53` template.** `spec.checkInt` is keyed by the checked type's
+    name (`{ "i53": { "template": "__pgCk53($x)", "requires": ["pgCk53"] } }`), and the existing `fn wrap`
+    builtin applies it: a type with a `checkInt` entry takes its check and requires its preludes; every other
+    type takes its `wrapInt` row as before. The Core lists the checked types once (`kCheckedIntTypes`). The
+    loader refuses a plugin that has no entry for a checked type, an entry whose template lacks `$x`, an entry
+    that names an undeclared prelude, and a type with both a `wrapInt` row and a `checkInt` entry
+    (anti-silent-drop; `docs/plugin-authoring.md`).
+  - **The language has no `++`/`--`**, so the edge cases use the compound forms. On `i53`, `s op= v` always
+    expands in lowering (no native compound checks a range). The emitter folds it back to `op=` only when the
+    operator printed as plain infix, so C# `h /= d` stays short and `h = __PgRt.Ck53(h + d)` stays expanded.
+  - **Integers have no `toString` member**; interpolation (`"${x}"`) and `print` are the stringify path. T7.3
+    tests those instead.
+  - **What each target checks.** Every `i53` result is either checked or provably in range:
+    - TS checks `+ - * / %` and negation of a non-literal: `/` is `Math.trunc(a / b)`, then checked. The check is
+      `!(x >= -MAX && x <= MAX)`, which also catches `NaN` (`x / 0` on `0`), and it returns `x + 0` so a `-0`
+      result prints as `0` like the other targets.
+    - C# checks `+` and `-` through `Ck53`, and `*` through `Mul53` (`checked(a * b)` inside the helper only, so
+      a product past `long` throws the same `OverflowException`). `/`, `%` and negation print plain: their result
+      cannot leave ±(2⁵³−1) when the operands are in range.
+    - Python and PHP check `+ - * / %` through the same `fn wrap` arm as the other integers, and print negation
+      plain. On PHP a product past 64 bits becomes a float, and the check refuses any value that is not an `int`.
+    - The overflow text is .NET's `"Arithmetic operation resulted in an overflow."` on all four.
+  - **Division by zero is not a portable outcome** (C# throws `DivideByZeroException`, TS `NaN` fails the check,
+    Python `ZeroDivisionError`, PHP `DivisionByZeroError`). SPEC §9 says so; the conformance programs do not
+    divide by zero.
+  - **Casts.** `i53` → `f64` is implicit (exact). Into `i53`: from `i64` the value is range-checked; from `u64`
+    too, through a separate helper on C# (`Ck53U`) and PHP (`__pg_ck53u`), since PHP holds a `u64` at or above
+    2⁶³ as its negative bit pattern; from `f64` a NaN, an infinity or a value at or past ±2⁵³ throws, and
+    anything else truncates toward zero.
+  - **`toHex`/`parseHex` on `i53` use 64-bit two's complement** (`(-1).toHex()` is `FFFFFFFFFFFFFFFF`), like
+    `i64` and .NET `long.ToString("X")`; `parseHex` refuses a bit pattern outside ±(2⁵³−1).
+  - **Fixed along the way:** `(u64)` of a negative narrower integer printed the negative value on TS
+    (`BigInt(a)`) and Python. It now wraps (`BigInt.asUintN(64, BigInt(a))`, `a & 0xffffffffffffffff`), as C#
+    does.
+  - **`capability.cpp` is unchanged**: `i53` is not a feature row. Every plugin must declare its check, so no
+    target can lack it.
+  - **Tests.** T7.1–T7.8 as listed. T7.1 covers `MAX ± 1`, `2³²·2³²`, the largest square
+    (94906265² = 9007199136250225, and (94906265+1)² throws), `MIN / 2`, and the sign of `-0` through `1 / (f64)x`.
+    T7.2 includes `u64.parseHex("FFFFFFFFFFFFFFFF")` and `(u64)` of a negative `i53` through `toHex`. T7.4 is
+    `Map<i53, string>` plus `Set<i53>` (`add`/`has`/`remove`/`count`/`toList`).
 
 ## Slice 8 — R8: scale fixes + the guard (D16, D17, D18)
 
@@ -742,13 +783,13 @@ leg time decide whether a sweep samples or covers every pair.
 
 | ID | File | Pins |
 |---|---|---|
-| T7.1 | `i53_arith.pg` | `+ - * / %` near ±(2⁵³−1): `MAX - 1 + 1` fine, `MAX + 1` throws one `Error` text (caught and printed); `-7 / 2 == -3`, `-7 % 2 == -1`; `++`/`--` at the edge |
+| T7.1 | `i53_arith.pg` | `+ - * / %` near ±(2⁵³−1): `MAX - 1 + 1` fine, `MAX + 1` throws one `Error` text (caught and printed); `-7 / 2 == -3`, `-7 % 2 == -1`; `+= 1`/`-= 1` at the edge (the language has no `++`/`--`) |
 | T7.2 | `i53_casts.pg` | `i32` → `i53` and `i53` → `i64` implicit; `(i53)u64` above the range throws; `(i32)i53` wraps as the other narrowing casts do; `(f64)` exact |
-| T7.3 | `i53_text.pg` | `parse`, `tryParse`, `parseHex`, `toHex`, `toString` at the edges |
+| T7.3 | `i53_text.pg` | `parse`, `tryParse`, `parseHex`, `tryParseHex`, `toHex`, `print` and interpolation at the edges (integers have no `toString`) |
 | T7.4 | `i53_map_keys.pg` | `Map<i53, string>` and `Set<i53>`: insertion order, `has`/`get`, keys print as plain integers |
 | T7.5 | `u64_exact.pg` | exact `u64` stays: handle arithmetic, hex round-trip, a CRC64-style multiply-and-mask, all below 2⁶³ so PHP's published caveat does not apply |
 | T7.6 | refusal `i53_bitwise.pg` | `&` on `i53`, with the cast hint |
-| T7.7 | unit `tests_p42_i53.cpp` | widening and narrowing rules; `IMapKey` admits `i53`; every manifest has `checkInt53` (anti-silent-drop); the TS golden of a checked `+` |
+| T7.7 | unit `tests_p42_i53.cpp` | widening and narrowing rules; `IMapKey` admits `i53`; every manifest has a `checkInt` entry for `i53` and a manifest without one is refused (anti-silent-drop); the emitted checks on all four targets |
 | T7.8 | unit, same file | the emitted text for CRC64 constants above 2⁶³ (C#/TS/Python), since the four-target program avoids them |
 
 ### R8 — scale (slice 8)

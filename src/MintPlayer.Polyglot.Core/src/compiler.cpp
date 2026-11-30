@@ -1577,6 +1577,45 @@ extern class i64 {
     return (i64)__pgText.hexBits64(s)
   }
 }
+extern class i53 {
+  static fn __pgParse(s: string): i53 {
+  }
+  static fn parse(s: string): i53 {
+    if !__pgText.isInt(s, "9007199254740991", "9007199254740991") {
+      throw Error("i53.parse: '${s}' is not a valid i53")
+    }
+    return i53.__pgParse(s)
+  }
+  static fn tryParse(s: string): i53? {
+    if !__pgText.isInt(s, "9007199254740991", "9007199254740991") {
+      return null
+    }
+    return i53.__pgParse(s)
+  }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex64((u64)(i64)this, minWidth)
+  }
+  static fn parseHex(s: string): i53 {
+    if !__pgText.isHex(s, 16) {
+      throw Error("i53.parseHex: '${s}' is not a valid i53 hex number")
+    }
+    let v = (i64)__pgText.hexBits64(s)
+    if v > 9007199254740991i64 || v < -9007199254740991i64 {
+      throw Error("i53.parseHex: '${s}' is not a valid i53 hex number")
+    }
+    return (i53)v
+  }
+  static fn tryParseHex(s: string): i53? {
+    if !__pgText.isHex(s, 16) {
+      return null
+    }
+    let v = (i64)__pgText.hexBits64(s)
+    if v > 9007199254740991i64 || v < -9007199254740991i64 {
+      return null
+    }
+    return (i53)v
+  }
+}
 extern class u8 {
   static fn __pgParse(s: string): u8 {
   }
@@ -1980,7 +2019,7 @@ const char* stdSequencesSource() {
         };
         std::string s = "import \"std.collections\"\nimport { Math } from \"std.math\"\n";
         for (const char* recv : {"List<T>", "T[]"}) s += fill(STD_SEQUENCES_GENERIC, recv, "", "");
-        const char* numeric[] = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64"};
+        const char* numeric[] = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64"};
         for (const char* e : numeric) {
             const std::string elem = e;
             const std::string nan = elem[0] == 'f' ? STD_SEQUENCES_NAN_TEST : "";
@@ -2285,7 +2324,7 @@ private:
     }
 
     static bool builtinType(const std::string& n) {
-        static const std::set<std::string> b = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+        static const std::set<std::string> b = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
                                                 "bool", "string", "char", "unit"};
         return b.count(n) != 0;
     }
@@ -2673,7 +2712,7 @@ void mergeUnshadowed(CompilationUnit& unit, CompilationUnit& staging) {
     for (const auto& d : staging.interfaces) known.insert(d.name);
     for (const auto& d : staging.enums)      known.insert(d.name);
     for (const auto& d : staging.unions)     known.insert(d.name);
-    static const std::set<std::string> builtin = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+    static const std::set<std::string> builtin = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
                                                   "bool", "string", "char", "unit"};
     auto concrete = [&](auto& self, const TypeRef& t) -> bool {
         for (const auto& a : t.args) {

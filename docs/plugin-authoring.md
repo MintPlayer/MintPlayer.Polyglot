@@ -128,6 +128,7 @@ Every key `loadBackendSpec` reads (all optional except `name`; defaults shown wh
 | `intSuffix` | map | Integer-literal type → suffix (C#: `{"i64": "L", "u64": "UL", "u32": "U"}`). |
 | `binaryOp` | map | Operator → target spelling for divergent ones (TS: `{"==": "===", "!=": "!=="}`); missing = verbatim. |
 | `wrapInt` | map | §3.C overflow faithfulness: width → wrap template, `$x` = the expression. PHP: `"u8": "(($x) & 0xff)"`. No row = unwrapped. |
+| `checkInt` | map | **Required**, one entry per checked integer type (today `i53`; P42 R7). A checked type throws on overflow instead of wrapping, so `wrap` renders this template where `wrapInt` would. Each entry is `{"template": "…$x…", "requires": [prelude, …]}`; the requires are recorded whenever the template is used. TS: `"i53": {"template": "__pgCk53($x)", "requires": ["pgCk53"]}`. A key may not also have a `wrapInt` row, and a plugin with no entry for a checked type is refused at load. |
 | `preludes` | map | Key → helper text emitted once per file when required — by `{"fn":"require"}` in a rule, by a std binding's `requires` (§3.3), or automatically for key `asyncEntry` when the entry fn is async (Python's `_pg_idiv`, `asyncio.run`). It lands at the `Program` rule's `{"fn":"preludeSlot"}` marker (§4.3), in descending key order. |
 | `delimited` | map | Node → `{"open","sep","close"}` bracketing (PHP: `"tuple": {"open":"[", "sep":", ", "close":"]"}`). |
 | `blockStyle` | string | `"bracesAllman"` (C#) \| `"bracesKnR"` (default; TS, PHP) \| `"colonIndent"` (Python). |
@@ -459,7 +460,7 @@ Expression context: **`intSuffix`** (literal suffix for a type, from `spec.intSu
 **`opSpelling`** (operator via `spec.binaryOp`, verbatim fallback) · **`ident`** (keyword-escape a
 name per `identifiers.escape`) · **`mangleName`** (forbidden-character repair per
 `identifiers.mangle`) ·
-**`wrap`** (`[width, expr]` — the `spec.wrapInt` template) · **`table`** (`[table, key]` — a
+**`wrap`** (`[width, expr]` — the `spec.wrapInt` template, or the `spec.checkInt` template for a checked type) · **`table`** (`[table, key]` — a
 `spec.tables` lookup, `""` if absent) · **`subst`** (`[table, key, x]` — look up a template and
 substitute `$x`; identity if absent) · **`require`** (`[key]` — record a prelude key, emit nothing; the
 interpreter handles it itself, so it records from **every** rule context — expression, statement, declaration,

@@ -189,3 +189,4 @@ void run_p42_encoding();      // P42 (issue #83) slice 3: std.encoding's page mo
 void run_p42_meta();          // P42 (issue #83) slice 4: Meta.members / memberGroups desugaring
 void run_p42_super();         // P42 (issue #83) slice 5: super.m() / super.p / super.p = v, property overrides
 void run_p42_sequences();     // P42 (issue #83) slice 6: std.sequences, Set/Queue, extension specialization
+void run_p42_i53();           // P42 (issue #83) slice 7: i53, the checked integer type; u64 constants above 2^63

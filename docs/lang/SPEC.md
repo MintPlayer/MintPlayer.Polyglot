@@ -61,6 +61,7 @@ the output.
 |---|---|---|---|
 | `i8 i16 i32 i64` | `sbyte short int long` | `number` / `bigint` | `i64` → **`bigint`** in TS (§9); `i32` masked (§9) |
 | `u8 u16 u32 u64` | `byte ushort uint ulong` | `number` / `bigint` | `u64` → `bigint` in TS |
+| `i53` | `long` | `number` | **checked**, ±(2⁵³−1): a result outside the range throws (P42 R7, below); Python/PHP `int` |
 | `f32` | `float` | `number` | strict single-precision is opt-in (§9); see §3.D of the PRD |
 | `f64` | `double` | `number` | the default float |
 | `bool` | `bool` | `boolean` | |
@@ -74,7 +75,8 @@ default is `i32`; float-literal default is `f64`.
 **Numeric conversions use a cast `(T)value`** — there are no `toI64()`/`toU32()`/… conversion methods
 (they would be a combinatorial swamp). **Lossless widenings are implicit**: a narrower value flowing into
 a wider slot (assignment, call argument, return, mixed-width arithmetic) is converted automatically —
-`i8→i16→i32→i64`, `u8→u16→u32→u64`, `i32→f64`, `f32→f64` — into a nullable wider slot too (`let x: i64? = a`
+`i8→i16→i32→i64`, `u8→u16→u32→u64`, `i32→f64`, `f32→f64`, and for the checked `i53` `i8`…`i32`/`u8`…`u32` → `i53`
+→ `i64` and `i53→f64` — into a nullable wider slot too (`let x: i64? = a`
 with an `i32 a`; P40 review r6: TS held a number where a bigint was declared), where a narrowing value equally
 needs its cast (`i64` into `i32?`). **Everything else needs an explicit cast**:
 narrowing (`(i32)big`), lossy widening (`(f64)someI64` — loses precision past 2⁵³), and sign changes
@@ -103,6 +105,23 @@ on C#, TS, Python and PHP (std.strings' `s.toI32()` is `i32.parse(s)`). Parsing 
   zeros, at most width/4 significant digits, the bits read at the width (`i8.parseHex("80")` is `-128`).
   Anything else, including a `0x` prefix or a sign, throws `Error("i32.parseHex: '0x1F' is not a valid i32
   hex number")`, and `tryParseHex` returns `null`.
+- `i53` text is at 64 bits, like .NET's `long`: `(-1).toHex()` on an `i53` is `FFFFFFFFFFFFFFFF`, and `parseHex`
+  reads 64 bits and refuses a value outside ±(2⁵³−1).
+
+**The checked `i53` (P42 R7).** An integer of ±(2⁵³−1) that is a plain `number` on TS, so it is exact there without
+`bigint` and fast as a `Map` key. It is the one checked integer type: instead of wrapping (§9), every result
+outside the range, and every cast into `i53` from a value outside it, throws an `Error` whose text is .NET's
+`"Arithmetic operation resulted in an overflow."` on all four targets.
+- Operators: `+ - * / %`, unary `-`, comparisons, and the compound forms (`h += d` is checked like `h = h + d`).
+  `/` truncates toward zero and `%` takes the dividend's sign, as for the other integers.
+- Casts: `i53` widens implicitly from `i8`…`i32`/`u8`…`u32` and into `i64` and `f64` (all exact). Into `i53`, a cast
+  from `i64` or `u64` is range-checked, and a cast from `f64` throws for a NaN, an infinity or a value at or past
+  ±2⁵³ and truncates toward zero otherwise. Out of `i53`, a narrowing cast wraps as the other narrowings do
+  (`(i32)x`), and `(u64)` of a negative value is its 64-bit two's complement.
+- **Bitwise operators and shifts are refused on `i53`** (*"'&' is not supported on 'i53', a checked integer type
+  (…); cast to 'i64' or 'u64' for bit operations"*): on JS numbers they act on 32 bits.
+- `i53` is an `IMapKey`, so it keys a `Map` or a `Set`.
+- A plugin declares the check in `spec.checkInt` (`docs/plugin-authoring.md`); one without it is refused at load.
 
 `f32.toBits(x): i32`, `f32.fromBits(b)`, `f64.toBits(x): i64` and `f64.fromBits(b)` reinterpret the IEEE-754
 bits (.NET's `BitConverter.SingleToInt32Bits` and friends). They are exact for every non-NaN value, ±0 and
@@ -1375,7 +1394,8 @@ relaxation is **opt-in and named**, never silent:
 | Concern | Default (faithful) | Relaxation (opt-in / documented) |
 |---|---|---|
 | `i32`/`u32`/sub-32 overflow | masked at op boundaries in TS (`\| 0`, `>>> 0`, `Math.imul`) so JS wraps like .NET; an unsigned bitwise result (`\|`/`&`/`^` on `u32`, `~` on any unsigned width) is masked to its width on TS, Python and PHP, and C# casts a sub-32 `~`/`-` back to its type | intermediate values below 2⁵³ that .NET would wrap are *not* re-masked unless typed `i32` — made explicit, not silent |
-| `i64`/`u64` | TS `bigint` (correct, slower) | a two-word `Long` class may be offered later if `bigint` is too slow |
+| `i64`/`u64` | TS `bigint` (correct, slower) | — (the two-word `Long` once listed here was rejected in P42: every operator would become a call and `Map` keys by identity would break; when the values fit, the checked `i53` is the fast exact type) |
+| `i53` | **checked**: every result and every cast into `i53` outside ±(2⁵³−1) throws the same `Error` on every target (§3); exact on PHP too | — |
 | `f32` vs `f64` | `f32` rides a JS `number` (double); an `f32` literal is the nearest `f32` on every target, and `f32` **text** is faithful (the exact value widened to `f64`, §8) | `f32` **arithmetic** is relaxed: TS, Python and PHP compute it in double precision. Per-op `Math.fround` strict-float mode is opt-in (the Scala.js strict-floats tax) |
 | number text | **faithful**: integers invariant decimal, `f64` as ECMAScript `Number::toString`, culture- and ini-independent (§8) | — |
 | `toUpper`/`toLower` | **published best-effort tier:** JS and Python map full Unicode (`ß`→`SS`, final sigma), C# uses the invariant simple mapping, PHP is ASCII-only. ASCII text is identical everywhere | use the faithful `toUpperAscii`/`toLowerAscii` when identical output matters |
@@ -1400,6 +1420,9 @@ tolerance + behaviour, never bit-equality.
 
 Two integer edges are §3.D territory as well (documented, deliberately unpinned):
 - **`INT_MIN / -1`** — .NET throws `OverflowException`; the wrap targets yield `INT_MIN`. Don't rely on it.
+- **integer division or remainder by zero** — .NET throws `DivideByZeroException`, Python `ZeroDivisionError`
+  and PHP `DivisionByZeroError`; TS yields a wrapped `0` (`i32`), a `RangeError` (`bigint`) or, on `i53`, the
+  overflow `Error`. Check the divisor first.
 - **out-of-range float→int casts** — trunc-then-wrap on the wrap targets, target-defined on .NET
   (the CLR conversion is unspecified out of range). In-range casts truncate toward zero everywhere
   (pinned by `cast_float_int.pg`).

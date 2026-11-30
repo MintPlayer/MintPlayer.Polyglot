@@ -1,0 +1,38 @@
+// P42 slice 7 (T7.5): exact u64 stays beside i53 (D15). A handle past 2^53, where an f64 would round, keeps every
+// digit through + − * / % and the bit operators, round-trips through toHex/parseHex, and a multiply-and-mask hash
+// step (CRC64-style) agrees bit for bit. Every value and intermediate, products included, stays below 2^63, so
+// PHP's published u64 caveat (SPEC §9) does not apply; constants above 2^63 are pinned by the unit tests instead.
+
+import "std.io"
+import { List } from "std.collections"
+
+fn mix(h: u64, b: u64): u64 => ((h ^ b) * 16777619u64) & 0x3FFFFFFFFFu64
+
+fn main() {
+  let h: u64 = 0x123456789ABCDEF0u64
+  print(h)                                  // 1311768467463790320
+  print(h + 1u64)                           // 1311768467463790321
+  print(h - 0x10u64)                        // 1311768467463790304
+  print(h >> 4)                             // 81985529216486895
+  print(h & 0xFFu64)                        // 240
+  print(h | 1u64)                           // 1311768467463790321
+  print(h / 10u64)                          // 131176846746379032
+  print(h % 7u64)                           // 5
+  print((h >> 8) * 3u64)                    // 15372286728091290
+  print(h.toHex())                          // 123456789ABCDEF0
+  print(u64.parseHex(h.toHex()) == h)       // true
+  print(u64.parseHex("7FFFFFFFFFFFFFFF"))   // 9223372036854775807
+
+  let bytes: List<u64> = [0x50u64, 0x47u64, 0x34u64, 0x32u64]
+  var acc: u64 = 0xCBF29CE4u64
+  for b in bytes {
+    acc = mix(acc, b)
+  }
+  print(acc.toHex())                        // 2A1C89EEE7
+  print(acc)                                // 180867428071
+
+  let p53: u64 = 9007199254740993u64
+  print(p53)                                // 9007199254740993
+  print(p53 + 2u64)                         // 9007199254740995
+  print((i53)(p53 - 2u64))                  // 9007199254740991
+}

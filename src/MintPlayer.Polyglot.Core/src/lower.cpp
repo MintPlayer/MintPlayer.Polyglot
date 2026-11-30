@@ -19,12 +19,12 @@ namespace {
 // Strip a numeric literal's width suffix (`100u8`, `0i64`, `1.5f32`) — the type rides on the expr; the
 // backends re-add a target-appropriate suffix (C# `L`/`UL`, TS BigInt `n`) from that type.
 bool isPrimitiveTypeName(const std::string& n) {
-    return n == "i8" || n == "i16" || n == "i32" || n == "i64" || n == "u8" || n == "u16" || n == "u32" ||
+    return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" || n == "u8" || n == "u16" || n == "u32" ||
            n == "u64" || n == "f32" || n == "f64" || n == "bool" || n == "char" || n == "string";
 }
 
 std::string stripNumericSuffix(const std::string& text) {
-    static const char* intSfx[] = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"};
+    static const char* intSfx[] = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64"};
     static const char* fltSfx[] = {"f32", "f64", "f", "d"};
     auto strip = [&](const char* const* sfx, std::size_t count) -> std::string {
         for (std::size_t i = 0; i < count; ++i) {
@@ -1632,7 +1632,10 @@ private:
                 // Python/PHP, float `/=` on Python, `+=` on a PHP string) lower it to exactly that, so the
                 // Binary rule's masking, integer division and concatenation apply. An impure receiver/index
                 // is evaluated once into a temp first (in source order, ahead of the value, as `op=` does).
-                if (!nativeCompound_ && s.op != "=" && s.op != "??=" && s.target)
+                // P42 R7: a checked slot (i53) expands on every target: no native compound checks its range, and the
+                // Binary rule's check then applies (C# `h = __PgRt.Ck53(h + d)`).
+                if ((!nativeCompound_ || (s.target && isCheckedIntName(s.target->type.name))) && s.op != "=" &&
+                    s.op != "??=" && s.target)
                     return expandCompound(s);
                 if (!nativeCoalesceAssign_ && s.op == "??=" && s.target) return expandCoalesceAssign(s);
                 if (s.op == "=") {
