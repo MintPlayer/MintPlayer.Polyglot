@@ -1,0 +1,9 @@
+// REFUSED (P43 D10): a type parameter with no bound has no members. The read used to be typed Unknown and emitted
+// verbatim, which no target accepts portably (C# CS1061 on an unconstrained `T`).
+import "std.io"
+
+fn sizeOf<T>(x: T): i32 => x.count
+
+fn main() {
+  print(sizeOf(3))
+}

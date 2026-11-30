@@ -496,6 +496,7 @@ public:
         collectTypeNames(unit);
         liftExtensionGenerics(unit);
         normalizeOptionalGenerics(unit); // `T?` (generic T) -> Option<T>, before tables read the types
+        orderBounds(unit);               // P43 D10: the class bound leads every bound list
         buildTables(unit);
         resolveAllTypes(unit);
         checkImplements(unit); // issue #29: implements-conformance, override rule, interface-body shape
@@ -1490,6 +1491,107 @@ private:
         return s;
     }
 
+    // ---- P43 D10 (#94): members, operators and indexers through a bounded type parameter ----
+    // The type member/operator lookup on `x` used: its bound when it is a bounded type parameter (Expr::viaBound).
+    static const TypeRef& effType(const Expr& x) { return x.viaBound.name.empty() ? x.type : x.viaBound; }
+    // The declaration of the type parameter `t` names (innermost), or nullptr when `t` is not one in scope.
+    const GenericParam* typeParamSpec(const TypeRef& t) const {
+        if (t.kind != TypeRef::Kind::Named || !t.args.empty() || t.name.empty() || !genericsInScope_.count(t.name))
+            return nullptr;
+        auto it = genericBounds_.find(t.name);
+        return it != genericBounds_.end() && !it->second.empty() ? &it->second.back() : nullptr;
+    }
+    // The class, record or union bound of type parameter `t` — whose operators and indexers `t` offers (C# resolves
+    // a constrained `T`'s operators on its effective base class too) — or nullptr.
+    const TypeRef* classBoundOf(const TypeRef& t) const {
+        const GenericParam* g = typeParamSpec(t);
+        if (!g) return nullptr;
+        for (const auto& b : g->bounds)
+            if (b.kind == TypeRef::Kind::Named && refTypeNames_.count(b.name)) return &b;
+        return nullptr;
+    }
+    // Routes `x`, typed as type parameter `t`, through its class bound for an operator or an indexer: stamps
+    // `x.viaBound` (for lowering) and returns the bound, nullable like `t`; `t` itself when it has none.
+    TypeRef throughClassBound(Expr& x, const TypeRef& t) {
+        const TypeRef* cb = classBoundOf(t);
+        if (!cb) return t;
+        TypeRef via = *cb;
+        via.nullable = t.nullable;
+        x.viaBound = via;
+        return via;
+    }
+    // P43 D10: `t[i]` on a type parameter uses its bounds' indexer (`operator fn get`, an instance member, so an
+    // interface bound may supply it). Rebinds `recv` to that bound; false (reported) when no bound declares one —
+    // an unbounded `T` was indexed natively before (C# CS0021). Not a type parameter: true, nothing changes.
+    bool indexViaBound(Expr& e, TypeRef& recv) {
+        bool isTypeParam = false;
+        TypeRef via;
+        if (memberViaBound(recv, "get", e.pos, BoundUse::Indexer, via, isTypeParam)) {
+            e.lhs->viaBound = via;
+            recv = via;
+            return true;
+        }
+        return !isTypeParam;
+    }
+    // Which bound of the type parameter `recv` declares `member` (for a call, an extension on a bound counts too)?
+    // C#'s member lookup on a constrained `T`: a class, record or union bound is searched first and wins outright
+    // (`T: A & IB` takes A's member — C# removes interface members when a class constraint declares one); two
+    // interface bounds that reach DIFFERENT declarations of it are ambiguous even with equal signatures (C# CS0121 for
+    // a method, CS0229 for a property), while one declaration reached through both (`IB : IA`) is not. On success, `via` is that bound
+    // (nullable like `recv`) and the result is true. Not a type parameter: false, `isTypeParam` false, nothing
+    // reported. A type parameter whose bounds do not declare it (an unbounded `T` included), or an ambiguity: the
+    // error is reported and the result is false with `isTypeParam` true.
+    enum class BoundUse { Member, Call, Indexer }; // what is looked up: a member read, a call (extensions count), `t[i]`
+    bool memberViaBound(const TypeRef& recv, const std::string& member, SourcePos pos, BoundUse use, TypeRef& via,
+                        bool& isTypeParam) {
+        const GenericParam* g = typeParamSpec(recv);
+        isTypeParam = g != nullptr;
+        if (!g) return false;
+        std::vector<const TypeRef*> order;
+        for (const auto& b : g->bounds)
+            if (b.kind == TypeRef::Kind::Named && !interfaceNames_.count(b.name)) order.push_back(&b);
+        for (const auto& b : g->bounds)
+            if (b.kind == TypeRef::Kind::Named && interfaceNames_.count(b.name)) order.push_back(&b);
+        const TypeRef* found = nullptr;
+        std::string foundDecl; // the declaration reached: its owner type, or the extension's key
+        for (const TypeRef* b : order) {
+            std::string decl;
+            if (MemberHit h = findMemberOn(*b, member); h.m) decl = h.owner + "." + member;
+            else if (auto x = findExtension(*b, member); use == BoundUse::Call && x != extensions_.end()) decl = "ext:" + x->first;
+            else continue;
+            if (!found) {
+                found = b;
+                foundDecl = decl;
+                if (!interfaceNames_.count(b->name)) break; // a class/record/union bound wins outright
+                continue;
+            }
+            if (decl != foundDecl) {
+                diags_.error(pos, "'" + member + "' is declared by both '" + showTy(*found) + "' and '" + showTy(*b) +
+                                      "', bounds of '" + recv.name + "' — the use is ambiguous (C# CS0121); bound '" +
+                                      recv.name + "' by one of them, or by an interface that extends both");
+                return false;
+            }
+        }
+        if (!found) {
+            // an indexer is the operator member `get`; name it the way the user wrote it
+            const std::string noun = use == BoundUse::Indexer ? std::string("indexer ('operator fn get')")
+                                                                   : "member '" + member + "'";
+            if (g->bounds.empty())
+                diags_.error(pos, "'" + recv.name + "' is a type parameter with no bound, so it has no " + noun +
+                                      "; bound it ('" + recv.name + ": SomeType') to use that type's members");
+            else {
+                std::string list;
+                for (const auto& b : g->bounds) list += (list.empty() ? "" : ", ") + showTy(b);
+                diags_.error(pos, "no bound of '" + recv.name + "' (" + list + ") declares " +
+                                      (noun[0] == 'i' ? "an " : "a ") + noun);
+            }
+            return false;
+        }
+        via = *found;
+        via.nullable = recv.nullable;
+        return true;
+    }
+
     // An extension's type variables are written on the receiver — SPEC §6.3 `extension fn List<T>.m(): T?`.
     // The receiver is a *pattern*, so a type-arg leaf that names nothing known (not a builtin, not a declared
     // type, not already a generic) is a binding occurrence of a type parameter. Lift those into the
@@ -1537,6 +1639,24 @@ private:
             if (m.kind == MemberKind::Field || m.kind == MemberKind::Const || m.kind == MemberKind::Property) normalizeOptional(m.type, g);
             else { for (auto& p : m.params) normalizeOptional(p.type, g); normalizeOptional(m.returnType, g); }
         }
+    }
+    // P43 D10: `&` between bounds is commutative, but C# wants the class constraint before any interface (CS0406). The
+    // class, record or union bound moves to the front of every bound list, so each target sees one canonical order
+    // (a second such bound is refused in resolveBounds).
+    void orderBounds(CompilationUnit& u) {
+        auto order = [this](std::vector<GenericParam>& gs) {
+            for (auto& g : gs)
+                std::stable_partition(g.bounds.begin(), g.bounds.end(), [this](const TypeRef& b) {
+                    return b.kind == TypeRef::Kind::Named && refTypeNames_.count(b.name) != 0;
+                });
+        };
+        auto members = [&](std::vector<Member>& ms) { for (auto& m : ms) order(m.generics); };
+        for (auto& fn : u.functions)  order(fn.generics);
+        for (auto& d : u.records)     { order(d.generics); members(d.members); }
+        for (auto& d : u.classes)     { order(d.generics); members(d.members); }
+        for (auto& d : u.interfaces)  { order(d.generics); members(d.members); }
+        for (auto& d : u.unions)      order(d.generics);
+        for (auto& d : u.extensions)  order(d.generics);
     }
     void normalizeOptionalGenerics(CompilationUnit& u) {
         auto setOf = [this](const std::vector<GenericParam>& gs) { return optionGenerics(gs); };
@@ -2211,6 +2331,15 @@ private:
     void resolveBounds(const std::vector<GenericParam>& gs, SourcePos pos) {
         for (const auto& g : gs) {
             for (const auto& b : g.bounds) resolveTypeRef(b, pos);
+            { // P43 D10: one class, record or union bound at most — the rest are interfaces (C# CS0406)
+                std::vector<std::string> refs;
+                for (const auto& b : g.bounds)
+                    if (b.kind == TypeRef::Kind::Named && refTypeNames_.count(b.name)) refs.push_back(b.name);
+                if (refs.size() > 1)
+                    diags_.error(pos, "'" + g.name + "' has two class bounds, '" + refs[0] + "' and '" + refs[1] +
+                                          "': a type parameter takes at most one class, record or union bound (C# "
+                                          "CS0406); the others must be interfaces");
+            }
             if (!g.classMarker) continue;
             // P43 D9: the `class` marker beside a bound that already decides reference-ness is refused rather than
             // emitted — C# rejects `where T : class, Named` (CS0450) and `class` with `notnull` (CS0449), and a
@@ -2860,8 +2989,19 @@ private:
             }
         }
         // P42 slice 6 (PR #84 review): `s += x` with `s: T` is the binary `s + x`, refused on a type parameter.
-        if (s.op != "=" && s.op != "??=" && refuseTypeParamOperator(slot, "'" + s.op + "'", s.op.substr(0, s.op.size() - 1), s.pos))
-            return;
+        // P43 D10: also when T's class bound declares the operator — its result is the bound's type, which a `T` slot
+        // cannot hold (C# CS0266).
+        if (s.op != "=" && s.op != "??=") {
+            const std::string bin = s.op.substr(0, s.op.size() - 1);
+            if (const TypeRef* cb = classBoundOf(slot); cb && findMemberOn(*cb, operatorMethod(bin)).m) {
+                diags_.error(s.pos, "'" + s.op + "' on the type parameter '" + slot.name + "' is refused: '" + cb->name +
+                                        "." + operatorMethod(bin) + "' returns a '" + showTy(*cb) + "', which a '" +
+                                        slot.name + "' slot cannot hold (C# CS0266); compute it into a new local "
+                                        "instead ('let r = a " + bin + " b')");
+                return;
+            }
+            if (refuseTypeParamOperator(slot, "'" + s.op + "'", bin, s.pos)) return;
+        }
         // P42 R7: and a compound bit operator on an i53 slot is its refused bit operator.
         if ((s.op == "&=" || s.op == "|=" || s.op == "^=" || s.op == "<<=" || s.op == ">>=") &&
             refuseCheckedBitOp(slot, s.op, s.pos))
@@ -3099,6 +3239,24 @@ private:
                                   ? " — '" + from.name + "' does not declare that it implements '" + target.name + "'"
                                   : "";
             diags_.error(slot->pos, "cannot convert '" + from.name + "' to '" + target.name + "' (" + ctx + ")" + why);
+        }
+        // P43 D10: a value of a type parameter converts to a concrete type only when one of its bounds is that type
+        // or derives from it (`T: Named` into a `Named` slot). Anything else was accepted silently and failed on the
+        // targets (C# CS0029, TS2322). Only a concrete target is judged — a callee's own still-open parameter is not.
+        if (const GenericParam* g = typeParamSpec(from);
+            g && target.kind == TypeRef::Kind::Named && !target.name.empty() && target.name != from.name &&
+            !genericsInScope_.count(target.name) && target.name != "Iterable" && target.name != "Option" &&
+            target.name != "unit" && (knownType(target) || isBuiltinType(target.name))) {
+            bool ok = false;
+            for (const auto& b : g->bounds)
+                if (b.kind == TypeRef::Kind::Named && (b.name == target.name || inheritsFrom(b.name, target.name)))
+                    ok = true;
+            if (!ok)
+                diags_.error(slot->pos, "cannot convert '" + from.name + "' to '" + showTy(target) + "' (" + ctx +
+                                            "): " + (g->bounds.empty()
+                                                         ? "the type parameter '" + from.name + "' has no bound"
+                                                         : "no bound of '" + from.name + "' is '" + target.name +
+                                                               "' or derives from it"));
         }
     }
 
@@ -3507,7 +3665,7 @@ private:
                         if (m && m->kind == MemberKind::Property)
                             noteDirectCall("set:" + owner + "." + s.target->text, owner + "." + s.target->text, s.pos);
                     };
-                    if (s.target->kind == ExprKind::Index && s.target->lhs) noteOperatorRun(s.target->lhs->type, "set", s.pos);
+                    if (s.target->kind == ExprKind::Index && s.target->lhs) noteOperatorRun(effType(*s.target->lhs), "set", s.pos);
                     if (s.op != "=" && s.op != "??=") noteOperatorRun(tt, operatorMethod(s.op.substr(0, s.op.size() - 1)), s.pos);
                     if (s.target->kind == ExprKind::Member && s.target->lhs) { // `Type.f = …` / `recv.f = …`
                         const Expr& r = *s.target->lhs;
@@ -3539,8 +3697,8 @@ private:
                                            !s.target->type.name.empty() && knownType(s.target->type) &&
                                            !isBuiltinType(s.target->type.name);
                     const bool userIndexer = s.target->kind == ExprKind::Index && s.target->lhs &&
-                                             s.target->lhs->type.kind == TypeRef::Kind::Named &&
-                                             findMember(s.target->lhs->type.name, "get") != nullptr;
+                                             effType(*s.target->lhs).kind == TypeRef::Kind::Named &&
+                                             findMember(effType(*s.target->lhs).name, "get") != nullptr;
                     // P40: a compound op on a built-in slot converts its value into the slot like a local's
                     // does (it used to skip conversion here, so `this.big += 1` on an i64 field added a JS
                     // number to a BigInt, and `this.n += 1.5` on an i32 field reached the targets). On a user
@@ -4663,7 +4821,8 @@ private:
     // as many as it declares (issue #42; a bare `recv[]` degrading to `0` passes the count). A known type with NO
     // indexer is refused (PR #84 review): `m[k]` on a `Map` used to pass with an unknown element type and emit a
     // native `m[k]` — on TS a property of the Map object — and a scalar or `string` subscript would read bytes on
-    // PHP and code points on Python. Lenient only where the type is unknown (already reported) or a type parameter.
+    // PHP and code points on Python. Lenient only where the type is unknown (already reported); a type parameter was
+    // resolved to the bound that declares its indexer first (P43 D10, indexViaBound).
     void checkIndexTarget(const Expr& e, const TypeRef& recv) {
         if (recv.kind != TypeRef::Kind::Named || recv.name.empty()) return;
         if (recv.name == "List" || recv.name == "Array" || recv.name == "Iterable") {
@@ -4769,7 +4928,7 @@ private:
                 return tUnknown();
             case ExprKind::Call:      return nullSafeCallResult(e, checkCall(e));
             case ExprKind::Member:    return checkMember(e);
-            case ExprKind::Index:     { TypeRef recv = checkExpr(*e.lhs); for (auto& a : e.args) checkExpr(*a); checkIndexTarget(e, recv); convertIndexArgs(e, recv); noteOperatorRun(recv, "get", e.pos); return elementType(recv); }
+            case ExprKind::Index:     { TypeRef recv = checkExpr(*e.lhs); for (auto& a : e.args) checkExpr(*a); if (!indexViaBound(e, recv)) return tUnknown(); checkIndexTarget(e, recv); convertIndexArgs(e, recv); noteOperatorRun(recv, "get", e.pos); return elementType(recv); }
             case ExprKind::NullAssert:{
                 TypeRef t = checkExpr(*e.lhs);
                 if (t.kind == TypeRef::Kind::Named && t.name == "Option") // `opt!` (P40 D12): the element type
@@ -5290,6 +5449,7 @@ private:
         c->liveModuleRead = x.liveModuleRead;
         c->castType = x.castType;
         c->staticOwner = x.staticOwner;
+        c->viaBound = x.viaBound; // P43 D10: a re-read receiver routes through the same bound
         if (x.lhs) c->lhs = cloneRereadable(*x.lhs);
         if (x.rhs) c->rhs = cloneRereadable(*x.rhs);
         return c;
@@ -5317,13 +5477,15 @@ private:
         }
         // P37 C (#62): a user type must DECLARE `neg`/`bnot` for unary `-`/`~` — the old path silently
         // accepted `-v` on any user type and TS then emitted a native minus (NaN garbage).
-        if (ot.kind == TypeRef::Kind::Named && !ot.name.empty() && knownType(ot) &&
-            !isBuiltinType(ot.name) && ot.name != "unit") {
+        // P43 D10: a bounded type parameter's are its class bound's (the operand stays typed `T`).
+        const TypeRef uop = throughClassBound(*e.lhs, ot);
+        if (uop.kind == TypeRef::Kind::Named && !uop.name.empty() && knownType(uop) &&
+            !isBuiltinType(uop.name) && uop.name != "unit") {
             const char* meth = e.text == "-" ? "neg" : e.text == "~" ? "bnot" : nullptr;
             if (meth) {
-                noteOperatorRun(ot, meth, e.pos); // review r6 #4
-                if (MemberHit h = findMemberOn(ot, meth); h.m) return memberTypeOf(h, h.m->type, e.pos); // P40 s7: substituted
-                diags_.error(e.pos, "type '" + ot.name + "' declares no 'operator fn " + meth +
+                noteOperatorRun(uop, meth, e.pos); // review r6 #4
+                if (MemberHit h = findMemberOn(uop, meth); h.m) return memberTypeOf(h, h.m->type, e.pos); // P40 s7: substituted
+                diags_.error(e.pos, "type '" + uop.name + "' declares no 'operator fn " + meth +
                                         "' for unary '" + e.text + "'");
                 return tUnknown();
             }
@@ -5349,7 +5511,7 @@ private:
     // it and the operator reached the targets as written: C# has no `+`, `-` or `~` on an unconstrained `T` (CS0019,
     // CS0023; INumber is erased), and TS/Python/PHP printed it without the per-type §3.C wrap (`| 0` for i32,
     // `BigInt.asIntN(64, …)` for i64), which one generic body cannot choose. Reports and returns true when `t` is one.
-    // (A bounded `T` whose bound declares the operator resolves before this check.)
+    // (P43 D10: a `T` whose class bound declares the operator resolves through it before this check.)
     bool refuseTypeParamOperator(const TypeRef& t, const std::string& what, const std::string& op, const SourcePos& pos) {
         if (t.kind != TypeRef::Kind::Named || !t.args.empty() || !genericsInScope_.count(t.name)) return false;
         diags_.error(pos, what + " on the type parameter '" + t.name + "' has no form that is faithful on every target "
@@ -5480,12 +5642,15 @@ private:
         // admits bitwise/shift overloads, #63 — the scalar shift/bitwise checks below would otherwise
         // reject a user operand). `x == null` still emits as a null TEST, never a user-eq call: the
         // rhsIsNullLit guard in lowering owns that routing (M3); here the types agree either way (bool).
-        if (lt.kind == TypeRef::Kind::Named && !lt.name.empty() && knownType(lt) &&
-            !isBuiltinType(lt.name) && lt.name != "unit") {
+        // P43 D10 (#94): a bounded type parameter's operators are its class bound's (C# resolves a constrained `T`'s
+        // operators on its effective base class); the operand stays typed `T`, lowering routes through the bound.
+        const TypeRef lop = throughClassBound(*e.lhs, lt);
+        if (lop.kind == TypeRef::Kind::Named && !lop.name.empty() && knownType(lop) &&
+            !isBuiltinType(lop.name) && lop.name != "unit") {
             const std::string meth = operatorMethod(op);
-            noteOperatorRun(lt, op == "!=" ? "eq" : meth, e.pos); // review r6 #4: the operator body runs here
+            noteOperatorRun(lop, op == "!=" ? "eq" : meth, e.pos); // review r6 #4: the operator body runs here
             if (!meth.empty())
-                if (MemberHit h = findMemberOn(lt, meth); h.m) return memberTypeOf(h, h.m->type, e.pos); // P40 s7: substituted
+                if (MemberHit h = findMemberOn(lop, meth); h.m) return memberTypeOf(h, h.m->type, e.pos); // P40 s7: substituted
         }
         TypeRef common;
         if (op == "==" || op == "!=") {
@@ -6075,6 +6240,16 @@ private:
 
         TypeRef recv = checkExpr(*e.lhs);
         requireNonNullReceiver(recv, e.text, e.flag, e.pos); // P40 A4 (S7 hole)
+        { // P43 D10 (#94): a bounded type parameter offers its bounds' members; the receiver stays typed `T`
+            bool isTypeParam = false;
+            TypeRef via;
+            if (memberViaBound(recv, e.text, e.pos, BoundUse::Member, via, isTypeParam)) {
+                e.lhs->viaBound = via;
+                recv = via;
+            } else if (isTypeParam) {
+                return tUnknown();
+            }
+        }
         TypeRef result = tUnknown();
         if (knownType(recv)) {
             if (MemberHit hit = findMemberOn(recv, e.text); hit.m) {
@@ -6233,6 +6408,18 @@ private:
                 if (auto ext = findExtension(recv, method); ext != extensions_.end())
                     extTakesNull = ext->second.receiver.nullable;
                 if (!extTakesNull) requireNonNullReceiver(recv, method, e.lhs->flag, e.lhs->pos);
+            }
+            // P43 D10 (#94): a method (or an extension) of a bounded type parameter's bound; the receiver stays `T`.
+            // An extension declared on the type parameter itself (`fn <T> T.m()`) is found directly, as before.
+            if (findExtension(recv, method) == extensions_.end()) {
+                bool isTypeParam = false;
+                TypeRef via;
+                if (memberViaBound(recv, method, e.lhs->pos, BoundUse::Call, via, isTypeParam)) {
+                    e.lhs->lhs->viaBound = via;
+                    recv = via;
+                } else if (isTypeParam) {
+                    return tUnknown();
+                }
             }
             // An extension method augments any receiver type (scalar or nominal); check it first so a
             // `type 'T' has no method` error doesn't fire for a method an extension actually supplies.

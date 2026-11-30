@@ -570,6 +570,22 @@ reference type parameter (C# CS0452); a **nullable** argument is refused for any
 bound is refused as redundant (C# CS0450), as is `class` with `INumber` or `IMapKey`. The marker is spelled by
 the manifest's `generics.classMarker` (C# `class`, first among the constraints) and erased elsewhere.
 
+**A bounded type parameter offers its bounds' members** (P43 D10, #94). Inside the generic body a value `x: T`
+reads the fields and computed properties, calls the methods and extensions, and indexes with the indexer
+(`operator fn get`) of the bound that declares them: `entry.name.toUpper()` with `T: Named` reads `Named.name`, a
+`string`, so the `std.strings` binding applies. Its user operators are those of its **class** bound (a class,
+record or union — C# resolves a constrained `T`'s operators on its effective base class), and TS calls them on
+that class (`Money.plus(a, b)`). The value stays a `T`; only each use's result takes the member's type, so
+`a + b` with `T: Money` is a `Money`, and a compound `t += u` into a `T` slot is refused (the `Money` result does
+not fit it). The lookup follows C#'s rules: the class bound is searched first and wins over an interface that
+declares the same member (`T: Base & IB`); two interface bounds that reach **different** declarations of a member
+make its use ambiguous even when the signatures agree (C# CS0121) — one declaration reached through both (`IB :
+IA`) is fine. A member, indexer or operator on an unbounded `T`, or one that no bound declares, is an error (it
+used to be emitted verbatim). A `T` converts to its bound or anything the bound derives from (`T: Layer` into a
+`Named` slot) and to no other concrete type. `&` is commutative: the class bound is moved first in every bound
+list (C# wants `where T : Base, IB`), and a type parameter takes at most one class, record or union bound (C#
+CS0406).
+
 **Members of a generic type are typed through the receiver** (P40 slice 7): `Cell<string>.first(): V`
 is a `string`, `Box<i32>.value` an `i32`, `Box<i32>.set(v: T)` takes an `i32`, and a member inherited
 through `class D<U> : B<List<U>>` sees `B`'s parameter as `List<…>`. A construction without type arguments

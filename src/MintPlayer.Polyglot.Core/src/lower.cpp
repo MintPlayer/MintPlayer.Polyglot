@@ -787,6 +787,9 @@ private:
     // Does an operator on a value of this type route to a user operator member (P37 C)? Not for a scalar, and
     // not for an enum (P42 D22): its `| & ^ ~`, comparisons and `|=` are the integer operators on every target —
     // TS used to look `|` up in its opMethod table and emit `Color.bor(…)`.
+    // P43 D10 (#94): the type a member, operator or indexer on `x` resolved against — its bound when `x` is a
+    // bounded type parameter (sema's Expr::viaBound), else its own type.
+    static const TypeRef& eff(const Expr& x) { return x.viaBound.name.empty() ? x.type : x.viaBound; }
     bool routesUserOperators(const std::string& n) const {
         return !isPrimitiveTypeName(n) && n != "unit" && !enumCases_.count(n);
     }
@@ -1242,9 +1245,10 @@ private:
             case ExprKind::Unary: {
                 auto u = std::make_unique<ir::Unary>(e.pos, e.type, e.text, expr(*e.lhs));
                 // P37 C (#62): a user-typed operand routes to its neg/bnot operator on method-form targets.
-                const TypeRef& ot = e.lhs->type;
+                const TypeRef& ot = eff(*e.lhs);
                 if (ot.kind == TypeRef::Kind::Named && !ot.name.empty())
                     u->operandIsUserType = routesUserOperators(ot.name);
+                u->opOwner = e.lhs->viaBound.name; // P43 D10: a bounded T's operator is its bound's
                 return u;
             }
             case ExprKind::Await:     return std::make_unique<ir::Await>(e.pos, e.type, expr(*e.lhs));
@@ -1311,10 +1315,11 @@ private:
                 // Comparing against a null literal is a null TEST, never structural equality — don't
                 // route it to the record equals() (TS/PHP `.equals(null)` would read fields off null).
                 const bool rhsIsNullLit = e.rhs->kind == ExprKind::NullLit;
-                if (!rhsIsNullLit && e.lhs->type.kind == TypeRef::Kind::Named && !e.lhs->type.name.empty()) {
-                    const std::string& ln = e.lhs->type.name;
+                if (!rhsIsNullLit && eff(*e.lhs).kind == TypeRef::Kind::Named && !eff(*e.lhs).name.empty()) {
+                    const std::string& ln = eff(*e.lhs).name;
                     b->lhsIsRecord = recordNames_.count(ln) != 0;
                     b->lhsIsUserType = routesUserOperators(ln);
+                    b->opOwner = e.lhs->viaBound.name; // P43 D10: a bounded T's operator is its bound's
                     b->lhsIsUnion = unionCases_.count(ln) != 0;   // #57: structural `==` over union cases
                     b->lhsHasUserEq = userEqTypes_.count(ln) != 0; // #49: user `operator fn eq` wins
                 }
@@ -1341,15 +1346,15 @@ private:
                     stampStaticField(*m);
                     return m;
                 }
-                if (e.lhs->type.kind == TypeRef::Kind::Named) { // bound std/core property (List.count, Error.message)
-                    if (auto arms = findBinding(e.lhs->type.name, e.text))
+                if (eff(*e.lhs).kind == TypeRef::Kind::Named) { // bound std/core property (List.count, Error.message)
+                    if (auto arms = findBinding(eff(*e.lhs).name, e.text))
                         return makeBound(e.type, e.pos, e.lhs.get(), *arms, nullptr);
                 }
                 // r5 item 20: inside a lowered `h?.f(5)` the receiver is the proven-present binding — a plain read.
                 const bool nullSafe = e.flag && !nsRecv_.count(e.lhs.get());
                 auto mem = std::make_unique<ir::Member>(e.pos, e.type, expr(*e.lhs), e.text, nullSafe);
                 if (nullSafe && mem->object) markAbsentConsumer(*mem->object, "nullSafe"); // a `?.` receiver
-                if (e.lhs->type.kind == TypeRef::Kind::Named && isPropertyOf(e.lhs->type.name, e.text))
+                if (eff(*e.lhs).kind == TypeRef::Kind::Named && isPropertyOf(eff(*e.lhs).name, e.text))
                     mem->isProperty = true; // the accessed member is a computed property (own or inherited)
                 return mem;
             }
@@ -1404,7 +1409,7 @@ private:
                         for (const auto& a : e.args) mc->args.push_back(expr(*a));
                         return mc;
                     }
-                    const TypeRef& rt = e.lhs->lhs->type; // receiver type, resolved by sema
+                    const TypeRef& rt = eff(*e.lhs->lhs); // receiver type, resolved by sema (P43 D10: its bound for a T)
                     // P42 slice 6: the extension sema resolved (a specialization keys by its spelled receiver, which
                     // the receiver's name alone cannot tell apart); a lowering run without sema falls back to the name.
                     const std::string extKey = !e.lhs->extKey.empty() ? e.lhs->extKey : rt.name + "." + e.lhs->text;
@@ -1503,16 +1508,16 @@ private:
                 // arg is carried in declaration order (issue #42); a bare `recv[]` degrades to a single `0`.
                 // P42 S4: an extern class's `operator fn get` is a bound template (`$this[$0]`): fill it, as a bound
                 // method call does. The user-indexer path below spelled `b.get(i)` on TS/Python/PHP.
-                if (e.lhs->type.kind == TypeRef::Kind::Named)
-                    if (const BindingEntry* get = findIndexerBinding(e.lhs->type.name, "get"))
+                if (eff(*e.lhs).kind == TypeRef::Kind::Named)
+                    if (const BindingEntry* get = findIndexerBinding(eff(*e.lhs).name, "get"))
                         return makeBound(e.type, e.pos, e.lhs.get(), *get, &e.args);
                 auto ix = std::make_unique<ir::Index>(e.pos, e.type, expr(*e.lhs));
                 if (!e.args.empty())
                     for (const auto& a : e.args) ix->indices.push_back(expr(*a));
                 else
                     ix->indices.push_back(std::make_unique<ir::IntLit>(e.pos, namedType("i32"), "0"));
-                ix->receiverHasIndexer = e.lhs->type.kind == TypeRef::Kind::Named &&
-                                         indexerTypes_.count(e.lhs->type.name) != 0;
+                ix->receiverHasIndexer = eff(*e.lhs).kind == TypeRef::Kind::Named &&
+                                         indexerTypes_.count(eff(*e.lhs).name) != 0;
                 return ix;
             }
             case ExprKind::ListLit: {
@@ -1592,8 +1597,8 @@ private:
                 // target renders it its own way (C# native subscript-set vs a `set(...)` method call). A
                 // native collection write (`xs[i] = v`, no user indexer) or a compound op stays an Assign.
                 if (s.op == "=" && s.target && s.target->kind == ExprKind::Index && s.target->lhs &&
-                    s.target->lhs->type.kind == TypeRef::Kind::Named &&
-                    indexerTypes_.count(s.target->lhs->type.name) != 0) {
+                    eff(*s.target->lhs).kind == TypeRef::Kind::Named &&
+                    indexerTypes_.count(eff(*s.target->lhs).name) != 0) {
                     std::vector<const Expr*> hoisted = valueFirstHoist(s);
                     auto ia = std::make_unique<ir::IndexAssign>(s.pos);
                     ia->receiver = expr(*s.target->lhs);
@@ -1614,8 +1619,8 @@ private:
                     routesUserOperators(s.target->type.name);
                 const bool userIndexerTarget = s.op != "=" && s.op != "??=" && s.target &&
                     s.target->kind == ExprKind::Index && s.target->lhs &&
-                    s.target->lhs->type.kind == TypeRef::Kind::Named &&
-                    indexerTypes_.count(s.target->lhs->type.name) != 0;
+                    eff(*s.target->lhs).kind == TypeRef::Kind::Named &&
+                    indexerTypes_.count(eff(*s.target->lhs).name) != 0;
                 if (userTypedTarget || userIndexerTarget) {
                     const std::vector<const Expr*> hoisted =
                         userIndexerTarget ? hoistTargetParts(s) : std::vector<const Expr*>{};
@@ -1828,9 +1833,9 @@ private:
                 if (e.lhs->kind == ExprKind::Name &&
                     (typeNames_.count(e.lhs->text) || enumCases_.count(e.lhs->text)))
                     return true; // a static field `Owner.f`
-                if (e.lhs->type.kind == TypeRef::Kind::Named) {
-                    if (findBinding(e.lhs->type.name, e.text)) return false;
-                    if (isPropertyOf(e.lhs->type.name, e.text)) return false;
+                if (eff(*e.lhs).kind == TypeRef::Kind::Named) {
+                    if (findBinding(eff(*e.lhs).name, e.text)) return false;
+                    if (isPropertyOf(eff(*e.lhs).name, e.text)) return false;
                 }
                 return rereadable(*e.lhs);
             }
@@ -1867,9 +1872,9 @@ private:
     // once (hoistTargetParts, the compound rule). Null when the target is not such an element.
     ir::StmtPtr boundIndexWrite(const Stmt& s) {
         if (s.op == "??=" || !s.target || s.target->kind != ExprKind::Index || !s.target->lhs ||
-            s.target->lhs->type.kind != TypeRef::Kind::Named)
+            eff(*s.target->lhs).kind != TypeRef::Kind::Named)
             return nullptr;
-        const BindingEntry* set = findIndexerBinding(s.target->lhs->type.name, "set");
+        const BindingEntry* set = findIndexerBinding(eff(*s.target->lhs).name, "set");
         if (!set) return nullptr;
         const bool compound = s.op != "=";
         // P42 slice 2 review: a `simple` store template reads its receiver and index again AFTER the value has run

@@ -263,6 +263,11 @@ struct Expr {
     // resolved to — `List<i32>.sum` for a specialization, `List.map` for a generic one. Lowering and the scope pass
     // read it instead of re-deriving the key from the receiver's name, which cannot tell the two apart. Empty = none.
     std::string extKey;
+    // P43 D10 (#94): this expression is typed as a bounded type parameter `T`, and the member, method, operator or
+    // indexer applied to it resolved through this bound (set by sema). The expression keeps its type `T`; lowering
+    // reads the bound where it reads a receiver's type name (a computed property, an operator's routing, a bound std
+    // member). Empty = not through a bound.
+    TypeRef viaBound;
     std::vector<std::string> preludeKeys; // Extern: manifest prelude keys the text needs (P40 §0 binding `requires`)
 };
 

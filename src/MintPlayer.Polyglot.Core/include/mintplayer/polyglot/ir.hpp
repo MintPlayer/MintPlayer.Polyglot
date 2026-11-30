@@ -117,6 +117,9 @@ struct Unary : Expr {
     // P37 C (#62): the operand is a user type — method-form targets route `-`/`~` to its declared
     // neg/bnot operator (`T.neg(v)` on TS) instead of emitting a native unary.
     bool operandIsUserType = false;
+    // P43 D10 (#94): the type that declares the operator, when it is not the operand's own type — a bounded type
+    // parameter's class bound. Empty = the operand's type. Static-on-type dispatch names this owner.
+    std::string opOwner;
     Unary(SourcePos p, Type t, std::string o, ExprPtr e) : Expr(ExprKind::Unary, p, std::move(t)), op(std::move(o)), operand(std::move(e)) {}
 };
 struct Await : Expr { // `await e` — only inside an async fn; `type` is the unwrapped result (identity in v1)
@@ -131,6 +134,7 @@ struct Binary : Expr {
     // dispatch on targets without native operators).
     bool lhsIsRecord = false;
     bool lhsIsUserType = false;
+    std::string opOwner; // P43 D10: the operator's declaring type when not the lhs type (see Unary::opOwner)
     // Equality model (#49/#57): the lhs type is a union (structural `==` over its cases, like a record), and
     // the lhs type declares a user `operator fn eq` — which wins over the default structural/reference
     // equality on every target (TS/Py/PHP call `.eq(...)`; C# emits the user eq as `override Equals`).

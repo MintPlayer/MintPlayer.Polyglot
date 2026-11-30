@@ -1,0 +1,24 @@
+// P43 #94 (D10): a bounded type parameter's operators are its class bound's — C# resolves a constrained `T`'s
+// operators on its effective base class, TS calls the bound's static (`Money.plus(a, b)`, never `T.plus`), Python
+// dispatches the dunder. The operands stay `T`s; the result is the bound's type. PHP has no user arithmetic
+// operators (operatorOverloading:arithmetic), so it refuses this program as a whole.
+import "std.io"
+
+class Money {
+  let cents: i32
+  constructor(cents: i32) {
+    this.cents = cents
+  }
+  operator fn plus(o: Money): Money => Money(this.cents + o.cents)
+  operator fn neg(): Money => Money(0 - this.cents)
+}
+
+fn total<T: Money>(a: T, b: T): Money => a + b
+fn flip<T: Money>(a: T): Money => -a
+
+fn main() {
+  print(total(Money(150), Money(25)).cents)
+  print(flip(Money(4)).cents)
+  let sum = total(Money(1), Money(2)) + Money(3)
+  print(sum.cents)
+}

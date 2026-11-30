@@ -316,6 +316,93 @@ void slice6ReferenceTypeParams() {
     check(inf.ok, "P43 D9: `orElse(Layer?, Layer)` infers T = Layer, so its `T` result fits a `Layer` (" + firstErr(inf) + ")");
 }
 
+void slice7MembersThroughBounds() {
+    // #94 (D10): `entry.name.toUpper()` with `entry: T` was typed Unknown, so the std binding never applied and C# got a
+    // verbatim `.toUpper()` (CS1061) — the member is now read through T's bound and the chain binds.
+    const std::string named = "abstract class Named {\n  var name: string = \"\"\n}\n";
+    const std::string repro = "import \"std.strings\"\n" + named + "fn shout<T: Named>(entry: T): string => entry.name.toUpper()\n";
+    auto withStrings = [](const std::string& src, const char* t) {
+        return compile(src, findTarget(t), nullptr, LibConfig{{"io", "math", "collections", "strings"}});
+    };
+    for (const char* t : {"csharp", "typescript", "python", "php"}) {
+        EmitResult r = withStrings(repro, t);
+        check(r.ok, "P43 D10: " + std::string(t) + " reads a member through T's bound (" + firstErr(r) + ")");
+    }
+    check(has(withStrings(repro, "csharp").code, "entry.name.ToUpperInvariant()"),
+          "P43 D10 (#94): C# binds `toUpper` on a member read through the bound");
+    check(has(withStrings(repro, "typescript").code, "entry.name.toUpperCase()"),
+          "P43 D10 (#94): TS binds `toUpper` on a member read through the bound");
+    auto err = [](const std::string& src) { return typeErr(src); };
+    // A method through an interface bound; a member on an unbounded or wrongly bounded T is an error.
+    const std::string style = "interface IStyle {\n  fn font(): string\n}\n";
+    check(err(style + "fn f<T: IStyle>(s: T): string => s.font()\n").empty(), "P43 D10: a method through an interface bound");
+    check(has(err("fn f<T>(x: T): i32 => x.count\n"), "'T' is a type parameter with no bound, so it has no member 'count'"),
+          "P43 D10: a member on an unbounded T is an error");
+    check(has(err(style + "fn f<T: IStyle>(x: T): i32 => x.size\n"), "no bound of 'T' (IStyle) declares a member 'size'"),
+          "P43 D10: a member no bound declares is an error");
+    // Two interfaces that declare the member are ambiguous even with one signature (C# CS0121); a class bound wins.
+    const std::string ab = "interface IA {\n  fn tag(): string\n}\ninterface IB {\n  fn tag(): string\n}\n";
+    check(has(err(ab + "fn f<T: IA & IB>(x: T): string => x.tag()\n"), "'tag' is declared by both 'IA' and 'IB'"),
+          "P43 D10: two interface bounds declaring the member are ambiguous");
+    check(err("interface IA {\n  fn tag(): string\n}\ninterface IB : IA {\n}\n"
+              "fn f<T: IA & IB>(x: T): string => x.tag()\n").empty(),
+          "P43 D10: one declaration reached through two bounds is not ambiguous");
+    const std::string tagged = ab + "open class Base {\n  fn tag(): i32 => 1\n}\n";
+    const std::string classWins = err(tagged + "fn f<T: Base & IB>(x: T): i32 => x.tag()\n");
+    check(classWins.empty(), "P43 D10: the class bound's member wins over an interface's (" + classWins + ")");
+    // `&` is commutative: the class bound leads on every target (C# CS0406), and a second class bound is refused.
+    EmitResult ord = compileStd(tagged + "fn f<T: IB & Base>(x: T): i32 => x.tag()\n", findTarget("csharp"));
+    check(ord.ok && has(ord.code, "where T : Base, IB"), "P43 D10: C# writes the class bound first (" + firstErr(ord) + ")");
+    check(has(err("open class A {\n}\nopen class B {\n}\nfn f<T: A & B>(x: T): i32 => 0\n"), "'T' has two class bounds, 'A' and 'B'"),
+          "P43 D10: two class bounds are refused");
+    // Operators and indexers through the class bound; the operand stays a T, the result is the bound's type.
+    const std::string money =
+        "class Money {\n  let cents: i32\n  constructor(c: i32) {\n    this.cents = c\n  }\n"
+        "  operator fn plus(o: Money): Money => Money(this.cents + o.cents)\n"
+        "  operator fn neg(): Money => Money(0 - this.cents)\n"
+        "  operator fn get(i: i32): i32 => this.cents * i\n}\n";
+    const std::string ops = money +
+                            "fn total<T: Money>(a: T, b: T): Money => a + b\n"
+                            "fn minus<T: Money>(a: T): Money => -a\n"
+                            "fn at<T: Money>(a: T): i32 => a[3]\n";
+    for (const char* t : {"csharp", "typescript", "python"}) { // PHP has no user arithmetic operators
+        EmitResult r = compileStd(ops, findTarget(t));
+        check(r.ok, "P43 D10: " + std::string(t) + " routes operators and an indexer through the class bound (" + firstErr(r) + ")");
+    }
+    EmitResult phpIx = compileStd("class Ledger {\n  operator fn get(i: i32): i32 => i * 2\n}\n"
+                                  "fn at<T: Ledger>(l: T): i32 => l[3]\n", findTarget("php"));
+    check(phpIx.ok, "P43 D10: php routes an indexer through the class bound (" + firstErr(phpIx) + ")");
+    EmitResult ts = compileStd(ops, findTarget("typescript"));
+    check(has(ts.code, "Money.plus(a, b)") && has(ts.code, "Money.neg(a)") && !has(ts.code, "T.plus") && has(ts.code, "a.get(3)"),
+          "P43 D10: TS calls the bound's static operator, never `T.plus` (" + firstErr(ts) + ")");
+    check(has(err(money + "fn f<T: Money>(a: T, b: T) {\n  var x = a\n  x += b\n}\n"),
+              "'+=' on the type parameter 'T' is refused: 'Money.plus' returns a 'Money'"),
+          "P43 D10: a compound operator into a T slot is refused (the result is the bound's type)");
+    check(has(err("fn at<T>(g: T): i32 => g[0]\n"), "so it has no indexer ('operator fn get')"),
+          "P43 D10: indexing an unbounded T is an error (it was indexed natively)");
+    // T converts to its bound (or a base of it) and to nothing else.
+    check(err(named + "class Layer : Named {\n}\nfn up<T: Layer>(x: T): Named => x\n").empty(),
+          "P43 D10: T converts to a base of its bound");
+    check(has(err(named + style + "fn bad<T: IStyle>(x: T): Named => x\n"),
+              "no bound of 'T' is 'Named' or derives from it"),
+          "P43 D10: T does not convert to a type unrelated to its bounds");
+    check(has(err("fn bad<T>(x: T): i32 => x\n"), "the type parameter 'T' has no bound"),
+          "P43 D10: an unbounded T does not convert to a concrete type");
+    // The LSP follows the bound: go-to-definition on a member read and a method call through `x: T`.
+    const char* lsp =
+        "abstract class Named {\n"                                   // line 1
+        "  var name: string = \"\"\n"                                // line 2
+        "  fn greet(): string => this.name\n"                        // line 3
+        "}\n"                                                        // line 4
+        "fn nameOf<T: Named>(x: T): string => x.name + x.greet()\n"; // line 5: `name` at col 40, `greet` at 49
+    AnalysisResult a = analyze(lsp, nullptr, LibConfig{{"io", "math"}});
+    check(a.diagnostics.empty(), "P43 D10: the LSP program analyzes clean");
+    const SymbolDef* fld = a.model.definitionAt(5, 40);
+    check(fld && fld->name == "name" && fld->nameSpan.start.line == 2, "P43 D10: go-to-def on `x.name` through T's bound");
+    const SymbolDef* meth = a.model.definitionAt(5, 49);
+    check(meth && meth->name == "greet" && meth->nameSpan.start.line == 3, "P43 D10: go-to-def on `x.greet()` through T's bound");
+}
+
 } // namespace
 
 void run_p43() {
@@ -334,4 +421,6 @@ void run_p43() {
     slice5ScopeLegalizer();
     // ---- Slice 6: reference type parameters — the `class` marker and a native `T?` (#93, D9) ----------------------
     slice6ReferenceTypeParams();
+    // ---- Slice 7: members, operators and indexers through a bounded T (#94, D10) ---------------------------------
+    slice7MembersThroughBounds();
 }

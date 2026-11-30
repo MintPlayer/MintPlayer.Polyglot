@@ -93,6 +93,8 @@ $expectedRefusers = @(
     'init_order_setter_op',
     # Review round 7 — language half: a compound `+=` through a user arithmetic operator (the gate above).
     'init_order_static_compound',
+    # P43 D10 (#94): user arithmetic operators reached through a bounded type parameter (the gate above).
+    'generic_bound_operators',
     # P42 R4 (T4.4): an override setter writing through `super.flags = v` (the property-setter gate).
     'super_property_write'
 )

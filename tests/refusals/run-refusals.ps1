@@ -256,6 +256,8 @@ $cases = [ordered]@{
     "class_marker_value_arg.pg"      = @("'i32' is a value type, but 'T: class' takes reference types only")
     "class_marker_redundant.pg"      = @("the 'class' marker on 'T' is redundant: its bound 'Named' is already a reference type")
     "ref_param_nullable_arg.pg"      = @("a nullable argument is refused, since 'T' is a reference type parameter")
+    "typeparam_member_unbounded.pg"  = @("'T' is a type parameter with no bound, so it has no member 'count'")
+    "typeparam_member_ambiguous.pg"  = @("'tag' is declared by both 'IA' and 'IB', bounds of 'T'")
 }
 
 foreach ($fx in $cases.Keys) {

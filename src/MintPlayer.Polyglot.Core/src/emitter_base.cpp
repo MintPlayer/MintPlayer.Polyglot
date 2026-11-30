@@ -92,7 +92,8 @@ std::string IrExprCtx::get(const std::string& path) const {
         if (path == "node.lhsIsUserType") return b.lhsIsUserType ? "true" : "false";
         if (path == "node.lhsIsUnion")    return b.lhsIsUnion ? "true" : "false";     // #57
         if (path == "node.lhsHasUserEq")  return b.lhsHasUserEq ? "true" : "false";   // #49
-        if (path == "node.lhsTypeName" && b.lhs) return b.lhs->type.name; // P37 C5: static-on-type dispatch
+        if (path == "node.lhsTypeName" && b.lhs) // P37 C5: static-on-type dispatch (P43 D10: on the bound for a T)
+            return b.opOwner.empty() ? b.lhs->type.name : b.opOwner;
         // P37 M3: the rhs is the null literal — Python must emit an IDENTITY test (`is None`): its
         // runtime `==` would still dispatch the user/record __eq__, which derefs the null operand.
         if (path == "node.rhsIsNull" && b.rhs)
@@ -101,7 +102,7 @@ std::string IrExprCtx::get(const std::string& path) const {
     if (e_.kind == ir::ExprKind::Unary) { // P37 C (#62): user neg/bnot routing on method-form targets
         const auto& u = static_cast<const ir::Unary&>(e_);
         if (path == "node.operandIsUserType") return u.operandIsUserType ? "true" : "false";
-        if (path == "node.operandTypeName" && u.operand) return u.operand->type.name;
+        if (path == "node.operandTypeName" && u.operand) return u.opOwner.empty() ? u.operand->type.name : u.opOwner;
         // P40 review r4 (part 2): `-9223372036854775808` — the i64 minimum, whose magnitude has no positive i64. A
         // target that parses `-N` as the negation of a literal N (PHP: N is a float) spells it its own way.
         if (path == "node.negatesInt64Min") {
