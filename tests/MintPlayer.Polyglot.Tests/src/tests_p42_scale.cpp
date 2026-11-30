@@ -43,7 +43,9 @@ std::string moduleSource(int k) {
     for (int d : depsOf(k)) {
         const std::string D = std::to_string(d);
         s += "  t += Box" + D + "(x).get() + f" + D + "(x)\n";
-        s += "  if Tag" + D + ".Second == Tag" + D + ".Second { t += 1 }\n";
+        s += "  var g" + D + " = Tag" + D + ".First\n";
+        s += "  if x > " + D + " { g" + D + " = Tag" + D + ".Second }\n";
+        s += "  if g" + D + " == Tag" + D + ".Second { t += 1 }\n";
     }
     s += "  return t\n}\n";
     return s;
