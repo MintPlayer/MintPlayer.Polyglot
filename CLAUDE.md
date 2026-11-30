@@ -129,7 +129,7 @@ VS 2019 BuildTools (v142) and VS 2022 (v143) are both **insufficient** for v145 
 
 **POSIX build (Linux + macOS)** — P22 slice 2, the `.vcxproj` stays the Windows source of truth: a root
 `CMakeLists.txt` mirrors the three projects (verified on WSL Ubuntu with g++/cmake; the macOS legs build via
-clang on `macos-13`/`macos-14` in `release.yml`). `cmake -S . -B build
+clang on `macos-15` in `release.yml`, where the x64 slice cross-compiles on the Apple-Silicon runner). `cmake -S . -B build
 -DCMAKE_BUILD_TYPE=Release && cmake --build build` → `build/polyglot` (the CLI; static-linked libstdc++ on
 Linux, ad-hoc-signed on macOS) + `build/polyglot-tests`. `scripts/check-buildfile-parity.ps1` guards
 `.vcxproj`↔CMake source-list drift (first stage of `build-and-test.ps1`).
