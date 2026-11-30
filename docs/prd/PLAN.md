@@ -3695,8 +3695,8 @@ bundle size weigh most) and settled in a grilling round that added D21–D23.
 - **Built (2026-11-30, PR #84; reviewed slice by slice by the Mercator session).** All six miscompiles above are
   errors or correct code. Each slice's "Settled while building" notes are in the P42 PRD. S10 measured the
   Release CLI on a runner (800 modules, one top: 9.3 s C#, 25.8 s TS; 50 tops: 50 s, 353 s). After slice 8 the
-  same shapes take 3.0 s and 1.8 s, and 41 s and 32 s. Both `scale /` legs block, gating 60 s and a
-  work-scaled 2.3 ratio. The 50-top shape misses the 30 s acceptance; per D17 that goes back to the
+  same shapes take 1.7–3.4 s at one top and 31–42 s at 50 tops, on either target (the runs are in the P42
+  PRD §3.8). Both `scale /` legs block, gating 60 s and a work-scaled 2.3 ratio. The 50-top shape misses the 30 s acceptance; per D17 that goes back to the
   maintainer, and the cross-root reuse it needs is tracked in #86 with the LSP's incremental analysis (D18).
 - **Release notes — for `.pg` authors.** Code that used to miscompile now fails to compile:
   - two constructors in one class are an error (they silently merged); use default parameters or a named
