@@ -437,12 +437,14 @@ void slice8ModuleScopedNames() {
                   has(b, "areaB"),
               "P43 D15: each module prints its own Shape and limit on " + std::string(t));
     }
-    // A target whose modules share one namespace refuses the clash before emitting, naming both modules.
+    // C# and PHP (D18): one folder is one namespace, so two modules there may not both declare `Shape` — refused before
+    // emitting, naming both modules; their values are members of two module classes, so `limit` is fine.
     for (const char* t : {"csharp", "php"}) {
         EmitResult r = compile(entry, findTarget(t), &res, LibConfig{}, "main.pg");
-        check(!r.ok && anyErr(r, "type 'Shape' is declared in") && anyErr(r, "module value 'limit' is declared in") &&
-                  anyErr(r, "share one namespace") && keyFree(r),
-              "P43 D15: " + std::string(t) + " refuses two modules' Shape and limit (" + firstErr(r) + ")");
+        check(!r.ok && anyErr(r, "'Shape' is declared twice in the global namespace") && anyErr(r, "'./a'") &&
+                  anyErr(r, "'./b'") && !anyErr(r, "'limit'") && keyFree(r),
+              "P43 D15/D18: " + std::string(t) + " refuses two same-folder modules' Shape, not their values (" +
+                  firstErr(r) + ")");
     }
 
     // D15 itself: a module may see only one declaration of a name.
@@ -606,11 +608,44 @@ void slice10DirectoryNamespaces() {
                             findTarget("csharp"), &named, LibConfig{}, "main.pg");
     check(nm.ok && has(nm.code, "global::MyGeo.AModule.one()") && has(nm.code, "global::Geo.Core.BModule.two()"),
           "P43 D18: folders PascalCase at '-'/'_' and a dotted folder gives several segments (" + firstErr(nm) + ")");
-    MapModuleResolver digit({{"./3d/a", "fn one(): i32 => 1\n"}});
+    // A leading digit gets a `_`, as Visual Studio maps a folder to a namespace: `3d` -> `_3d`, `01_intro.pg` ->
+    // `_01IntroModule`. A name that is still no identifier is refused.
+    MapModuleResolver digit({{"./3d/01_intro", "fn one(): i32 => 1\n"}, {"./a+b/c", "fn two(): i32 => 2\n"}});
+    EmitResult csDigit = compile("import { one } from \"./3d/01_intro\"\nfn f(): i32 => one()\n", findTarget("csharp"),
+                                 &digit, LibConfig{}, "main.pg");
+    check(csDigit.ok && has(csDigit.code, "global::_3d._01IntroModule.one()") &&
+              has(moduleCode(csDigit, "01_intro"), "namespace _3d;"),
+          "P43 D18: C# prefixes a digit-led folder and file name with `_` (" + firstErr(csDigit) + ")");
+    EmitResult phpDigit = compile("import { one } from \"./3d/01_intro\"\nfn f(): i32 => one()\n", findTarget("php"),
+                                  &digit, LibConfig{}, "main.pg");
+    check(phpDigit.ok && has(phpDigit.code, "\\_3d\\_01IntroModule::one()"),
+          "P43 D18: PHP prefixes them too (" + firstErr(phpDigit) + ")");
     for (const char* t : {"csharp", "php"}) {
-        EmitResult r = compile("import { one } from \"./3d/a\"\nfn f(): i32 => one()\n", findTarget(t), &digit, LibConfig{}, "main.pg");
-        check(!r.ok && anyErr(r, "gives the namespace segment '3d', which is not an identifier"),
+        EmitResult r = compile("import { two } from \"./a+b/c\"\nfn f(): i32 => two()\n", findTarget(t), &digit, LibConfig{}, "main.pg");
+        check(!r.ok && anyErr(r, "gives the namespace segment 'A+b', which is not an identifier"),
               "P43 D18: a folder that is no identifier is refused on " + std::string(t) + " (" + firstErr(r) + ")");
+    }
+    // Past ASCII, the manifest's `identifierCharacters`: C# takes Unicode letters (ECMA-334 6.4.3), PHP any byte >= 0x80.
+    {
+        const std::string jp = "\xE6\x97\xA5";                // 日 (Lo)
+        const std::string gr = "gr\xC3\xB6\xC3\x9F" "e";      // größe
+        const std::string smile = "\xF0\x9F\x98\x80";         // 😀 (So: a symbol, not a letter)
+        MapModuleResolver uni({{"./" + gr + "/" + jp, "fn one(): i32 => 1\n"}, {"./" + smile, "fn two(): i32 => 2\n"}});
+        const std::string useJp = "import { one } from \"./" + gr + "/" + jp + "\"\nfn f(): i32 => one()\n";
+        const std::string useSmile = "import { two } from \"./" + smile + "\"\nfn f(): i32 => two()\n";
+        EmitResult csJp = compile(useJp, findTarget("csharp"), &uni, LibConfig{}, "main.pg");
+        check(csJp.ok && has(csJp.code, "global::Gr\xC3\xB6\xC3\x9F" "e." + jp + "Module.one()"),
+              "P43 D18: C# accepts a namespace and class spelled from non-ASCII letters (" + firstErr(csJp) + ")");
+        EmitResult phpJp = compile(useJp, findTarget("php"), &uni, LibConfig{}, "main.pg");
+        check(phpJp.ok && has(phpJp.code, "\\Gr\xC3\xB6\xC3\x9F" "e\\" + jp + "Module::one()"),
+              "P43 D18: PHP accepts them too (" + firstErr(phpJp) + ")");
+        EmitResult csSmile = compile(useSmile, findTarget("csharp"), &uni, LibConfig{}, "main.pg");
+        check(!csSmile.ok && anyErr(csSmile, "would get the class '" + smile + "Module'") &&
+                  anyErr(csSmile, "which is not an identifier"),
+              "P43 D18: C# refuses a class spelled from a symbol (" + firstErr(csSmile) + ")");
+        EmitResult phpSmile = compile(useSmile, findTarget("php"), &uni, LibConfig{}, "main.pg");
+        check(phpSmile.ok && has(phpSmile.code, smile + "Module::two()"),
+              "P43 D18: PHP's identifier rule takes any byte from 0x80 up (" + firstErr(phpSmile) + ")");
     }
 
     // One folder, one namespace: two modules there may not both declare `Point` (PHP folds case); two folders may.
@@ -659,6 +694,49 @@ void slice10DirectoryNamespaces() {
               firstErr(below) + ")");
 }
 
+void slice11SharedDir() {
+    // D11 (#90): one copy of each std file per target per build, in a folder the CONFIG names (S5's rule).
+    namespace fs = std::filesystem;
+    const fs::path proj = (fs::temp_directory_path() / "p43-s11" / "proj").lexically_normal();
+    const fs::path fallback = proj / "fallback";
+    auto cfg = [&](std::vector<cli::IncludeRule> rules, std::string shared = {}) {
+        cli::PgConfig pc;
+        pc.found = true;
+        pc.dir = proj;
+        pc.include = std::move(rules);
+        pc.sharedOutput = std::move(shared);
+        return pc;
+    };
+    auto rule = [](std::string pattern, std::vector<std::string> targets, std::string output) {
+        cli::IncludeRule r;
+        r.pattern = std::move(pattern);
+        r.targets = std::move(targets);
+        r.output = std::move(output);
+        return r;
+    };
+    auto shared = [&](const cli::PgConfig& pc, const std::string& t, bool flagRouted = false) {
+        return cli::sharedDirFor(pc, flagRouted, t, fallback).lexically_normal();
+    };
+    check(shared(cfg({rule("*.pg", {"typescript"}, "../web/gen/%(Filename)")}), "typescript") ==
+              (proj / "../web/gen").lexically_normal(),
+          "P43 D11: the shared dir is the template's literal folder before its first placeholder");
+    check(shared(cfg({rule("**/*.pg", {}, "gen/%(TargetLanguage)/%(RecursiveDir)%(Filename)")}), "php") ==
+              (proj / "gen/php").lexically_normal(),
+          "P43 D11: %(TargetLanguage) belongs to the leading part; %(RecursiveDir) ends it");
+    check(shared(cfg({rule("a/*.pg", {"typescript"}, "gen/a/%(Filename)"), rule("b/*.pg", {"typescript"}, "gen/b/%(Filename)")}),
+                 "typescript") == (proj / "gen").lexically_normal(),
+          "P43 D11: several rules share their common folder");
+    check(shared(cfg({rule("*.pg", {"typescript"}, "%(Filename)")}), "typescript") == proj.lexically_normal(),
+          "P43 D11: an empty leading part is the config folder");
+    check(shared(cfg({rule("*.pg", {"csharp"}, "cs/%(Filename)")}), "typescript") == fallback.lexically_normal(),
+          "P43 D11: another target's rule does not count; no rule for the target = the fallback folder");
+    check(shared(cfg({rule("*.pg", {"typescript"}, "gen/%(Filename)")}, "shared/%(TargetLanguage)"), "typescript") ==
+              (proj / "shared/typescript").lexically_normal(),
+          "P43 D11: `sharedOutput` overrides the derived folder");
+    check(shared(cfg({rule("*.pg", {"typescript"}, "gen/%(Filename)")}), "typescript", true) == fallback.lexically_normal(),
+          "P43 D11: an explicit --target+--out routes everything, std files included, to --out");
+}
+
 void slice13ParseCacheBounds() {
     // #86 (D14(a)): the language server bounds the process-wide parse cache — a deleted or closed file's entry is
     // evicted, and the cache is pruned to the modules the open documents still reach.
@@ -702,6 +780,8 @@ void run_p43() {
     slice9UnionCasesAcrossModules();
     // ---- Slice 10: C#/PHP directory = namespace, file = class (#86, D18) -------------------------------------------
     slice10DirectoryNamespaces();
+    // ---- Slice 11: the shared directory from the config (#90, D11) ------------------------------------------------
+    slice11SharedDir();
     // ---- Slice 13: the LSP loop's parse-cache bounds (#86, D14(a)); the loop itself: tests/lsp/run-lsp.ps1 -------
     slice13ParseCacheBounds();
 }

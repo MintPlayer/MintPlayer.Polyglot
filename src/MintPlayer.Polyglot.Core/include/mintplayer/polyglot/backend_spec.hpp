@@ -92,6 +92,10 @@ struct ModuleLayout {
     // A child namespace hides a same-named type of its parent (C#: inside `Root`, `Line` names `Root.Line` the
     // namespace before `Root.Line` the type) — such a type beside a sub-folder of that name is refused.
     bool namespacesHideTypes = false;
+    // Which non-ASCII characters an identifier spelled from a folder or file name may hold: "ascii" (none), "unicode"
+    // (C#: letters start one; digits, connectors, combining and formatting marks continue it — ECMA-334 §6.4.3) or
+    // "bytes" (PHP: any byte from 0x80 up). A name outside the rule is refused, naming the folder or file.
+    std::string identifierCharacters = "ascii";
 };
 
 // P43 D4: how a target scopes locals — manifest `localScoping`, which decides what the scope legalizer renames

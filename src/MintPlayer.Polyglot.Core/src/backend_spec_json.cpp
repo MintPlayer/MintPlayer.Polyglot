@@ -210,6 +210,13 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
             l.caseInsensitive = ml["caseInsensitive"].asBool(false);
             l.preludeClass = ml["preludeClass"].asString();
             l.namespacesHideTypes = ml["namespacesHideTypes"].asBool(false);
+            if (const json::Value& ic = ml["identifierCharacters"]; ic.kind != json::Value::Kind::Null) {
+                l.identifierCharacters = ic.kind == json::Value::Kind::String ? ic.asString() : std::string();
+                if (l.identifierCharacters != "ascii" && l.identifierCharacters != "unicode" &&
+                    l.identifierCharacters != "bytes")
+                    r.errors.push_back("backend spec: 'moduleLayout.identifierCharacters' must be \"ascii\", "
+                                       "\"unicode\" or \"bytes\"");
+            }
             static const std::set<std::string> kinds{"record", "class", "interface", "enum", "union", "unionCase"};
             if (const json::Value& nm = ml["namespaceMembers"]; nm.kind == json::Value::Kind::Array) {
                 for (const auto& k : nm.items())
@@ -651,6 +658,7 @@ std::string backendSpecToJson(const BackendSpec& spec) {
                       ",\"caseInsensitive\":" + (spec.moduleLayout.caseInsensitive ? "true" : "false") +
                       ",\"preludeClass\":" + json::quote(spec.moduleLayout.preludeClass) +
                       ",\"namespacesHideTypes\":" + (spec.moduleLayout.namespacesHideTypes ? "true" : "false") +
+                      ",\"identifierCharacters\":" + json::quote(spec.moduleLayout.identifierCharacters) +
                       ",\"namespaceMembers\":[" +
                       [&] {
                           std::string s;

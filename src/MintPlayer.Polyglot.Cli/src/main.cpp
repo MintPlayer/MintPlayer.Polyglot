@@ -512,8 +512,12 @@ LibConfig libForTarget(const LibConfig& lib, const BackendHandle& target, const 
             return (cec ? dir : canon).generic_string();
         };
     }
-    if (flagRouted || !target.backend()->crossDirImports() || !pc.found || pc.include.empty()) return out;
-    out.moduleOutputDir = [&pc, tname, inputAbs, fbAbs](const std::string& origin) {
+    if (flagRouted || !target.backend()->crossDirImports() || !pc.found || (pc.include.empty() && pc.sharedOutput.empty()))
+        return out;
+    // P43 D11: a std module's file is in the target's shared directory (its origin is a logical `std.` name).
+    const std::string sharedKey = cli::normalizedDirKey(cli::sharedDirFor(pc, flagRouted, tname, fbAbs));
+    out.moduleOutputDir = [&pc, tname, inputAbs, fbAbs, sharedKey](const std::string& origin) {
+        if (origin.rfind("std.", 0) == 0 && origin.find_first_of("/\\") == std::string::npos) return sharedKey;
         const fs::path src = origin.empty() ? inputAbs : fs::path(origin);
         std::string terr;
         if (auto r = cli::routeIncludeOutput(pc, src, tname, terr))
@@ -650,8 +654,10 @@ bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs
     if (!result.ok) return false;
     std::vector<fs::path> outs;
     std::string rerr;
-    if (!cli::resolveClosureOutputs(pc, flagRouted, input, result, target.backend()->name(), ext,
-                                    fallbackDir, outs, rerr, target.backend()->crossDirImports())) {
+    // A target with real relative imports, or one that links without imports (C#: one assembly), may spread a
+    // closure over several folders — and then keeps its std files and shared prelude in the shared dir (P43 D11).
+    if (!cli::resolveClosureOutputs(pc, flagRouted, input, result, target.backend()->name(), ext, fallbackDir, outs, rerr,
+                                    target.backend()->crossDirImports() || target.backend()->linksWithoutImports())) {
         std::cerr << "polyglot: " << rerr << "\n";
         return false;
     }
@@ -989,7 +995,7 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg, cons
         std::vector<fs::path> outs;
         std::string rerr;
         if (!cli::resolveClosureOutputs(pc, flagRouted, input, result, t, ext.c_str(), outDirArg, outs, rerr,
-                                        h.backend()->crossDirImports())) {
+                                        h.backend()->crossDirImports() || h.backend()->linksWithoutImports())) {
             emitTopLevel(rerr);
             continue;
         }

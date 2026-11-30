@@ -23,6 +23,8 @@
 #include "mintplayer/polyglot/reachability.hpp"
 #include "mintplayer/polyglot/sema.hpp"
 #include "mintplayer/polyglot/std_generated.hpp"
+#include "mintplayer/polyglot/unicode.hpp"
+#include "mintplayer/polyglot/unicode_ident.hpp"
 
 namespace mintplayer::polyglot {
 
@@ -4183,11 +4185,26 @@ struct LayoutInfo {
     }
 };
 
-bool isAsciiIdent(const std::string& s) {
-    if (s.empty() || !(std::isalpha(static_cast<unsigned char>(s[0])) || s[0] == '_')) return false;
-    for (char c : s)
-        if (static_cast<unsigned char>(c) >= 0x80 || !(std::isalnum(static_cast<unsigned char>(c)) || c == '_'))
-            return false;
+// P43 D18: an identifier a module layout spells from a folder or file name, under the target's manifest rule
+// (`moduleLayout.identifierCharacters`): ASCII letters, digits and `_` always; past ASCII, nothing ("ascii"), Unicode
+// identifier characters ("unicode", C#) or any byte from 0x80 up ("bytes", PHP). Ill-formed UTF-8 never qualifies.
+bool isLayoutIdent(const std::string& s, const std::string& rule) {
+    if (s.empty()) return false;
+    bool first = true;
+    for (std::size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            if (!(std::isalpha(c) || c == '_' || (!first && std::isdigit(c)))) return false;
+            ++i;
+        } else if (rule == "bytes") {
+            ++i;
+        } else {
+            char32_t cp = 0;
+            if (rule != "unicode" || !unicode::decodeUtf8(s, i, cp)) return false;
+            if (!(first ? unicode::isIdStartNonAscii(cp) : unicode::isIdPartNonAscii(cp))) return false;
+        }
+        first = false;
+    }
     return true;
 }
 // `blockdude_solver` -> `BlockdudeSolver`, `io` -> `Io`: each word's first letter uppercased, words split on `_`/`-`.
@@ -4200,6 +4217,11 @@ std::string pascalWords(const std::string& s) {
         start = false;
     }
     return out;
+}
+// A name spelled from a folder or file that starts with a digit gets a leading `_`, as Visual Studio maps a folder or
+// project name to a default namespace (`3d` -> `_3d`, `03_enums.pg` -> `_03EnumsModule`; settled 2026-11-30).
+std::string leadingDigitSafe(const std::string& s) {
+    return !s.empty() && s[0] >= '0' && s[0] <= '9' ? "_" + s : s;
 }
 // A path's directory segments, `\` read as `/`, `.` dropped and `..` popped (lexical, like the origins).
 std::vector<std::string> pathSegments(const std::string& path) {
@@ -4261,8 +4283,16 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
         for (const auto& s : segs) ns += (ns.empty() ? "" : ml.separator) + s;
         return ns;
     };
+    // One module, one class: a module the link registered twice (the ambient `lib` pass and an explicit import each
+    // add their std modules) is keyed by its first file id.
+    std::map<std::string, int> firstFid;
+    // A module path that is not absolute (an in-memory resolver's `./geo/shapes`) is relative to the entry's folder.
+    auto absolute = [](const std::string& p) {
+        return !p.empty() && (p[0] == '/' || p[0] == '\\' || (p.size() > 1 && p[1] == ':'));
+    };
     for (int fid = 1; fid < static_cast<int>(sources.files.size()); ++fid) {
         const std::string& path = sources.files[fid];
+        const int keyFid = firstFid.emplace(path, fid).first->second;
         if (path.rfind("std.", 0) == 0) { // std (and std.core): the root namespace (D12)
             info.nsOf[fid] = rootNs;
             if (path == kCoreModuleName || !backend.preludePerFile()) {
@@ -4274,14 +4304,15 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
                 // from the current namespace to the GLOBAL one, never to the root)
                 std::string cls;
                 for (const auto& w : splitOn(path, ".")) cls += pascalWords(w);
-                info.classOf[fid] = declkey::make(cls + ml.classSuffix, fid);
+                info.classOf[fid] = declkey::make(cls + ml.classSuffix, keyFid);
             }
             continue;
         }
         const bool unnamedEntry = fid == entryFileId && entryPath.empty();
         std::vector<std::string> segs;
         if (!unnamedEntry) {
-            const std::vector<std::string> dir = pathSegments(dirPart(path));
+            const std::vector<std::string> dir =
+                pathSegments(fid == entryFileId || absolute(path) ? dirPart(path) : dirPart(entryPath) + "/" + dirPart(path));
             bool inside = dir.size() >= root.size();
             for (std::size_t i = 0; inside && i < root.size(); ++i)
                 inside = dir[i] == root[i] || foldAscii(dir[i]) == foldAscii(root[i]);
@@ -4295,9 +4326,9 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
             }
             for (std::size_t i = root.size(); i < dir.size(); ++i) {
                 for (const auto& word : splitOn(dir[i], ".")) { // a dotted folder: several segments
-                    const std::string piece = pascalWords(word);
+                    const std::string piece = leadingDigitSafe(pascalWords(word));
                     if (piece.empty()) continue;
-                    if (!isAsciiIdent(piece)) {
+                    if (!isLayoutIdent(piece, ml.identifierCharacters)) {
                         diags.error(SourcePos{1, 1, fid},
                                     "the folder '" + dir[i] + "' of module '" + path + "' gives the namespace segment '" +
                                         piece + "', which is not an identifier on target '" + backend.name() +
@@ -4310,13 +4341,17 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
             }
         }
         info.nsOf[fid] = join(segs);
-        const std::string cls = pascalWords(unnamedEntry ? std::string("main") : stemPart(path)) + ml.classSuffix;
-        if (!isAsciiIdent(cls)) {
+        // A dotted stem (`app.helpers`, a logical name an in-memory resolver keeps, or a `my.util.pg` file) joins its
+        // parts like a std module's name does: `AppHelpersModule`.
+        std::string cls;
+        for (const auto& w : splitOn(unnamedEntry ? std::string("main") : stemPart(path), ".")) cls += pascalWords(w);
+        cls = leadingDigitSafe(cls) + ml.classSuffix;
+        if (!isLayoutIdent(cls, ml.identifierCharacters)) {
             diags.error(SourcePos{1, 1, fid}, "module '" + path + "' would get the class '" + cls + "' on target '" +
                                                   backend.name() + "', which is not an identifier; rename the file");
             continue;
         }
-        info.classOf[fid] = declkey::make(cls, fid);
+        info.classOf[fid] = declkey::make(cls, keyFid);
     }
 
     // The namespace rule. Each member: its printed name, the file declaring it, where, and what it is.
@@ -4341,8 +4376,10 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
         const std::string name = declkey::strip(keyed);
         byNs[fold(ns)][fold(name)].push_back({name, fid, pos, what});
     };
+    std::set<std::string> classesAdded;
     for (const auto& [fid, cls] : info.classOf)
-        if (!cls.empty() && declkey::isKey(cls)) add(cls, fid, SourcePos{1, 1, fid}, "the module class");
+        if (!cls.empty() && declkey::isKey(cls) && classesAdded.insert(cls).second)
+            add(cls, fid, SourcePos{1, 1, fid}, "the module class");
     if (!ml.preludeClass.empty()) add(ml.preludeClass, 0, SourcePos{}, "the std library class");
     auto kind = [&](const char* k) {
         return std::find(ml.namespaceMembers.begin(), ml.namespaceMembers.end(), k) != ml.namespaceMembers.end();
@@ -4368,7 +4405,12 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
         return f.rfind("std.", 0) == 0 ? std::string("the std library") : "'" + f + "'";
     };
     for (const auto& [ns, names] : byNs)
-        for (const auto& [n, members] : names) {
+        for (const auto& [n, all] : names) {
+            // The std library class is a manifest-reserved identifier: a user name spelling it is refused as such
+            // (checkReservedNames), with that message. It stays a member for the child-namespace rule below.
+            std::vector<Member> members;
+            for (const auto& m : all)
+                if (m.what != "the std library class") members.push_back(m);
             if (members.size() < 2) continue;
             const Member& a = members[0];
             const Member& b = members[1];
@@ -4840,13 +4882,11 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // This is load-bearing for origins, not cosmetic: prelude prepending shifts every recorded origin
     // line, and Python — the only target declaring preludes — gains a source-map sink in this milestone.
     const bool preludeEverywhere = target.backend()->preludePerFile();
-    // P42 D21: a std file goes beside the entry, so where the host routes files (crossDirImports), it is routed
-    // as origin "" — the entry — exactly like the shared prelude file. The host never sees a std origin.
+    // P43 D11: where the host routes files (crossDirImports), a std file's origin (its logical `std.` name) goes to
+    // the host too, which answers with the target's shared directory — one copy per build, not one per entry folder.
     std::function<std::string(const std::string&)> outDirOf;
     if (lib.moduleOutputDir)
-        outDirOf = [&lib](const std::string& origin) {
-            return lib.moduleOutputDir(ir::isStdOrigin(origin) ? std::string() : origin);
-        };
+        outDirOf = [&lib](const std::string& origin) { return lib.moduleOutputDir(origin); };
     // P38: the origin list produced by the most recent emitKeep() call, stashed onto the matching output
     // below. Each emitted file has its own line numbering, so origins cannot be accumulated across them.
     std::vector<OriginRecord> lastOrigins;

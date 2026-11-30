@@ -314,8 +314,9 @@ void run_p40_nullability() {
                 "fn f(): string => \"hello\".part(1) + \"hello\".part(1, 3)\nfn g(): i32 => 5.plus(1) + 5.plus(1, 2)\n";
             EmitResult ec = compileStd(ext, findTarget("csharp"));
             check(ec.ok && has(ec.code, "\"hello\".Substring(1, 1) + \"hello\".Substring(1, 3)") &&
-                      has(ec.code, "5.plus(1, 100) + 5.plus(1, 2)"),
-                  "P40 s7: extension defaults are filled at the call — the bound template's `$1` and a plain call");
+                      has(ec.code, "MainModule.plus(5, 1, 100) + MainModule.plus(5, 1, 2)"),
+                  "P40 s7: extension defaults are filled at the call — the bound template's `$1` and a plain call "
+                  "(P43 D18: a static call into the module class)");
             EmitResult et = compileStd(ext, findTarget("typescript"));
             check(et.ok && has(et.code, "\"hello\".substring(1, 1 + 1)"), "P40 s7: the filled default reaches the TS template");
             check(has(typeErr("let k = 3\nextension fn i32.sh(by: i32 = k): i32 => this + by\n"), "must be a literal"),

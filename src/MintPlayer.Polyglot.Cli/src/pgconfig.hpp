@@ -244,6 +244,9 @@ struct PgConfig {
     // JSON shape: `"forbiddenIdentifiers": {"*": ["temp"], "python": ["data"]}` — or a bare array = all targets.
     std::vector<std::pair<std::string, std::string>> forbiddenIdentifiers;
     std::vector<IncludeRule> include; // P30 slice 7: per-file output routing (+ discovery when no inputs)
+    // P43 D11: the folder (config-relative, `%(TargetLanguage)` allowed) holding the one copy of each std file and
+    // of the C# shared prelude per target; empty = derived from the include rules (sharedDirFor).
+    std::string sharedOutput;
     std::vector<std::string> errors;  // malformed-manifest diagnostics (a broken rule must not silently no-op)
     std::filesystem::path dir; // where the config was found (file: deps + the lockfile resolve against it)
 };
@@ -509,14 +512,17 @@ inline void validatePgConfigShape(const json::Value& v, std::vector<std::string>
             }
     };
     static const char* const kKeys[] = {"$schema", "root", "lib", "targets", "targetOptions", "originInfo",
-                                        "dependencies", "forbiddenIdentifiers", "include", "access"};
+                                        "dependencies", "forbiddenIdentifiers", "include", "sharedOutput", "access"};
     for (const auto& [key, val] : v.members) {
         if (std::find_if(std::begin(kKeys), std::end(kKeys), [&](const char* k) { return key == k; }) == std::end(kKeys)) {
             errors.push_back("pgconfig.json: unknown key \"" + key + "\" (known keys: root, lib, targets, targetOptions, "
-                             "originInfo, dependencies, forbiddenIdentifiers, include)");
+                             "originInfo, dependencies, forbiddenIdentifiers, include, sharedOutput)");
             continue;
         }
         if (key == "root" && val.kind != K::String) errors.push_back("pgconfig.json: \"root\" must be a string");
+        else if (key == "sharedOutput" && (val.kind != K::String || blank(val.asString())))
+            errors.push_back("pgconfig.json: \"sharedOutput\" must be a non-empty folder, relative to the pgconfig.json "
+                             "(%(TargetLanguage) may appear in it)");
         else if (key == "lib" || key == "targets") {
             stringList(val, "\"" + key + "\"");
             // P40 review r3: `"targets": []` read as ABSENT for `build` (exit 64) but as a valid config for
@@ -594,6 +600,7 @@ inline PgConfig loadPgConfig(const std::filesystem::path& startDir) {
                 pc.errors.push_back("pgconfig.json: top-level \"access\" was removed; set it per target instead: "
                                     "\"targetOptions\": { \"csharp\": { \"access\": \"" + v["access"].asString() + "\" } }");
             pc.originInfo = v["originInfo"].asBool(false); // P38/issue #69
+            pc.sharedOutput = v["sharedOutput"].asString(); // P43 D11
             for (const auto& e : v["targets"].items())
                 if (e.kind == json::Value::Kind::String) pc.targets.push_back(e.asString());
             for (const auto& kv : v["dependencies"].members)
@@ -829,12 +836,56 @@ inline bool routeSourceOutput(const PgConfig& pc, bool flagRouted, const std::fi
     return true;
 }
 
+// P43 D11 (#90): the target's SHARED directory — where the one copy per build of each std file and of the C# shared
+// prelude goes. It comes from the config, never from the module graph, so every root of a build agrees on it:
+//  * `sharedOutput` when set (config-relative; `%(TargetLanguage)` is the target's name);
+//  * else the common folder of the leading literal parts of the target's include-rule templates — each template up
+//    to its first placeholder other than `%(TargetLanguage)`, cut back to its last separator (an empty part is the
+//    config folder: `%(Filename)` emits there);
+//  * else (no rule for the target, no config, or an explicit --target+--out) the fallback folder, where every
+//    unrouted file goes — today's "beside the entry".
+// By construction it is an ancestor of every rule-routed output.
+inline std::filesystem::path sharedDirFor(const PgConfig& pc, bool flagRouted, const std::string& targetName,
+                                          const std::filesystem::path& fallbackDir) {
+    namespace fs = std::filesystem;
+    if (flagRouted || !pc.found) return fallbackDir.lexically_normal();
+    auto withLanguage = [&](std::string t) {
+        static const std::string kLang = "%(TargetLanguage)";
+        for (std::size_t at; (at = t.find(kLang)) != std::string::npos;) t.replace(at, kLang.size(), targetName);
+        return t;
+    };
+    auto under = [&](const std::string& rel) {
+        return rel.empty() ? pc.dir.lexically_normal() : (pc.dir / normalizeOutputTemplate(rel)).lexically_normal();
+    };
+    if (!pc.sharedOutput.empty()) return under(withLanguage(pc.sharedOutput));
+    std::vector<fs::path> dirs;
+    for (const auto& r : pc.include) {
+        if (r.output.empty()) continue;
+        if (!r.targets.empty() && std::find(r.targets.begin(), r.targets.end(), targetName) == r.targets.end()) continue;
+        std::string lead = withLanguage(r.output);
+        lead = lead.substr(0, lead.find("%("));
+        std::replace(lead.begin(), lead.end(), '\\', '/');
+        const std::size_t slash = lead.rfind('/');
+        dirs.push_back(under(slash == std::string::npos ? std::string() : lead.substr(0, slash)));
+    }
+    if (dirs.empty()) return fallbackDir.lexically_normal();
+    fs::path common = dirs.front();
+    for (std::size_t i = 1; i < dirs.size(); ++i) {
+        fs::path next;
+        for (auto a = common.begin(), b = dirs[i].begin(); a != common.end() && b != dirs[i].end() && *a == *b; ++a, ++b)
+            next /= *a;
+        common = next;
+    }
+    return common.empty() ? fallbackDir.lexically_normal() : common;
+}
+
 // Resolve the OUTPUT PATHS for one compiled closure (entry + linked modules) for one target
 // (PRD D7). `outs` is filled parallel to [entry, result.modules...]:
 //  * include-rule routing per file (skipped entirely under `flagRouted` — explicit --target+--out),
 //  * the fallback dir for unmatched files (--out, or the input's directory),
-//  * the synthesized prelude (empty sourcePath) and each std module's shared file (P42 D21) follow the
-//    ENTRY's directory,
+//  * the synthesized prelude (empty sourcePath) and each std module's shared file (P42 D21) go to the target's
+//    shared directory (P43 D11, sharedDirFor) when the target can reference a file in another folder
+//    (`allowSplit`), else they follow the ENTRY's directory,
 //  * no source-backed file (the entry, a user module) may take a reserved stem (isReservedOutputStem): it would
 //    overwrite a std module's file or be overwritten by it. The Core refuses a reserved module BASENAME; this also
 //    covers the entry, which is named after its input, and include-rule output templates,
@@ -873,11 +924,12 @@ inline bool resolveClosureOutputs(const PgConfig& pc, bool flagRouted, const std
     outs.push_back(entryOut);
     const fs::path entryDir = entryOut.parent_path();
     const std::string entryDirKey = normalizedDirKey(entryDir);
+    const fs::path sharedDir = allowSplit ? sharedDirFor(pc, flagRouted, targetName, fallbackDir) : entryDir;
 
     for (const auto& mf : result.modules) {
         fs::path mout;
         const bool preludeLike = mf.sourcePath.empty() || mf.stdModule;
-        if (!route(fs::path(mf.sourcePath), mf.basename, preludeLike, entryDir, mout)) return false;
+        if (!route(fs::path(mf.sourcePath), mf.basename, preludeLike, sharedDir, mout)) return false;
         if (!preludeLike && reserved(mout, mf.sourcePath)) return false;
         if (!allowSplit && normalizedDirKey(mout.parent_path()) != entryDirKey) {
             err = "include rules split the import closure of '" + input.string() + "' for target '" +

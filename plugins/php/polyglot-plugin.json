@@ -57,7 +57,7 @@
     "nullLit": "null",
     "localScoping": "function",
     "namespaceGranularity": "directory",
-    "moduleLayout": {"classSuffix": "Module", "separator": "\\", "qualifiedPrefix": "\\", "rootOption": "namespace", "caseInsensitive": true, "preludeClass": "", "namespaceMembers": ["record", "class", "interface", "enum"]},
+    "moduleLayout": {"classSuffix": "Module", "separator": "\\", "qualifiedPrefix": "\\", "rootOption": "namespace", "caseInsensitive": true, "identifierCharacters": "bytes", "preludeClass": "", "namespaceMembers": ["record", "class", "interface", "enum"]},
     "nativeCoalesceAssign": true,
     "assignmentOrder": "valueFirst",
     "literals": {

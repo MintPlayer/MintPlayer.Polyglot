@@ -184,19 +184,20 @@ void run_p42_stdfiles() {
         check(!r.ok && named, "P42 D21: a user module named __polyglot_std_* is refused");
     }
 
-    // ---- Routed output (crossDirImports): the std file follows the entry's directory ----
+    // ---- Routed output (crossDirImports): the std file is in the host's shared directory (P43 D11) ----
     {
         MapModuleResolver res({{"lib", modA}});
         LibConfig up;
         up.moduleOutputDir = [](const std::string& origin) {
+            if (origin.rfind("std.", 0) == 0) return std::string("C:/o"); // the host's answer for a std origin
             return origin.empty() ? std::string("C:/o/app") : std::string("C:/o/shared");
         };
         EmitResult r = compile("import \"std.strings\"\nimport { firstOf } from \"lib\"\n"
                                "fn pair(s: string): string => s.charAt(1) + firstOf(s)\n",
                                findTarget("typescript"), &res, up, "main.pg");
-        check(r.ok && has(r.code, "from \"./__polyglot_std_strings\"") &&
-                  has(moduleCode(r, "lib"), "from \"../app/__polyglot_std_strings\""),
-              "P42 D21: a routed-apart module imports the std file from the entry's directory");
+        check(r.ok && has(r.code, "from \"../__polyglot_std_strings\"") &&
+                  has(moduleCode(r, "lib"), "from \"../__polyglot_std_strings\""),
+              "P43 D11: every routed file imports the std file from the shared directory");
     }
 
     // ==== Name collisions among the generated files ====

@@ -378,7 +378,8 @@ void run_p40_strings() {
                           "has no method 'toString'", "a method call on a function value (item 19)");
                 // 20: a named function passed as a value is a callable on PHP.
                 emitsR4("fn apply(f: () => i32): i32 => f()\nfn five(): i32 => 5\nfn g(): i32 => apply(five)\n", "php",
-                        {"apply(five(...))"}, {"$five"}, "PHP passes a named function as a first-class callable (item 20)");
+                        {"MainModule::apply(MainModule::five(...))"}, {"$five"},
+                        "PHP passes a named function as a first-class callable (item 20; P43 D18: a static method's)");
                 refusesR4("fn apply(f: (i32) => i32): i32 => f(1)\nfn o(n: i32): i32 => n\nfn o(s: string): i32 => 0\n"
                           "fn g(): i32 => apply(o)\n", "it is overloaded", "an overloaded function as a value (item 20)");
                 // 21: an arrow body that prints starting with `{` is parenthesized on TS.

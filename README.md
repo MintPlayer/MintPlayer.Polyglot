@@ -162,6 +162,14 @@ ambient std prelude (so `print`/`Math` resolve without imports), `targets` is th
 a bare `polyglot build foo.pg` then emits **all** of them — and `forbiddenIdentifiers` bans names
 project-wide or per target.
 
+**Shared files.** The std modules a program uses are emitted as files of their own (`__polyglot_std_io.ts`,
+…), and a multi-file C# build hoists its runtime prelude into `__polyglot_prelude.cs`. A build writes **one copy
+per target**, in the target's shared folder: the common folder of that target's `include` output templates
+(each up to its first placeholder other than `%(TargetLanguage)` — `../web/gen/%(RecursiveDir)%(Filename)`
+gives `../web/gen`), or `sharedOutput` (`"sharedOutput": "gen/shared/%(TargetLanguage)"`) when set; without
+rules for the target it is the folder the outputs fall back to. Files in other folders import them by a relative
+path.
+
 `originInfo` (or `--origin-info`, which wins) records where each emitted line came from, so a
 coverage run over the **generated** code attributes hits back to the `.pg` — the path *and* the line
 numbers. C# gets `#line` pragmas, which Roslyn writes into the PDB, so .NET coverage tools need no
@@ -252,8 +260,10 @@ with static members). Records, classes, interfaces and enums are members of the 
 may each declare a `Point` or a `helper` in different folders; in one folder, two `Point`s — or a type spelled
 like a child folder's namespace on C# — are refused, naming both files. Calls into another namespace are fully
 qualified (`global::MyCompany.Strings.Geometry.ShapesModule.area(…)`, `\MyCompany\Strings\Geometry\ShapesModule::area(…)`),
-never a `using`, so a same-named type of another folder can never be picked up by mistake. A module outside the
-`pgconfig.json` directory, or a folder name that is not an identifier, is refused.
+never a `using`, so a same-named type of another folder can never be picked up by mistake. A name that starts
+with a digit gets a leading `_`, as Visual Studio does (`3d/01_intro.pg` → `_3d._01IntroModule`); non-ASCII
+letters are kept (`größe.pg` → `GrößeModule`). A module outside the `pgconfig.json` directory, or a folder or
+file name that still is not an identifier on the target (`a+b`, an emoji on C#), is refused.
 
 | Option | Default | Effect |
 |---|---|---|

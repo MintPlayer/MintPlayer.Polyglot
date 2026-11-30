@@ -145,7 +145,8 @@ void run_wave2_coverage() {
                                             findTarget("php"));
                 check(php.ok && has(php.code, "const A = 7;") && has(php.code, "public static $B;") &&
                           !has(php.code, "const B") && has(php.code, "public static $C = 1;") &&
-                          has(php.code, "K::$B = seed();") && has(php.code, "K::$C = ") && has(php.code, "K::A + K::$C"),
+                          has(php.code, "K::$B = MainModule::seed();") && has(php.code, "K::$C = ") &&
+                          has(php.code, "K::A + K::$C"),
                       "P40 follow-up: PHP `static let Y = f()` is a static property assigned after the class, not `const Y = f();`");
             }
             {

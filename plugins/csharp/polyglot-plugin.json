@@ -152,7 +152,8 @@
       "rootOption": "namespace",
       "preludeClass": "PolyglotStd",
       "namespaceMembers": ["record", "class", "interface", "enum", "union", "unionCase"],
-      "namespacesHideTypes": true
+      "namespacesHideTypes": true,
+      "identifierCharacters": "unicode"
     },
     "nativeCompoundAssign": true,
     "nativeCoalesceAssign": true,

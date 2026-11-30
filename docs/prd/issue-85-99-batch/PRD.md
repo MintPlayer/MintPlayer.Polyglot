@@ -212,6 +212,12 @@ one semantically correct answer each.
 - **Segments are PascalCased**: each word's first letter is uppercased, words split on `_` and `-`
   (`io/dwg` → `Io.Dwg`). A dot in a folder name separates segments, as .NET maps a dotted folder
   (`MintPlayer.AI.Environments` → three segments). A segment that is still not an identifier is an error.
+  - *Amended 2026-11-30 (slice 10 CI round):* a segment or class name that **starts with a digit** gets a leading `_`,
+    as Visual Studio maps a folder or project name to a default namespace (`3d` → `_3d`, `03_enums.pg` →
+    `_03EnumsModule`), so numbered files (`docs/lang/samples/01_functions.pg`) build. A dotted file stem joins its
+    parts like a std module's name (`app.helpers` → `AppHelpersModule`). Past ASCII, the manifest's
+    `moduleLayout.identifierCharacters` decides: C# takes Unicode identifier characters (`größe.pg` →
+    `GrößeModule`, a generated table), PHP any byte from 0x80 up.
 - **The collision rule is per namespace, not per folder**: two modules whose types or module classes meet in one
   namespace (`io` and `Io`, or `a.b` and `a/b`, land on one) are refused. PHP compares case-folded (a manifest fact).
 - **References across namespaces are fully qualified** (C# `global::Root.Sub.Name`, PHP `\Root\Sub\Name`). A

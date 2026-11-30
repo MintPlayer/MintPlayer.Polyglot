@@ -286,9 +286,16 @@ void run_p40_manifest() {
 
         // A module's class name is claimed like an identifiers.reserved entry; the old wrapper name is free.
         {
+            // A TYPE of that name meets the class in its namespace (the namespace rule names both)...
             EmitResult clash = compile("record MainModule(x: i32)\nfn f(): i32 => 1\n", findTarget("csharp"));
             check(!clash.ok && !clash.diagnostics.empty() &&
-                      has(clash.diagnostics[0].message, "'MainModule' is the class target 'csharp' generates"),
+                      has(clash.diagnostics[0].message, "'MainModule' is declared twice in the global namespace") &&
+                      has(clash.diagnostics[0].message, "the module class 'MainModule'"),
+                  "P43 D18: a user type spelled like a module's class is refused");
+            // ...any other identifier is a reserved name (a C# member may not share its enclosing class's name).
+            EmitResult member = compile("fn MainModule(): i32 => 1\n", findTarget("csharp"));
+            check(!member.ok && !member.diagnostics.empty() &&
+                      has(member.diagnostics[0].message, "'MainModule' is the class target 'csharp' generates"),
                   "P43 D18: a user identifier spelled like a module's class is refused");
             EmitResult freed = compile("record PolyglotProgram(x: i32)\n", findTarget("csharp"));
             check(freed.ok, "P43 D18: `PolyglotProgram` is an ordinary name again");
@@ -323,10 +330,19 @@ void run_p40_manifest() {
             // P42 D21: std.io's functions are in its own file, in the root namespace — P43 D18: as static methods of
             // its class, whose declaration is guarded (two separately built projects may both emit it).
             const std::string io = moduleCode(p, "__polyglot_std_io");
+            auto lineWith = [](const std::string& code, const std::string& needle) {
+                const std::size_t at = code.find(needle);
+                if (at == std::string::npos) return std::string("<no '" + needle + "'>");
+                const std::size_t from = code.rfind('\n', at) == std::string::npos ? 0 : code.rfind('\n', at) + 1;
+                return code.substr(from, code.find('\n', at) - from);
+            };
             check(p.ok && p.code.find(head) == 0 && io.find(head) == 0 &&
                       has(io, "if (!\\class_exists(__NAMESPACE__.'\\\\StdIoModule', false))") &&
                       has(io, "final class StdIoModule") && has(p.code, "StdIoModule::print(StdIoModule::readText("),
-                  "P40 s2: PHP namespace follows <?php and precedes the guarded std class (std.io's file too)");
+                  "P40 s2: PHP namespace follows <?php and precedes the guarded std class (std.io's file too)" +
+                      (p.ok ? " [entry: " + lineWith(p.code, "readText") + " | io: " + lineWith(io, "class") + "]"
+                            : " [" + (p.diagnostics.empty() ? std::string("no diagnostic") : p.diagnostics[0].message) +
+                                  "]"));
         }
 
         // TS: a file whose declarations are all (unexported) prelude stays an ES module.

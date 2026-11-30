@@ -95,7 +95,7 @@ void run_p40_review() {
                 emitsR5(vf, "python", {"__c"}, {"xs[j] = inc()"}, "Python snapshots a rebindable index (item 23)");
                 emitsR5(vf, "csharp", {"xs[j] = inc();"}, {"__c"}, "C# keeps the plain assignment (item 23)");
                 emitsR5("import \"std.collections\"\nfn g(): i32 => 1\nfn f(xs: List<i32>, i: i32) {\n  xs[i] = g()\n}\n",
-                        "php", {"$xs[$i] = g();"}, {"$__c"}, "PHP leaves a stable index in place (item 23)");
+                        "php", {"$xs[$i] = MainModule::g();"}, {"$__c"}, "PHP leaves a stable index in place (item 23)");
                 // Part 2.
                 refusesR5("class P {\n  var name: string? = null\n  fn g(): string {\n    if this.name != null {\n"
                           "      return s(this.name)\n    }\n    return \"\"\n  }\n}\nfn s(x: string): string => x\n",
@@ -479,7 +479,8 @@ void run_p40_review() {
                         "typescript", {"function twice$i32(", "twice$i32(3)", "let twice"}, {"function twice("},
                         "an extension named like a module value becomes twice$i32 on TS");
                 emitsR6("extension fn i32.twice(): i32 => this * 2\nlet twice = 7\nfn f(): i32 => 3.twice() + twice\n",
-                        "csharp", {"twice(this int self)", "3.twice()"}, {"twice__i32"}, "C# keeps the extension method's name");
+                        "csharp", {"twice(this int self)", "MainModule.twice(3)"}, {"twice__i32"},
+                        "C# keeps the extension method's name");
                 emitsR6("extension fn i32.twice(): i32 => this * 2\nfn f(): i32 => 3.twice()\n", "typescript",
                         {"function twice(", "twice(3)"}, {"$i32"}, "a lone extension keeps its plain name");
                 // Part 2 — TS: a `null` initializer is widened to the declared type (tsc narrows `let x: T | null = null`).
