@@ -15,6 +15,9 @@ name: Release the CLI
 #   nuget          (fan-in) lays out tools/<rid>/, packs with -p:Version, pushes
 #   plugins                 stamps each @mintplayer/polyglot-target-* to the tag version + publishes to npm
 #
+# Credentials: none stored. nuget.org and npmjs both take trusted publishing (the job's GitHub OIDC token,
+# exchanged for a short-lived key); GitHub Packages takes the run's GITHUB_TOKEN.
+#
 # Provenance: actions/attest-build-provenance binds each artifact's sha256 to THIS repo/workflow/run/commit
 # (Sigstore/SLSA). Verify: gh attestation verify <archive-or-binary> --repo MintPlayer/MintPlayer.Polyglot.
 #
@@ -209,8 +212,10 @@ jobs:
 
   build-macos:
     needs: version
-    # Both macOS slices build on the Apple-Silicon runner: GitHub's Intel `macos-13` runners are retired/scarce
-    # (jobs queue with no runner). clang here CROSS-COMPILES the x86_64 slice from the universal SDK via
+    # Both macOS slices build on the Apple-Silicon runner: GitHub retired the Intel `macos-13` runners, and
+    # then `macos-14` on 2026-11-02 (a job on a retired image fails at once with "The configuration
+    # 'macos-14-arm64-…' is not supported", which skipped every release from v0.10.4 to v0.10.7; #87).
+    # clang here CROSS-COMPILES the x86_64 slice from the universal SDK via
     # -DCMAKE_OSX_ARCHITECTURES. The arm64 job runs the gates natively; the transpiler's output is
     # arch-independent, so per-arch test coverage is redundant — the x64 slice is gated by proxy + an arch
     # assertion. (A universal `lipo` binary is the recorded future alternative — PRD §4.14.)
@@ -224,7 +229,7 @@ jobs:
           - rid: osx-x64
             arch: x86_64
             native: false     # cross-compiled → build + arch-verify + package only
-    runs-on: macos-14         # Apple Silicon
+    runs-on: macos-15         # Apple Silicon
     permissions:
       id-token: write
       attestations: write
@@ -372,10 +377,17 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
+      packages: write     # publish to GitHub Packages
+      id-token: write     # npm trusted publishing
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # npm trusted publishing needs npm >= 11.5.1 and Node >= 22.14; Node 24 ships a new enough npm.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       # A plugin that fails strict JSON parsing or misses its required blocks must never publish —
       # the CLI's loadBackend enforces the full contract at install/load; this is the cheap pre-gate.
@@ -403,14 +415,20 @@ jobs:
             (cd "$d" && npm version "${{ needs.version.outputs.ver }}" --no-git-tag-version --allow-same-version)
           done
 
-      # npmjs is published DIRECTLY: the shared publish action swallowed npmjs errors (diagnosed 2026-07-04);
-      # a plain `npm publish` with the same token succeeds. Skips versions already live.
-      - name: Publish target plugins to npmjs
-        env:
-          TOKEN: ${{ secrets.PUBLISH_TO_NPMJS }}
+      # Trusted publishing, like the NuGet push: `npm publish` exchanges the job's GitHub OIDC token
+      # (id-token: write) for a short-lived publish credential, so no token is stored (the PUBLISH_TO_NPMJS
+      # secret it replaces had expired; #87). Each @mintplayer/polyglot-target-* package names its trusted
+      # publisher on npmjs.com: owner MintPlayer, repository MintPlayer.Polyglot, workflow release.yml. npm
+      # adds the provenance attestation itself, and refuses a package.json whose repository.url does not
+      # match this repo exactly. Only GitHub-hosted runners can publish this way.
+      # npmjs is published DIRECTLY, not through the shared publish action: that action swallowed npmjs
+      # errors (diagnosed 2026-07-04) and takes only a token. Skips versions already live.
+      - name: Publish target plugins to npmjs (trusted publishing)
         run: |
-          if [ -z "$TOKEN" ]; then echo "::error::PUBLISH_TO_NPMJS resolves EMPTY in this repo"; exit 1; fi
-          echo "//registry.npmjs.org/:_authToken=$TOKEN" > ~/.npmrc
+          npm_ver=$(npm --version)
+          if ! node -e 'const [a, b, c] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)' "$npm_ver"; then
+            echo "::error::npm $npm_ver is older than 11.5.1, the first version with trusted publishing"; exit 1
+          fi
           fail=0
           for d in plugins/*/; do
             name=$(node -p "require('./$d/package.json').name")
@@ -420,7 +438,7 @@ jobs:
               continue
             fi
             (cd "$d" && npm publish --access public --registry=https://registry.npmjs.org) \
-              || { echo "::error::npm publish failed for $name@$ver"; fail=1; }
+              || { echo "::error::npm publish failed for $name@$ver (an ENEEDAUTH or 404 means its trusted publisher on npmjs.com is missing or names another repository/workflow)"; fail=1; }
           done
           exit $fail
 
