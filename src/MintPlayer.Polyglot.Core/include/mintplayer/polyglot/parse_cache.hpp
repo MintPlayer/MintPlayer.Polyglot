@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <string>
+#include <unordered_set>
 
 #include "mintplayer/polyglot/ast.hpp"
 #include "mintplayer/polyglot/diagnostics.hpp"
@@ -30,5 +31,10 @@ struct ParseCacheStats {
 };
 ParseCacheStats parseCacheStats();
 void clearParseCache(); // drops every entry and zeroes the counters
+// P43 slice 13 (#86, D14(a)): a long-lived process (the language server) bounds the cache. `evictParseCache` drops
+// one entry (a deleted or closed file); true when one was there. `pruneParseCache` keeps only the entries whose key
+// is in `live` (the modules some open document's closure still reaches) and returns how many it dropped.
+bool evictParseCache(const std::string& key);
+std::size_t pruneParseCache(const std::unordered_set<std::string>& live);
 
 } // namespace mintplayer::polyglot

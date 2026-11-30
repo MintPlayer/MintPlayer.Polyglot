@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,12 +12,16 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <optional>
 #include <tuple>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #ifdef _WIN32
@@ -29,6 +35,8 @@
 #if defined(_MSC_VER) && defined(_DEBUG)
 #include <crtdbg.h>
 #endif
+#else
+#include <unistd.h> // P43 slice 13: the LSP reader thread reads stdin through its file descriptor
 #endif
 
 #include "mintplayer/polyglot/arm_trace.hpp"
@@ -1975,25 +1983,67 @@ int completionKind(SymbolKind k) {
     }
 }
 
-// Read one Content-Length-framed message body from stdin. False on EOF.
-bool lspRead(std::string& body) {
+// P43 slice 13 (#86): stdin for the LSP reader thread, read through the file descriptor. A thread blocked in a stdio
+// read holds the FILE lock, which `exit()` may then wait for; a thread blocked in `read(0)` holds nothing, so the
+// process ends cleanly on `exit` while the reader still waits for input.
+class LspStdin {
+public:
+    int get() { // the next byte, or -1 at end of input
+        if (pos_ == len_) {
+            len_ = readSome(buf_, sizeof buf_);
+            pos_ = 0;
+            if (len_ <= 0) { len_ = 0; return -1; }
+        }
+        return static_cast<unsigned char>(buf_[pos_++]);
+    }
+private:
+    static long readSome(char* b, unsigned n) {
+#ifdef _WIN32
+        return _read(0, b, n);
+#else
+        for (;;) {
+            const ssize_t r = ::read(0, b, n);
+            if (r < 0 && errno == EINTR) continue;
+            return static_cast<long>(r);
+        }
+#endif
+    }
+    char buf_[1 << 16];
+    long pos_ = 0, len_ = 0;
+};
+
+// Read one Content-Length-framed message body. False on EOF.
+bool lspRead(LspStdin& in, std::string& body) {
     std::size_t len = 0;
     std::string line;
     int c;
     for (;;) {
         line.clear();
-        while ((c = std::getchar()) != EOF && c != '\n') if (c != '\r') line += static_cast<char>(c);
-        if (c == EOF && line.empty()) return false;
+        while ((c = in.get()) != -1 && c != '\n') if (c != '\r') line += static_cast<char>(c);
+        if (c == -1 && line.empty()) return false;
         if (line.empty()) break; // blank line ends the headers
         static const char* kCL = "Content-Length:";
         if (line.rfind(kCL, 0) == 0) len = std::strtoul(line.c_str() + std::strlen(kCL), nullptr, 10);
     }
     body.assign(len, '\0');
     std::size_t got = 0;
-    while (got < len) { std::size_t n = std::fread(&body[got], 1, len - got, stdin); if (!n) break; got += n; }
+    while (got < len) {
+        const int b = in.get();
+        if (b < 0) break;
+        body[got++] = static_cast<char>(b);
+    }
     body.resize(got);
     return true;
 }
+
+// P43 slice 13 (#86, D17): the messages the reader thread has framed, for the main thread. Shared through a
+// shared_ptr: the reader is detached and may outlive `runLsp`.
+struct LspInbox {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<std::string> bodies;
+    bool eof = false;
+};
 void lspSend(const std::string& body) {
     std::string h = "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n";
     std::fwrite(h.data(), 1, h.size(), stdout);
@@ -2001,28 +2051,38 @@ void lspSend(const std::string& body) {
     std::fflush(stdout);
 }
 
+// The key an open document's file has in the module graph: `FileModuleResolver::locate`'s canonical path
+// (`weakly_canonical`, which also settles uri-encoding and drive-letter case), so a buffer and the module an importer
+// resolves to compare as equal strings.
+std::string lspCanonicalPath(const std::string& uri) {
+    const fs::path p(uriToPath(uri));
+    std::error_code ec;
+    const fs::path canon = fs::weakly_canonical(p, ec);
+    return (ec ? p : canon).string();
+}
+
 // A ModuleResolver that serves an OPEN editor buffer's (possibly unsaved) text for any imported module the
 // editor currently has open, delegating to the on-disk resolver otherwise. So editing an imported .pg updates
-// its dependents live, before the import is saved. Matching is by real path (`fs::equivalent`, robust to
-// uri-encoding/drive-case), and only the source text is swapped — the canonical path (dedup/cycle identity)
-// stays the disk path, so transitive loading is unaffected.
+// its dependents live, before the import is saved. Only the source text is swapped — the canonical path (dedup/cycle
+// identity) stays the disk path, so transitive loading is unaffected. P43 slice 13 (#86): the buffer is found by its
+// canonical path in one lookup; this used to call `fs::equivalent` on every open buffer for every module read.
 class BufferResolver : public ModuleResolver {
 public:
-    BufferResolver(ModuleResolver& disk, const std::map<std::string, std::string>& buffers)
-        : disk_(disk), buffers_(buffers) {}
+    BufferResolver(ModuleResolver& disk, const std::map<std::string, std::string>& buffers,
+                   const std::unordered_map<std::string, std::string>& uriByCanon)
+        : disk_(disk), buffers_(buffers), uriByCanon_(uriByCanon) {}
     std::optional<std::string> locate(const std::string& spec, const std::string& importer) override {
         return disk_.locate(spec, importer);
     }
     std::optional<std::string> read(const std::string& canonicalPath) override {
-        for (const auto& kv : buffers_) {
-            std::error_code ec;
-            if (fs::equivalent(uriToPath(kv.first), canonicalPath, ec) && !ec) return kv.second;
-        }
+        if (auto u = uriByCanon_.find(canonicalPath); u != uriByCanon_.end())
+            if (auto b = buffers_.find(u->second); b != buffers_.end()) return b->second;
         return disk_.read(canonicalPath);
     }
 private:
     ModuleResolver& disk_;
     const std::map<std::string, std::string>& buffers_;
+    const std::unordered_map<std::string, std::string>& uriByCanon_;
 };
 
 struct LspServer {
@@ -2032,6 +2092,90 @@ struct LspServer {
     std::string root_;
     std::string lib_ = "io,math";
     bool utf16_ = false;  // negotiated position encoding: false = utf-8 (byte columns, no conversion) / true = utf-16.
+
+    // ---- P43 slice 13 (#86, D14(a), D17): the analysis schedule ----
+    // An edit marks its document and the open documents whose closure reaches it dirty; they are analyzed once the
+    // client has been quiet for kDebounce, or earlier when a request reads one of their models (`flush`), so a stale
+    // model is never served. All of it lives on the main thread.
+    static constexpr std::chrono::milliseconds kDebounce{200};
+    std::unordered_map<std::string, std::string> uriByCanon_; // an open file's canonical path -> its uri
+    std::map<std::string, std::string> canonOf_;              // uri -> its canonical path
+    // uri -> the parse-cache keys its last analysis read (its SourceMap's files: the entry path, module canons, std
+    // names), to find a changed module's importers and to prune the parse cache
+    std::map<std::string, std::unordered_set<std::string>> closure_;
+    std::set<std::string> dirty_;
+    std::chrono::steady_clock::time_point due_{};
+
+    bool pending() const { return !dirty_.empty(); }
+    std::chrono::steady_clock::time_point due() const { return due_; }
+
+    void open(const std::string& uri, std::string text) {
+        text_[uri] = std::move(text);
+        const std::string canon = lspCanonicalPath(uri);
+        canonOf_[uri] = canon;
+        uriByCanon_[canon] = uri;
+        markImporters(canon, uri); // an importer analyzed against the disk text now reads this buffer
+        analyzeDoc(uri);
+    }
+    void change(const std::string& uri, std::string text) {
+        text_[uri] = std::move(text);
+        dirty_.insert(uri);
+        if (auto c = canonOf_.find(uri); c != canonOf_.end()) markImporters(c->second, uri);
+        due_ = std::chrono::steady_clock::now() + kDebounce; // 200 ms of quiet after the LAST edit
+    }
+    void close(const std::string& uri) {
+        std::string canon;
+        if (auto c = canonOf_.find(uri); c != canonOf_.end()) canon = c->second;
+        text_.erase(uri);
+        model_.erase(uri);
+        sources_.erase(uri); // P43 slice 13: this map used to keep every closed document's SourceMap
+        closure_.erase(uri);
+        dirty_.erase(uri);
+        canonOf_.erase(uri);
+        if (!canon.empty()) {
+            if (auto b = uriByCanon_.find(canon); b != uriByCanon_.end() && b->second == uri) uriByCanon_.erase(b);
+            markImporters(canon, uri); // they read the buffer; the disk text applies again
+        }
+        pruneCache();
+    }
+    // A file changed or vanished on disk (or pgconfig.json changed): every open document may read it.
+    void watchedFilesChanged(const json::Value& changes) {
+        for (const auto& ch : changes.items())
+            if (ch["type"].asInt() == 3) { // Deleted: its parse can never be served again
+                const std::string u = ch["uri"].asString();
+                evictParseCache(lspCanonicalPath(u));
+                evictParseCache(uriToPath(u));
+            }
+        for (const auto& kv : text_) dirty_.insert(kv.first);
+        due_ = std::chrono::steady_clock::now() + kDebounce;
+    }
+    // Analyze `uri` now when it is dirty — before a request reads its model.
+    void flush(const std::string& uri) {
+        if (dirty_.count(uri)) analyzeDoc(uri);
+    }
+    // The debounce expired: analyze every dirty document.
+    void flushAll() {
+        const std::vector<std::string> due(dirty_.begin(), dirty_.end());
+        for (const auto& u : due)
+            if (text_.count(u)) analyzeDoc(u);
+            else dirty_.erase(u);
+    }
+    // Mark dirty every other open document whose last analysis read the module at `canon`.
+    void markImporters(const std::string& canon, const std::string& self) {
+        bool any = false;
+        for (const auto& [doc, keys] : closure_)
+            if (doc != self && keys.count(canon)) {
+                dirty_.insert(doc);
+                any = true;
+            }
+        if (any) due_ = std::chrono::steady_clock::now() + kDebounce;
+    }
+    // Keep only the parses some open document's closure still reaches.
+    void pruneCache() {
+        std::unordered_set<std::string> live;
+        for (const auto& [doc, keys] : closure_) live.insert(keys.begin(), keys.end());
+        pruneParseCache(live);
+    }
 
     // A range from 1-based (line,col) positions, emitted as 0-based LSP positions (byte columns).
     static std::string rangeJson(int sl, int sc, int el, int ec) {
@@ -2087,9 +2231,10 @@ struct LspServer {
     }
 
     void analyzeDoc(const std::string& uri) {
+        dirty_.erase(uri);
         DocContext ctx = contextFor(uri);
         FileModuleResolver disk(ctx.root, ctx.entryDir);
-        BufferResolver resolver(disk, text_); // see unsaved edits in open imported modules
+        BufferResolver resolver(disk, text_, uriByCanon_); // see unsaved edits in open imported modules
         AnalysisResult a = analyze(text_[uri], &resolver, parseLibList(ctx.libStr), uriToPath(uri));
         // Reserved/forbidden identifiers are per-target, which analyze() has no notion of — run the check
         // here for each configured target so a name a build would refuse squiggles live (P19 slice 14).
@@ -2108,6 +2253,10 @@ struct LspServer {
         }
         for (const auto& d : reserved.items()) a.diagnostics.push_back(d);
         model_[uri] = std::move(a.model);
+        auto& keys = closure_[uri]; // P43 slice 13: what this analysis read, for importers-only re-analysis
+        keys.clear();
+        for (const auto& f : a.sources.files)
+            if (!f.empty()) keys.insert(f);
         sources_[uri] = std::move(a.sources);
         // Only real files get squiggles. A `polyglot:<std>` virtual doc is read-only embedded std source we
         // analyze solely to power its semantic tokens / hover / go-to-def — analyzing it standalone may raise
@@ -2121,7 +2270,7 @@ struct LspServer {
     SemanticModel analyzeText(const std::string& uri, const std::string& text) {
         DocContext ctx = contextFor(uri);
         FileModuleResolver disk(ctx.root, ctx.entryDir);
-        BufferResolver resolver(disk, text_);
+        BufferResolver resolver(disk, text_, uriByCanon_);
         return std::move(analyze(text, &resolver, parseLibList(ctx.libStr), uriToPath(uri)).model);
     }
 
@@ -2141,7 +2290,7 @@ struct LspServer {
         if (!tgt.ok()) return empty();
         DocContext ctx = contextFor(uri);
         FileModuleResolver disk(ctx.root, ctx.entryDir);
-        BufferResolver resolver(disk, text_); // preview reflects unsaved edits in open imported modules
+        BufferResolver resolver(disk, text_, uriByCanon_); // preview reflects unsaved edits in open imported modules
         // P40 B1: the preview honours the same targetOptions a build would (it ignored `access` before).
         LibConfig lib = parseLibList(ctx.libStr);
         lib.forbiddenIdentifiers = ctx.forbidden;
@@ -2434,8 +2583,49 @@ int runLsp(const std::vector<std::string>&) {
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
     LspServer srv;
-    std::string body;
-    while (lspRead(body)) {
+    // P43 slice 13 (#86, D17): a reader thread frames stdin into the inbox; everything else runs here. The loop waits
+    // for the next message, or — while an edit is pending — until the debounce deadline, then analyzes what is dirty.
+    auto inbox = std::make_shared<LspInbox>();
+    std::thread([inbox] {
+        LspStdin in;
+        std::string b;
+        while (lspRead(in, b)) {
+            {
+                std::lock_guard<std::mutex> lock(inbox->mu);
+                inbox->bodies.push_back(std::move(b));
+            }
+            inbox->cv.notify_one();
+            b.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(inbox->mu);
+            inbox->eof = true;
+        }
+        inbox->cv.notify_one();
+    }).detach(); // never joined: on `exit` it may still be waiting in read(0), which holds no lock
+    for (;;) {
+        // The deadline moves only on edits, so a stream of other requests cannot postpone the analysis.
+        if (srv.pending() && std::chrono::steady_clock::now() >= srv.due()) srv.flushAll();
+        std::string body;
+        bool got = false, eof = false;
+        {
+            std::unique_lock<std::mutex> lock(inbox->mu);
+            auto ready = [&] { return !inbox->bodies.empty() || inbox->eof; };
+            if (srv.pending()) inbox->cv.wait_until(lock, srv.due(), ready);
+            else inbox->cv.wait(lock, ready);
+            if (!inbox->bodies.empty()) {
+                body = std::move(inbox->bodies.front());
+                inbox->bodies.pop_front();
+                got = true;
+            } else {
+                eof = inbox->eof;
+            }
+        }
+        if (!got) {
+            if (eof) break;
+            srv.flushAll(); // 200 ms without a message since the last edit
+            continue;
+        }
         json::Value msg = json::parse(body);
         const std::string& method = msg["method"].asString();
         const json::Value& id = msg["id"];
@@ -2470,39 +2660,40 @@ int runLsp(const std::vector<std::string>&) {
         } else if (method == "exit") {
             break;
         } else if (method == "textDocument/didOpen") {
-            std::string uri = params["textDocument"]["uri"].asString();
-            srv.text_[uri] = params["textDocument"]["text"].asString();
-            srv.analyzeDoc(uri);
+            srv.open(params["textDocument"]["uri"].asString(), params["textDocument"]["text"].asString());
         } else if (method == "textDocument/didChange") {
-            std::string uri = params["textDocument"]["uri"].asString();
+            // P43 slice 13 (D17): the edited document and the open documents whose closure reads it are analyzed
+            // once the client has been quiet for 200 ms (or when a request reads one of them), not on every
+            // keystroke, and no longer every open document. The BufferResolver serves the unsaved text.
             const auto& changes = params["contentChanges"].items();
-            if (!changes.empty()) srv.text_[uri] = changes.back()["text"].asString(); // Full sync
-            // Re-analyze every open doc (not just the edited one) so a dependent importing this now-edited,
-            // still-unsaved buffer refreshes live — the BufferResolver serves the open text. Cheap for the
-            // handful of files an editor holds open; dependency-tracked re-analysis is a later optimization.
-            for (const auto& kv : srv.text_) srv.analyzeDoc(kv.first);
+            if (!changes.empty()) srv.change(params["textDocument"]["uri"].asString(), changes.back()["text"].asString()); // Full sync
         } else if (method == "workspace/didChangeWatchedFiles") {
-            // pgconfig.json changed — re-analyze every open document so their diagnostics reflect the new
-            // root/lib immediately (each analyzeDoc re-reads the manifest and re-publishes).
-            for (const auto& kv : srv.text_) srv.analyzeDoc(kv.first);
+            // pgconfig.json (root/lib) or a module on disk changed: every open document is re-analyzed (each
+            // analyzeDoc re-reads the manifest), after the debounce; a deleted file's parse is evicted.
+            srv.watchedFilesChanged(params["changes"]);
         } else if (method == "textDocument/didClose") {
             std::string uri = params["textDocument"]["uri"].asString();
-            srv.text_.erase(uri);
-            srv.model_.erase(uri);
+            srv.close(uri);
             if (uri.rfind("file:", 0) == 0) srv.publishDiagnostics(uri, {}); // clear squiggles for a closed file
         } else if (method == "textDocument/definition") {
+            srv.flush(params["textDocument"]["uri"].asString()); // D17: never answer from a stale model
             lspReply(id, srv.definition(params));
         } else if (method == "textDocument/documentSymbol") {
+            srv.flush(params["textDocument"]["uri"].asString());
             lspReply(id, srv.documentSymbol(params));
         } else if (method == "textDocument/formatting") {
-            lspReply(id, srv.formatting(params));
+            lspReply(id, srv.formatting(params)); // reads the text only
         } else if (method == "textDocument/semanticTokens/full") {
+            srv.flush(params["textDocument"]["uri"].asString());
             lspReply(id, srv.semanticTokens(params));
         } else if (method == "textDocument/references") {
+            srv.flush(params["textDocument"]["uri"].asString());
             lspReply(id, srv.references(params));
         } else if (method == "textDocument/rename") {
+            srv.flush(params["textDocument"]["uri"].asString());
             lspReply(id, srv.rename(params));
         } else if (method == "textDocument/completion") {
+            srv.flush(params["textDocument"]["uri"].asString());
             lspReply(id, srv.completion(params));
         } else if (method == "polyglot/moduleSource") {
             // Custom request: serve an embedded std module's source for a `polyglot:<name>` virtual document.
@@ -2513,6 +2704,7 @@ int runLsp(const std::vector<std::string>&) {
             // Custom request: emit a live in-memory preview of the target source for an open .pg doc.
             lspReply(id, srv.generatedSource(params));
         } else if (method == "textDocument/hover") {
+            srv.flush(params["textDocument"]["uri"].asString());
             lspReply(id, srv.hover(params));
         } else if (!id.isNull()) {
             lspReply(id, "null"); // unknown request — answer so the client doesn't hang

@@ -105,4 +105,57 @@ by the scalar test.
 
 ## S7 — the size of the module-scoping change (D15)
 
-Resolved before slice 8. *Pending.*
+**Done by reading** (2026-11-30); the throwaway prototype was not needed once the inventory showed where the cost is.
+**Estimate: XL** for keyed tables, **L+** for the clash-renaming design below — so, per PLAN, slice 8's plan goes back
+to the maintainer before it starts.
+
+**How a closure is checked today.** `runFrontEnd` links every module of a closure into one `CompilationUnit`; sema
+checks it with flat tables; `ScopeChecker` (compiler.cpp:2220) runs *after* sema and refuses a reference whose
+declaration the module cannot see (`scopeVisible`, the D16 rule: own file, std.core, ambient lib modules, direct
+imports). Functions are already half module-scoped: `fns_` is an overload set whose resolution consults
+`ModuleVisibility` (P40 A8), and C#/PHP link names mangle clashes closure-wide (`assignLinkNames`, S3's bug). Types,
+values, enums and union cases share one flat namespace: `declareType` reports "the modules of one closure share one
+namespace" (sema.cpp:1452).
+
+**The name tables.** 86 string-keyed tables hold declaration names: sema 35, lower 28, reachability 14, capability 7,
+the emitter 2; and `TypeRef`, `New::typeName`, `MethodCall/Member::staticType`, `Name::text`, extension keys and
+union-case names all carry a bare name. Sema's 35, classified:
+
+| Class | Tables | Under D15 |
+|---|---|---|
+| Declarations | `types_`, `typeNames_`, `externClassNames_`, `interfaceNames_`, `interfaceDecls_`, `enumNames_`, `recordNames_`, `refTypeNames_`, `userClassNames_`, `abstractClassNames_`, `values_`, `unionCtors_`, `unionCaseOwner_`, `unionAllCases_`, `enumAllCases_`, `enumValues_`, `externAttrs_`, `attributeNames_` | need the declaration's identity |
+| Positions / LSP | `valueDeclPos_`, `typeDeclPos_`, `staticDeclPos_`, `fnDefId_`, `typeDefId_`, `valueDefId_`, `memberDefId_` | follow the identity |
+| Overload sets | `fns_`, `extensions_` | `fns_` is already visibility-filtered; `extensions_` (keyed `Type.method`) needs the same filter |
+| Flow facts | `bodyReads_`, `bodyCalls_`, `valueNeeds_`, `valueLambdaKeys_`, `closureAssigned_` | keyed by declaration names: follow the identity |
+| Scope-local | `genericsInScope_`, `genericBounds_`, `declaredTypeParams_` | unchanged |
+
+**Two ways to build it.**
+
+- **A. Identity-carrying references.** Every table keyed by (module, name); `TypeRef` and every name-bearing IR
+  field gain the declaring module; every lookup resolves through the module's visible set. Touches all 86 tables and
+  every name comparison in sema, lower, reachability, capability and the four emit paths. **XL+**, and the risk is a
+  missed comparison silently picking the wrong declaration.
+- **B. Rename the clashes, resolve once, print source names** (recommended). A name declared by only one module of
+  the closure keeps its name, so a program without a cross-module clash is **byte-identical** and the 86 tables work
+  unchanged. For a name declared by two or more modules, each declaration gets a closure-unique internal key, and a
+  pre-sema resolver (ScopeChecker's walk, made lexically scoped so a local that shadows a module value is never
+  renamed) rewrites each reference to the key of the one declaration its module sees. "One module sees both" is the
+  D15 error, reported there. Sema then needs only an `extensions_` visibility filter (the receiver type is known only
+  in sema). After lowering, a de-key pass maps every key in the IR back to its source name, so each target prints
+  `Shape` in both modules. Diagnostics print the source name (qualified by module only when one message names two
+  same-named declarations), and the LSP model maps keys to the declarations. Pieces: clash detection at link time,
+  the scoped resolver (~500 lines), `sourceName` on 7 declaration kinds, the extension filter, the IR de-key pass
+  (every name-bearing field of the 45 node kinds), diagnostics and LSP mapping, and tests. **L+**.
+
+**What B leaves to other slices.** C# and PHP print all modules' types into one namespace and all functions into
+`PolyglotProgram`, so two same-named types (or same-signature functions) still collide there until slice 10's
+directory = namespace / file = class layout (D18); until then a manifest fact (`namespaceGranularity: "closure"`,
+flipped to `"directory"` by slice 10) refuses them on C# and PHP. TS and Python are per-file, so a clash works there
+at once; the one gap is a module whose output must *print* a type it cannot name by its source name (an inferred
+`List<a.Shape>` in a module that declares its own `Shape`), which B refuses with a diagnostic rather than aliasing an
+import (an alias is a later extension). D16 (module-local link names) also lands with slice 10, once a module's
+functions live in its own class.
+
+**Overload sets across modules.** Two functions of one name from different modules form one overload set only for
+a module that sees both; a module that sees two with the same signature is the D15 error. That is `fns_` plus
+`ModuleVisibility` as today, with the same-signature check moved from closure-wide to per seeing module.

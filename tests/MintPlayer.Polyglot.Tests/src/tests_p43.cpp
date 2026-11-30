@@ -4,6 +4,8 @@
 
 #include "test_support.hpp"
 
+#include "mintplayer/polyglot/parse_cache.hpp"
+
 namespace {
 
 // The first line where two texts differ, as "<a line> | <b line>" ("" when they are equal).
@@ -403,6 +405,23 @@ void slice7MembersThroughBounds() {
     check(meth && meth->name == "greet" && meth->nameSpan.start.line == 3, "P43 D10: go-to-def on `x.greet()` through T's bound");
 }
 
+void slice13ParseCacheBounds() {
+    // #86 (D14(a)): the language server bounds the process-wide parse cache — a deleted or closed file's entry is
+    // evicted, and the cache is pruned to the modules the open documents still reach.
+    clearParseCache();
+    DiagnosticBag d;
+    CompilationUnit u1, u2;
+    parseCached("k1", "fn a(): i32 => 1\n", 1, d, u1);
+    parseCached("k2", "fn b(): i32 => 2\n", 2, d, u2);
+    check(parseCacheStats().entries == 2, "P43 slice 13: two parses are cached");
+    check(evictParseCache("k1") && !evictParseCache("k1") && parseCacheStats().entries == 1,
+          "P43 slice 13: evictParseCache drops one entry, once");
+    parseCached("k1", "fn a(): i32 => 1\n", 1, d, u1);
+    check(pruneParseCache({"k2"}) == 1 && parseCacheStats().entries == 1, "P43 slice 13: pruneParseCache keeps the live keys");
+    check(pruneParseCache({}) == 1 && parseCacheStats().entries == 0, "P43 slice 13: an empty live set empties the cache");
+    clearParseCache();
+}
+
 } // namespace
 
 void run_p43() {
@@ -423,4 +442,6 @@ void run_p43() {
     slice6ReferenceTypeParams();
     // ---- Slice 7: members, operators and indexers through a bounded T (#94, D10) ---------------------------------
     slice7MembersThroughBounds();
+    // ---- Slice 13: the LSP loop's parse-cache bounds (#86, D14(a)); the loop itself: tests/lsp/run-lsp.ps1 -------
+    slice13ParseCacheBounds();
 }

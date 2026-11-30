@@ -40,7 +40,7 @@ class Ledger {
 fn shout<T: Named>(entry: T): string => entry.name.toUpper()
 fn sizeOf<T: Named>(entry: T): i32 => entry.size
 fn greet<T: Named>(entry: T): string => entry.greet("hi")
-fn tag<T: Named>(entry: T): string => entry.tagged()
+fn bracketed<T: Named>(entry: T): string => entry.tagged()
 fn best<T: IScore & Named>(a: T, b: T): T => if a.score() >= b.score() { a } else { b }
 fn asNamed<T: Named>(entry: T): Named => entry
 fn tripled<T: Ledger>(l: T): i32 => l[3]
@@ -68,7 +68,7 @@ fn main() {
   print(shout(p))
   print(sizeOf(p))
   print(greet(q))
-  print(tag(p))
+  print(bracketed(p))
   print(best(p, q).name)
   print(asNamed(p).name)
   print(tripled(Ledger(5)))
