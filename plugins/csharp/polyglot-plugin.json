@@ -3512,7 +3512,7 @@
           "type": "decl.returnType"
         },
         " ",
-        { "fn": "mangleName", "args": [ { "fn": "ident", "args": [ { "get": "decl.memberName" } ] } ] },
+        { "fn": "mangle", "args": [ { "fn": "ident", "args": [ { "get": "decl.memberName" } ] } ] },
         {
           "fn": "generics"
         },
