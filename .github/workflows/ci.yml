@@ -224,17 +224,22 @@ jobs:
 
       # `|| true` throughout: this leg's job is EXECUTION, not verification — correctness is the
       # Windows differential gate's job, and a failing transpile must not fail the coverage job.
-      # --emit-arm-trace appends to one file across every invocation (the numerator AND the
-      # denominator come from the compiler's own parse — see arm_trace.hpp).
+      # The sweeps run one CLI process per core (P42: serial, they took 2–3 of the job's 5 minutes
+      # and a slow runner crossed the wall). Each process writes its OWN arm trace under /tmp/arm
+      # (the numerator AND the denominator come from the compiler's own parse — see arm_trace.hpp);
+      # concurrent appends to one file could interleave a buffered record, and the aggregator takes
+      # the max per line, so the files are concatenated in any order before the lcov step. libgcov
+      # merges each .gcda under a file lock, so parallel processes are safe for gcovr too. Each
+      # build gets its own --out directory, so no two processes write the same std module file.
       - name: Conformance transpile sweep (instrumented CLI, all four targets)
         run: |
-          mkdir -p /tmp/cov-out coverage/plugins
+          mkdir -p /tmp/arm /tmp/cov-out coverage/plugins
           for t in csharp typescript python php; do
-            for p in tests/conformance/programs/*.pg; do
-              ./build-cov/polyglot --emit-arm-trace /tmp/arm-trace.tsv \
-                build "$p" --target "$t" --lib io --out /tmp/cov-out >/dev/null 2>&1 || true
-            done
-          done
+            for p in tests/conformance/programs/*.pg; do printf '%s %s\n' "$t" "$p"; done
+          done | xargs -P "$(nproc)" -n 2 sh -c '
+            n=$(basename "$2" .pg)
+            ./build-cov/polyglot --emit-arm-trace "/tmp/arm/build-$1-$n.tsv" \
+              build "$2" --target "$1" --lib io --out "/tmp/cov-out/$1/$n" >/dev/null 2>&1 || true' sh
 
       # Widen past `build`, or the diagnostic and front-end-only paths read as dead code and
       # dishonestly depress the baseline. Both are runtime-free, so this costs seconds.
@@ -245,24 +250,28 @@ jobs:
       - name: Multi-module sweep (config-sourced, all targets at once)
         run: |
           for d in tests/conformance/programs/*/; do
-            [ -f "$d/entry.pg" ] || continue
-            w="/tmp/cov-mod/$(basename "$d")"
-            mkdir -p "$w" && cp -r "$d"/* "$w"/
-            echo '{ "targets": ["csharp","typescript","python","php"] }' > "$w/pgconfig.json"
-            ./build-cov/polyglot --emit-arm-trace /tmp/arm-trace.tsv \
-              build "$w/entry.pg" --root "$w" --lib io --out "$w" >/dev/null 2>&1 || true
-          done
+            [ -f "$d/entry.pg" ] && printf '%s\n' "$d"
+          done | xargs -P "$(nproc)" -n 1 sh -c '
+            n=$(basename "$1")
+            w="/tmp/cov-mod/$n"
+            mkdir -p "$w" && cp -r "$1"/* "$w"/
+            echo "{ \"targets\": [\"csharp\",\"typescript\",\"python\",\"php\"] }" > "$w/pgconfig.json"
+            ./build-cov/polyglot --emit-arm-trace "/tmp/arm/mod-$n.tsv" \
+              build "$w/entry.pg" --root "$w" --lib io --out "$w" >/dev/null 2>&1 || true' sh
 
       - name: Diagnostic sweep (refusals + check)
         run: |
-          for p in tests/refusals/fixtures/*.pg; do
-            ./build-cov/polyglot --emit-arm-trace /tmp/arm-trace.tsv \
-              build "$p" --target csharp --lib io --out /tmp/cov-out >/dev/null 2>&1 || true
-          done
-          for p in tests/conformance/programs/*.pg; do
-            ./build-cov/polyglot --emit-arm-trace /tmp/arm-trace.tsv \
-              check "$p" --lib io >/dev/null 2>&1 || true
-          done
+          for p in tests/refusals/fixtures/*.pg; do printf 'refusal %s\n' "$p"; done > /tmp/diag.lst
+          for p in tests/conformance/programs/*.pg; do printf 'check %s\n' "$p"; done >> /tmp/diag.lst
+          xargs -P "$(nproc)" -n 2 sh -c '
+            n=$(basename "$2" .pg)
+            if [ "$1" = refusal ]; then
+              ./build-cov/polyglot --emit-arm-trace "/tmp/arm/refusal-$n.tsv" \
+                build "$2" --target csharp --lib io --out "/tmp/cov-out/refusal/$n" >/dev/null 2>&1 || true
+            else
+              ./build-cov/polyglot --emit-arm-trace "/tmp/arm/check-$n.tsv" \
+                check "$2" --lib io >/dev/null 2>&1 || true
+            fi' sh < /tmp/diag.lst
 
       # Same reason as the multi-module sweep above: `coverage remap` is a whole subcommand plus four
       # report readers and writers that `build` never reaches, so without this sweep it reads as dead
@@ -324,6 +333,7 @@ jobs:
       # whether the server ingests and renders a report whose source file is a .json.
       - name: Plugin arm coverage (trace -> lcov)
         run: |
+          cat /tmp/arm/*.tsv > /tmp/arm-trace.tsv
           pwsh -NoProfile -File scripts/arm-trace-to-lcov.ps1 \
             -Trace /tmp/arm-trace.tsv -OutDir coverage/plugins
 
