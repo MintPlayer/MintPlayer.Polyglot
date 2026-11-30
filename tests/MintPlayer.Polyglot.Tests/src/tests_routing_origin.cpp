@@ -338,14 +338,14 @@ void run_routing_origin() {
 
         // P43 D13: a package-marker target (Python) — its shared directory (`out/`, the rules' common folder) is the
         // top package, and every folder from each output up to it gets one `__init__.py`, listed once.
-        cli::PgConfig py;
-        py.found = true;
-        py.dir = proj;
-        py.include.push_back({"main.pg", {"python"}, "out/app/%(Filename)"});
-        py.include.push_back({"lib/*.pg", {"python"}, "out/lib/%(Filename)"});
+        cli::PgConfig pyCfg;
+        pyCfg.found = true;
+        pyCfg.dir = proj;
+        pyCfg.include.push_back({"main.pg", {"python"}, "out/app/%(Filename)"});
+        pyCfg.include.push_back({"lib/*.pg", {"python"}, "out/lib/%(Filename)"});
         std::vector<fs::path> markers;
-        const bool pyOk = cli::resolveClosureOutputs(py, false, proj / "main.pg", fake, "python", ".py", proj, outs, err,
-                                                     true, "__init__", &markers);
+        const bool pyOk = cli::resolveClosureOutputs(pyCfg, false, proj / "main.pg", fake, "python", ".py", proj, outs,
+                                                     err, true, "__init__", &markers);
         std::set<fs::path> got;
         for (const auto& m : markers) got.insert(fs::absolute(m).lexically_normal());
         const std::set<fs::path> want{proj / "out/__init__.py", proj / "out/app/__init__.py", proj / "out/lib/__init__.py"};
@@ -353,7 +353,7 @@ void run_routing_origin() {
               "P43 D13: one __init__.py in every folder from each output up to the shared directory (" + err + ")");
 
         // ...an output above it is refused (a relative import cannot climb out of the top package)...
-        cli::PgConfig above = py;
+        cli::PgConfig above = pyCfg;
         above.sharedOutput = "out/app";
         markers.clear();
         check(!cli::resolveClosureOutputs(above, false, proj / "main.pg", fake, "python", ".py", proj, outs, err, true,
@@ -364,7 +364,7 @@ void run_routing_origin() {
         // ...and no source file may take the marker's own stem.
         EmitResult initMod = fake;
         initMod.modules[0] = {"__init__", "code", (proj / "lib/__init__.pg").string()};
-        check(!cli::resolveClosureOutputs(py, false, proj / "main.pg", initMod, "python", ".py", proj, outs, err, true,
+        check(!cli::resolveClosureOutputs(pyCfg, false, proj / "main.pg", initMod, "python", ".py", proj, outs, err, true,
                                           "__init__", &markers) &&
                   has(err, "package marker"),
               "P43 D13: a module named like the package marker is refused");
