@@ -666,12 +666,37 @@ the rest. The guard legs measure the result in CI; if a profile is needed again,
   errors (they miscompiled); TS enum `|` works; a match no arm fits throws `non-exhaustive match` on every
   target (C#, PHP threw other exceptions; Python took the last arm); TS/Python/PHP output gains
   `__polyglot_std_*` files.
+- **Built (2026-11-30).** Most of the SPEC, plugin-authoring and SPEC §11 text landed with the slice that built
+  each feature; this slice filled the rest:
+  - SPEC: the encodings row in §9, `Meta.member` on an inherited member in §4.7, extern indexers in §6.2;
+  - `plugin-authoring.md` §3.3 "The P42 bindings": `Bytes.*` and its unchecked primitives, the bit casts,
+    `<scalar>.__pgParse`, `i53`, enum casts (no key), `super`;
+  - both developer guides: `i53` and the bit casts, `super.`, LINQ / array methods → `std.sequences`, `Set` and
+    `Queue`, a binary-data and encodings section; a stale `init(…)` in each became `constructor(…)`;
+  - `docs/prd/PLAN.md`'s P42 entry, with release notes for `.pg` authors and plugin authors;
+  - CLAUDE.md.
+- **Settled while building it.** The release notes add two items the list above missed:
+  - `Set`, `Queue`, `Bytes`, `BinaryReader` and `BinaryWriter` became std names;
+  - a third-party plugin needs the `SuperCall`/`SuperMember` rules and a `checkInt` entry for `i53` to load.
+
+  The manifest schema stays 2. The `checkInt53` binding key this plan named does not exist: `i53` is a
+  `spec.checkInt` entry (slice 7).
 
 ## Slice 10 — end gate (CI)
 
 Push; `ci.yml` is the gate. Read failures with `--log-failed`; fix only that. If the new conformance
 programs push the `conformance` leg past ~4 minutes, shard it into two matrix legs (`-Shard 1/2`, `-Shard
 2/2` in `run-conformance.ps1`). That is the P41 D14 rule: parallelize, never drop a check.
+
+- **Settled while running it (2026-11-30).**
+  - `conformance` stayed at ~2.5 minutes, so it is not sharded.
+  - `coverage` sets the run's wall. It needed 174–300 s for the same work, depending on the runner; the
+    slice 8 head took 303 s in all. Splitting it into jobs would not help: an artifact round trip of the
+    instrumented build and a merge job cost more than they save. So the fixed costs were cut instead:
+    - the arm-trace fold moved from a per-record PowerShell loop to compiled C# (`scripts/arm-trace-fold.cs`),
+      ~35 s → ~2 s, byte-identical lcov;
+    - gcovr comes from pip (the same 5.0) instead of an `apt-get update`, ~15 s.
+  - No check was dropped.
 
 ---
 

@@ -44,29 +44,19 @@ if (-not (Test-Path -LiteralPath $Trace)) {
 
 # plugin -> line -> hit?  A sweep appends hundreds of invocations, so dedup and take the max: a line
 # seen as S by one invocation and H by another is covered.
-$plugins = @{}
-$records = 0
-
-foreach ($line in [System.IO.File]::ReadLines((Resolve-Path -LiteralPath $Trace))) {
-    if ([string]::IsNullOrWhiteSpace($line)) { continue }
-    $parts = $line.Split("`t")
-    if ($parts.Count -ne 3) {
-        Write-Error "malformed arm-trace record (expected 3 tab-separated fields): $line"
-        exit 2
-    }
-    $name = $parts[0]
-    $lineNo = [int]$parts[1]
-    $hit = $parts[2] -eq 'H'
-
-    if (-not $plugins.ContainsKey($name)) { $plugins[$name] = @{} }
-    $table = $plugins[$name]
-    if ($table.ContainsKey($lineNo)) {
-        if ($hit) { $table[$lineNo] = $true }
-    } else {
-        $table[$lineNo] = $hit
-    }
-    $records++
+# The fold is compiled C# (arm-trace-fold.cs): a sweep records ~4.5M lines, and a per-record PowerShell loop
+# took ~35 s of the coverage job's five minutes.
+if (-not ('PolyglotArmTraceFold' -as [type])) {
+    Add-Type -Path (Join-Path $PSScriptRoot 'arm-trace-fold.cs')
 }
+
+$fold = [PolyglotArmTraceFold]::Fold((Resolve-Path -LiteralPath $Trace).Path)
+if ($null -ne $fold.Malformed) {
+    Write-Error "malformed arm-trace record (expected 3 tab-separated fields): $($fold.Malformed)"
+    exit 2
+}
+$plugins = $fold.Plugins
+$records = $fold.Records
 
 if ($records -eq 0) {
     Write-Error "arm-trace file is empty: $Trace — the sweep produced no records"

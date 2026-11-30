@@ -226,7 +226,9 @@ jobs:
   # front-end AND the emitter/rule-interpreter paths accumulate .gcda. What this deliberately does NOT
   # measure: the plugin JSON templates — their instrument is the differential conformance suite.
   # Builds its OWN instrumented Debug binary (not the artifact above), so it runs in parallel with
-  # `build` rather than after it; ~4 min today, inside the wall on its own.
+  # `build` rather than after it. It is the run's critical path: 3–5 min depending on the runner (P42 measured
+  # 174–300 s for the same commit range), so its fixed costs are kept small — gcovr from pip, the arm-trace fold
+  # in compiled C# (scripts/arm-trace-fold.cs, ~35 s → ~2 s).
   coverage:
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -240,8 +242,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install toolchain (cmake, g++, gcovr)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq cmake g++ gcovr
+      # cmake and g++ come with the ubuntu-22.04 image; only gcovr is missing. pip instead of apt skips the
+      # ~15 s `apt-get update` on the job that sets the wall (P42 slice 10). 5.0 is the version jammy's apt
+      # shipped, so the report flags below (`--xml`, see that step) are unchanged.
+      - name: Install gcovr
+        run: sudo python3 -m pip install -q gcovr==5.0
 
       - name: Build (Debug, --coverage)
         run: |
