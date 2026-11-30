@@ -233,6 +233,10 @@ struct Expr {
     // literal of `MetaMember(...)` constructions). Only its `typeArgs` were spelled by the user: the D16 scope pass
     // judges those and nothing below, and the user-name checks skip the subtree (its `_pg_` locals are ours).
     bool synthesized = false;
+    // Cast (set by sema — P43 D1): a widening the arm join of an `if`/`match`/`??`/list literal inserted, so the arms
+    // agree on one type when the value has no slot. A slot the value then flows into converts each ORIGINAL arm on
+    // its own instead (checkConvert unwraps this cast first), so the join never refuses what the slot accepts.
+    bool armJoin = false;
 
     ExprPtr lhs;                // operand/object/left/callee/base/cond/scrutinee
     ExprPtr rhs;                // Binary/Range right | IfExpr then

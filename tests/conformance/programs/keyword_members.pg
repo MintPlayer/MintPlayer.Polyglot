@@ -12,6 +12,8 @@ class Door {
   fn use(): string => if this.open { "opened" } else { "closed" }
 }
 
+fn isOpen(m: Mode): bool => m == Mode.open
+
 union Shape {
   Circle(in: f64)
 }
@@ -22,7 +24,7 @@ fn main() {
   d.in = 40
   print(d.with(2))
   print(d.use())
-  print(Mode.open == Mode.open)
+  print(isOpen(Mode.open))
   let s = Circle(1.5)
   match s {
     Circle(r) => print(r)

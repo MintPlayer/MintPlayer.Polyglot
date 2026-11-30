@@ -370,9 +370,7 @@
         "else": {
           "fn": "wrap",
           "args": [
-            {
-              "get": "node.type"
-            },
+            { "case": { "when": [ [ { "eq": [ "node.typeNullable", "true" ] }, "" ] ], "else": { "get": "node.type" } } },
             {
               "tmpl": [
                 {
@@ -562,20 +560,53 @@
       }
     },
     "Cond": {
-      "tmpl": [
-        "(",
+      "fn": "wrap",
+      "args": [
         {
-          "emit": "node.cond"
+          "case": {
+            "when": [
+              [
+                {
+                  "or": [
+                    {
+                      "eq": [
+                        "node.type",
+                        "i53"
+                      ]
+                    },
+                    {
+                      "eq": [
+                        "node.typeNullable",
+                        "true"
+                      ]
+                    }
+                  ]
+                },
+                ""
+              ]
+            ],
+            "else": {
+              "get": "node.type"
+            }
+          }
         },
-        " ? ",
         {
-          "emit": "node.then"
-        },
-        " : ",
-        {
-          "emit": "node.els"
-        },
-        ")"
+          "tmpl": [
+            "(",
+            {
+              "emit": "node.cond"
+            },
+            " ? ",
+            {
+              "emit": "node.then"
+            },
+            " : ",
+            {
+              "emit": "node.els"
+            },
+            ")"
+          ]
+        }
       ]
     },
     "Tuple": {
@@ -1092,47 +1123,80 @@
           ]
         ],
         "else": {
-          "tmpl": [
-            {
-              "emitChild": "node.scrutinee",
-              "side": "recv"
-            },
-            " switch { ",
-            {
-              "map": "node.arms",
-              "sep": ", ",
-              "item": {
-                "tmpl": [
-                  {
-                    "call": "csMatchPat"
-                  },
-                  {
-                    "call": "csMatchGuard"
-                  },
-                  " => ",
-                  {
-                    "emit": "item.body"
-                  }
-                ]
-              }
-            },
+          "fn": "wrap",
+          "args": [
             {
               "case": {
                 "when": [
                   [
                     {
-                      "eq": [
-                        "node.hasCatchAll",
-                        "true"
+                      "or": [
+                        {
+                          "eq": [
+                            "node.type",
+                            "i53"
+                          ]
+                        },
+                        {
+                          "eq": [
+                            "node.typeNullable",
+                            "true"
+                          ]
+                        }
                       ]
                     },
                     ""
                   ]
                 ],
-                "else": ", _ => throw new global::System.Exception(\"non-exhaustive match\")"
+                "else": {
+                  "get": "node.type"
+                }
               }
             },
-            " }"
+            {
+              "tmpl": [
+                {
+                  "emitChild": "node.scrutinee",
+                  "side": "recv"
+                },
+                " switch { ",
+                {
+                  "map": "node.arms",
+                  "sep": ", ",
+                  "item": {
+                    "tmpl": [
+                      {
+                        "call": "csMatchPat"
+                      },
+                      {
+                        "call": "csMatchGuard"
+                      },
+                      " => ",
+                      {
+                        "emit": "item.body"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "case": {
+                    "when": [
+                      [
+                        {
+                          "eq": [
+                            "node.hasCatchAll",
+                            "true"
+                          ]
+                        },
+                        ""
+                      ]
+                    ],
+                    "else": ", _ => throw new global::System.Exception(\"non-exhaustive match\")"
+                  }
+                },
+                " }"
+              ]
+            }
           ]
         }
       }

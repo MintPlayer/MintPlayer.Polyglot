@@ -74,6 +74,9 @@ std::string superClassOf(const ir::Expr* e) {
 
 std::string IrExprCtx::get(const std::string& path) const {
     if (path == "node.type") return e_.type.name;
+    // P43 D2: `node.type` is the base name, so a rule that casts on it (`wrap`) must not cast a value that may be
+    // null — C#'s `(short)(x ?? y)` with a `short?` y throws when y is null.
+    if (path == "node.typeNullable") return e_.type.nullable ? "true" : "false";
     if (path == "node.op") {
         if (e_.kind == ir::ExprKind::Binary) return static_cast<const ir::Binary&>(e_).op;
         if (e_.kind == ir::ExprKind::Unary)  return static_cast<const ir::Unary&>(e_).op;

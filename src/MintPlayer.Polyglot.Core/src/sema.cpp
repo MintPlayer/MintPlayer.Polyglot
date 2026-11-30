@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -2856,7 +2857,7 @@ private:
         // spells as an array (C# `new int[]{…}`) instead of a List.
         if (target.kind == TypeRef::Kind::Named && (target.name == "List" || target.name == "Array") &&
             !target.args.empty() && slot->kind == ExprKind::ListLit) {
-            for (auto& el : slot->args) checkConvert(el, target.args[0], ctx);
+            for (auto& el : slot->args) { unwrapArmJoin(el); checkConvert(el, target.args[0], ctx); } // P43 D1
             slot->type = target;
             return;
         }
@@ -2871,15 +2872,21 @@ private:
         // P40 review r5 item 18: a `match` / `if` value flows into the slot ARM BY ARM — each arm is converted
         // (widened, null-checked, type-checked) on its own, as a `return` in each branch would be. Judging only
         // the joined type let a mismatched or nullable arm through (`match k { 1 => "one", _ => 2 }` into i32).
+        // P43 D1: the slot judges the ORIGINAL arms — a widening the slot-less arm join inserted is unwrapped first —
+        // and the value then has the slot's type, so a target that casts a conditional on its type (C#'s narrow ints,
+        // D2) sees `i16`, not the `i32` of its literal arms.
         if (slot->kind == ExprKind::Match) {
             bool any = false;
             for (auto& arm : slot->arms)
-                if (!arm.bodyIsBlock && arm.body) { checkConvert(arm.body, target, ctx); any = true; }
-            if (any) return;
+                if (!arm.bodyIsBlock && arm.body) { unwrapArmJoin(arm.body); checkConvert(arm.body, target, ctx); any = true; }
+            if (any) { restampConverted(*slot, target); return; }
         }
         if (slot->kind == ExprKind::IfExpr && slot->rhs && slot->extra) {
+            unwrapArmJoin(slot->rhs);
+            unwrapArmJoin(slot->extra);
             checkConvert(slot->rhs, target, ctx);
             checkConvert(slot->extra, target, ctx);
+            restampConverted(*slot, target);
             return;
         }
         instantiateBareCases(slot, target); // a contextually-typed bare union case (`None`) takes `target`
@@ -2900,41 +2907,7 @@ private:
                 return;
             }
         }
-        // G3 (wave 2): an UNSUFFIXED integer literal flowing into an i64/u64 slot is retyped to the slot's
-        // width — the literal IS a 64-bit value, so targets with a distinct 64-bit literal spelling emit it
-        // exactly (TS `9007199254740993n`, C# `…L`). The widening-CAST path would instead emit a runtime
-        // conversion of an already-parsed narrower value (TS `BigInt(9007199254740993)` rounds through an
-        // f64 before BigInt ever sees it — a silent §3.C violation). Negative literals arrive as unary
-        // minus over an IntLit; retype through the minus. A suffixed literal (`5i32`) keeps its width.
-        if (target.kind == TypeRef::Kind::Named && (target.name == "i64" || target.name == "u64")) {
-            Expr* lit = nullptr;
-            if (slot->kind == ExprKind::IntLit) lit = slot.get();
-            else if (slot->kind == ExprKind::Unary && slot->text == "-" && slot->lhs &&
-                     slot->lhs->kind == ExprKind::IntLit && target.name == "i64")
-                lit = slot->lhs.get();
-            if (lit && lit->text.find_first_of("iu") == std::string::npos &&
-                (literalFits64(lit->text, target.name == "u64") ||
-                 (lit != slot.get() && literalMagnitude(lit->text) == 9223372036854775808ull))) { // r4: -2^63
-                lit->type = target;
-                slot->type = target;
-                return;
-            }
-        }
-        // P42 R7: likewise into an i53 slot, when the literal is inside ±(2^53−1): it is that i53 value (C# `…L`),
-        // not an i32 widened at run time, and a literal past 2^31 is no i32 at all. One outside is intLiteralFits's.
-        if (target.kind == TypeRef::Kind::Named && !target.nullable && isCheckedIntName(target.name)) {
-            Expr* lit = slot->kind == ExprKind::IntLit ? slot.get()
-                        : slot->kind == ExprKind::Unary && slot->text == "-" && slot->lhs &&
-                                  slot->lhs->kind == ExprKind::IntLit
-                            ? slot->lhs.get()
-                            : nullptr;
-            if (lit && lit->text.find_first_of("iu") == std::string::npos &&
-                literalMagnitude(lit->text) <= intMaxPos(target.name)) {
-                lit->type = target;
-                slot->type = target;
-                return;
-            }
-        }
+        if (retypeIntLiteral(slot, target)) return;
         if (!intLiteralFits(*slot, target, ctx)) return;
         TypeRef from = slot->type;
         // P40 review r4 item 14: a value that may be null flowing into a slot that may not — `fn f(x: i32?): i32
@@ -3050,8 +3023,134 @@ private:
     // P40 review r4 (part 2): an unsuffixed integer literal (optionally negated) is typed i32, so one outside the
     // range of the ≤32-bit integer slot it flows into (`let v: i32 = 2147483648`, `x: i32 = 2147483648`) was
     // accepted — C# then typed it `uint` (CS0266) while TS/Python/PHP held the out-of-range value. Refused here.
+    // ---- P43 D1: contextual literal typing ----------------------------------------------------------------------------
+
+    // The unsuffixed integer literal `e` is, possibly under one unary minus (`neg`); nullptr when `e` is none.
+    static Expr* unsuffixedIntLit(Expr& e, bool& neg) {
+        neg = false;
+        Expr* lit = &e;
+        if (lit->kind == ExprKind::Unary && lit->text == "-" && lit->lhs && lit->lhs->kind == ExprKind::IntLit) {
+            neg = true;
+            lit = lit->lhs.get();
+        }
+        if (lit->kind != ExprKind::IntLit || lit->text.find_first_of("iu") != std::string::npos) return nullptr;
+        return lit;
+    }
+    // Does that literal's value (negated when `neg`) lie in the integer type `n`?
+    static bool unsuffixedFits(const Expr& lit, bool neg, const std::string& n) {
+        if (n == "i64" || n == "u64") // r4: -2^63 is an i64 although 2^63 is not
+            return neg ? n == "i64" && (literalFits64(lit.text, false) ||
+                                        literalMagnitude(lit.text) == 9223372036854775808ull)
+                       : literalFits64(lit.text, n == "u64");
+        if (!isSignedInt(n) && !isUnsignedInt(n)) return false;
+        const unsigned long long mag = literalMagnitude(lit.text);
+        return neg ? mag <= intMaxNeg(n) : mag <= intMaxPos(n);
+    }
+
+    // An unsuffixed integer literal (optionally negated) takes the integer type of the slot it flows into when its
+    // value fits: it IS a value of that type, so each target spells it as one (TS `0n` for an i64, C# `1L`), never a
+    // run-time conversion of an i32 (TS `BigInt(9007199254740993)` rounds through an f64 first — G3). `let x: i16 = 5`
+    // needs no suffix. A nullable slot types the literal with its base. A literal that does not fit is left alone
+    // (intLiteralFits reports it); a suffixed literal keeps its own type. Generalizes G3 (i64/u64) and P42 R7 (i53).
+    bool retypeIntLiteral(ExprPtr& slot, const TypeRef& target) {
+        if (!slot || target.kind != TypeRef::Kind::Named || !target.args.empty()) return false;
+        if (!isSignedInt(target.name) && !isUnsignedInt(target.name)) return false;
+        bool neg = false;
+        Expr* lit = unsuffixedIntLit(*slot, neg);
+        if (!lit || !unsuffixedFits(*lit, neg, target.name)) return false;
+        TypeRef base = target;
+        base.nullable = false;
+        lit->type = base;
+        slot->type = base;
+        return true;
+    }
+
+    // The least numeric type both `a` and `b` widen to without loss (isLosslessWiden), if any: `i16`+`i32` → `i32`,
+    // `i32`+`u32` → `i64`, `i32`+`f32` → `f64`; `i64`+`u64` and `i64`+`f64` have none. Every pair with a common type
+    // has one among the pair itself and these four (u16/u32/u64 are reached only by a direct widening).
+    static std::optional<TypeRef> joinNumeric(const TypeRef& a, const TypeRef& b) {
+        if (a.name == b.name || isLosslessWiden(b, a)) return a;
+        if (isLosslessWiden(a, b)) return b;
+        for (const char* c : {"i16", "i32", "i64", "f64"}) {
+            TypeRef t = tNamed(c);
+            if (isLosslessWiden(a, t) && isLosslessWiden(b, t)) return t;
+        }
+        return std::nullopt;
+    }
+
+    // A widening cast the arm join inserted is removed again, so a slot converts the arm as written.
+    static void unwrapArmJoin(ExprPtr& arm) {
+        while (arm && arm->kind == ExprKind::Cast && arm->armJoin && arm->lhs) arm = std::move(arm->lhs);
+    }
+
+    // After a slot converted each arm of an `if`/`match`, the value has the slot's numeric type — nullable only when
+    // an arm may still be null (a `null` arm into an `i16?` slot), so C# casts `(c ? 1 : 0)` to `short` (D2) but
+    // leaves `(c ? 1 : null)` to its target typing.
+    static void restampConverted(Expr& e, const TypeRef& target) {
+        TypeRef base = target;
+        base.nullable = false;
+        if (!isNumericTypeName(base)) return;
+        bool nullable = false;
+        auto armNullable = [&](const ExprPtr& a) { if (a && a->type.nullable) nullable = true; };
+        if (e.kind == ExprKind::IfExpr) { armNullable(e.rhs); armNullable(e.extra); }
+        else for (const auto& arm : e.arms) if (!arm.bodyIsBlock) armNullable(arm.body);
+        base.nullable = nullable && target.nullable;
+        e.type = base;
+    }
+
+    // P43 D1: the numeric arms of an `if`, a `match`, a native `??` and a slot-less list literal agree on one type.
+    // Typed arms join to their least lossless common type (joinNumeric); with none it is an error. An unsuffixed
+    // literal arm takes the joined type when it fits it, and otherwise joins as the `i32` it is. A non-null typed arm
+    // narrower than the join is widened by an `armJoin` cast, which a slot the value flows into unwraps again. A
+    // nullable typed arm is not widened (no target casts a maybe-null number alike: TS `BigInt(null)` throws), and an
+    // arm that is not numeric leaves the whole join to the existing rules. Returns the join (non-null), or nothing when
+    // no numeric join applies — only literal arms, which keep `i32` until a slot types them, or a non-numeric arm.
+    std::optional<TypeRef> unifyArms(const std::vector<ExprPtr*>& arms, const std::string& what) {
+        std::vector<ExprPtr*> lits, typed;
+        for (ExprPtr* a : arms) {
+            if (!a || !*a || (*a)->kind == ExprKind::NullLit) continue;
+            bool neg = false;
+            if (unsuffixedIntLit(**a, neg)) { lits.push_back(a); continue; }
+            TypeRef base = (*a)->type;
+            base.nullable = false;
+            if (!isNumericTypeName(base)) return std::nullopt;
+            typed.push_back(a);
+        }
+        if (typed.empty()) return std::nullopt;
+        TypeRef j = typed.front()->get()->type;
+        j.nullable = false;
+        auto widen = [&](const TypeRef& with, const Expr& at) {
+            if (auto n = joinNumeric(j, with)) { j = *n; return true; }
+            diags_.error(at.pos, "the " + what + " have types '" + j.name + "' and '" + with.name + "', and no type holds "
+                                 "both without loss; cast one of them explicitly (e.g. '(" + j.name + ")')");
+            return false;
+        };
+        for (std::size_t i = 1; i < typed.size(); ++i) {
+            TypeRef base = (*typed[i])->type;
+            base.nullable = false;
+            if (!widen(base, **typed[i])) return std::nullopt;
+        }
+        for (ExprPtr* a : lits) {
+            bool neg = false;
+            const Expr* lit = unsuffixedIntLit(**a, neg);
+            const bool fits = isFloatName(j.name) ? isLosslessWiden(tNamed("i32"), j) : unsuffixedFits(*lit, neg, j.name);
+            if (!fits && !widen(tNamed("i32"), **a)) return std::nullopt;
+        }
+        for (ExprPtr* a : lits)
+            if (!retypeIntLiteral(*a, j) && isLosslessWiden((*a)->type, j)) { coerce(*a, j); (*a)->armJoin = true; }
+        for (ExprPtr* a : typed) {
+            TypeRef base = (*a)->type;
+            base.nullable = false;
+            if (base.name == j.name || (*a)->type.nullable) continue;
+            coerce(*a, j);
+            (*a)->armJoin = true;
+        }
+        return j;
+    }
+
     bool intLiteralFits(const Expr& slot, const TypeRef& target, const std::string& ctx) {
-        if (target.kind != TypeRef::Kind::Named || target.nullable) return true;
+        // P43: a nullable slot holds its base type's range too (`let x: u8? = 300` was accepted; C# CS0266).
+        if (target.kind != TypeRef::Kind::Named) return true;
         const bool sgn = isSignedInt(target.name), uns = isUnsignedInt(target.name);
         const int w = numWidth(target.name);
         // (P42 R7: an i53 slot too — its literal adoption, in checkConvert, takes only a literal that fits.)
@@ -4614,6 +4713,14 @@ private:
             case ExprKind::ListLit:   { // `[a, b, …]` -> List<T>, T inferred from the first element
                 TypeRef elem = tUnknown();
                 for (auto& a : e.args) { TypeRef t = checkExpr(*a); if (elem.name.empty() && t.kind == TypeRef::Kind::Named) elem = t; }
+                // P43 D1: numeric elements agree on one type — `[1, big]` with an `i64` big is a `List<i64>` whose
+                // `1` is an i64 literal, not a `List<i32>` holding a bigint. A slot types the elements on its own.
+                std::vector<ExprPtr*> elems;
+                for (auto& a : e.args) elems.push_back(&a);
+                if (auto j = unifyArms(elems, "elements of this list literal")) {
+                    elem = *j;
+                    for (const auto& a : e.args) if (a->type.nullable) elem.nullable = true;
+                }
                 TypeRef list; list.kind = TypeRef::Kind::Named; list.name = "List"; list.args.push_back(elem);
                 return list;
             }
@@ -4643,6 +4750,13 @@ private:
                 narrow(whenFalse, saves);
                 TypeRef f = checkExpr(*e.extra);
                 restoreNarrow(saves);
+                // P43 D1 (#89): numeric arms agree on one type — `if c { 256 } else { color }` with an `i16` color is
+                // an `i16`, `if c { a16 } else { b32 }` an `i32`.
+                if (auto j = unifyArms({&e.rhs, &e.extra}, "arms of this 'if'")) {
+                    TypeRef r = *j;
+                    r.nullable = e.rhs->type.nullable || e.extra->type.nullable;
+                    return r;
+                }
                 // P40 A4 (S7 hole): a `null` branch makes the expression nullable — `if c { 1 } else { null }`
                 // is `i32?`, not `i32` (the type comes from the non-null branch).
                 if (t.kind == TypeRef::Kind::Named && t.name.empty() && t.nullable) { t = f; t.nullable = true; }
@@ -5255,6 +5369,15 @@ private:
                                     "here, so the fallback is never used — remove the '??'");
             TypeRef res = lt; res.nullable = false; // native nullable: the left's type, made non-nullable
             if (res.name.empty() && res.kind == TypeRef::Kind::Named) res = rt;
+            // P43 #97 (D1): a fallback to a number converts to the left side's type, as the Option branch above does —
+            // `handle ?? 0` on an `i64?` is `0n` on TS (it was a number, and BigInt.asIntN threw), `small ?? -1` on an
+            // `i16?` is an i16, and a wider fallback (`small ?? big32`) needs a cast instead of typing as `i16`. The
+            // slot is nullable when the fallback is, so `a ?? b ?? 0` chains through a nullable `b`.
+            if (isNumericTypeName(res)) {
+                TypeRef slotTy = res;
+                slotTy.nullable = rt.nullable;
+                checkConvert(e.rhs, slotTy, "'??' fallback");
+            }
             // …unless the fallback may itself be null: `a ?? b ?? 0` chains through a nullable `b` (P40 review r3)
             if (rt.nullable) res.nullable = true;
             return res;
@@ -6451,6 +6574,7 @@ private:
         std::unordered_set<std::string> covered;
         std::unordered_map<long long, std::string> coveredBy; // an enum value -> the first arm's case name
         TypeRef result = tUnknown();
+        std::vector<ExprPtr*> armBodies; // P43 D1: the value arms, joined after the loop
 
         for (auto& arm : e.arms) {
             pushScope();
@@ -6468,6 +6592,7 @@ private:
             }
             else if (arm.body) result = joinArmType(result, checkExpr(*arm.body));
             popScope();
+            armBodies.push_back(arm.bodyIsBlock ? nullptr : &arm.body);
 
             // Only unguarded arms contribute to exhaustiveness (a guard may fail at run time).
             if (arm.guard) continue;
@@ -6502,6 +6627,12 @@ private:
             for (const auto& c : *enumCases)
                 if (coveredBy.count(enumCaseValue(st.name, c))) covered.insert(c);
         if (!catchAll) reportNonExhaustive(e.pos, st, unionCases, enumCases, covered, coveredTrue, coveredFalse);
+        // P43 D1: numeric arms agree on one type (a slot-less `match k { 1 => 1, _ => big }` is an i64 whose `1` is one).
+        if (auto j = unifyArms(armBodies, "arms of this 'match'")) {
+            const bool nullable = result.nullable;
+            result = *j;
+            result.nullable = nullable;
+        }
         return result;
     }
     long long enumCaseValue(const std::string& en, const std::string& c) const {

@@ -138,6 +138,54 @@ void slice3BindingsOnly() {
           "P43 #99: a case's diagnostic is reported at the case's own line");
 }
 
+void slice4LiteralTyping() {
+    // #89 shape 1: C# casts a narrow-int conditional as a whole (its natural type is int: CS0266).
+    EmitResult s1 = compile("fn bitAsShort(c: bool): i16 => if c { 1i16 } else { 0i16 }\n", findTarget("csharp"));
+    check(s1.ok && has(s1.code, "(short)((c ? 1 : 0))"),
+          "P43 #89: C# casts an i16 conditional to short (" + firstErr(s1) + ")");
+    // Unsuffixed literal arms take the slot's type, and the conditional is then the slot's type.
+    EmitResult s1b = compile("fn bitAsByte(c: bool): u8 => if c { 1 } else { 0 }\n", findTarget("csharp"));
+    check(s1b.ok && has(s1b.code, "(byte)((c ? 1 : 0))"), "P43 D1: unsuffixed arms into a u8 slot; C# casts to byte");
+    EmitResult sw = compile("fn f(c: bool): u16 => match c { true => 65535, false => 0 }\n", findTarget("csharp"));
+    check(sw.ok && has(sw.code, "(ushort)(c switch"), "P43 D2: C# casts a narrow-int switch expression as a whole");
+    // #89 shape 2: an `if` of an i16 literal and an i16 local, as an argument.
+    EmitResult s2 = compile("fn fromIndex(i: i16): i32 => (i32)i\n"
+                            "fn g(color: i16): i32 => fromIndex(if color > 256i16 { 256i16 } else { color })\n",
+                            findTarget("csharp"));
+    check(s2.ok && has(s2.code, "fromIndex((short)((") && has(s2.code, " ? 256 : color))"),
+          "P43 #89: an i16 conditional as an argument is cast to short (" + firstErr(s2) + ")");
+    // A nullable conditional is never cast (C# target-types `c ? 1 : null`).
+    EmitResult nul = compile("fn f(c: bool): i16? => if c { 1 } else { null }\n", findTarget("csharp"));
+    check(nul.ok && !has(nul.code, "(short)("), "P43 D2: a nullable narrow conditional is not cast");
+    // A plain literal into a narrow slot needs no suffix any more.
+    EmitResult plain = compile("fn f(): i16 {\n  let x: i16 = 5\n  return x\n}\n", findTarget("csharp"));
+    check(plain.ok, "P43 D1: `let x: i16 = 5` compiles (" + firstErr(plain) + ")");
+    EmitResult over = compile("fn f(): u8? => 300\n", findTarget("csharp"));
+    check(!over.ok && has(firstErr(over), "the integer literal 300 does not fit 'u8'"),
+          "P43: a literal out of a nullable slot's range is refused (" + firstErr(over) + ")");
+    // #97: the fallback of `??` on an i64? is an i64 literal on TS.
+    EmitResult p97 = compile("fn pick(h: i64?): i64 => h ?? 0\nfn pickD(h: i64?): i64 => h ?? -1\n",
+                             findTarget("typescript"));
+    check(p97.ok && has(p97.code, "?? 0n") && !has(p97.code, "?? 0)") && !has(p97.code, "(-1 | 0)"),
+          "P43 #97: TS spells the i64 fallbacks as bigint literals (" + firstErr(p97) + ")");
+    EmitResult wider = compile("fn f(a: i16?, b: i32): i16 => a ?? b\n", findTarget("csharp"));
+    check(!wider.ok && has(firstErr(wider), "cannot implicitly convert i32 to i16 ('??' fallback)"),
+          "P43 #97: a fallback wider than the left side needs a cast (" + firstErr(wider) + ")");
+    // Mixed widths widen losslessly; the slot judges the original arms (an f64 slot takes an i32 and a u32 arm).
+    EmitResult mixed = compile("fn f(c: bool, a: i32, b: u32): f64 => if c { a } else { b }\n", findTarget("csharp"));
+    check(mixed.ok, "P43 D1: a slot converts the original arms, not the i64 join (" + firstErr(mixed) + ")");
+    EmitResult join = compile("fn f(c: bool, a: i32, b: i64): i64 {\n  let m = if c { a } else { b }\n  return m\n}\n",
+                              findTarget("typescript"));
+    check(join.ok && has(join.code, "BigInt(a)"), "P43 D1: a slot-less i32/i64 join widens the i32 arm (TS BigInt)");
+    EmitResult none = compile("fn f(c: bool, a: i64, b: u64): bool {\n  let m = if c { a } else { b }\n  return m == m\n}\n",
+                              findTarget("csharp"));
+    check(!none.ok && has(firstErr(none), "have types 'i64' and 'u64', and no type holds both without loss"),
+          "P43 D1: i64 and u64 arms have no common type (" + firstErr(none) + ")");
+    // A slot-less list and match take the join; their literals become i64 literals.
+    EmitResult lst = compile("fn f(big: i64): i64 {\n  let xs = [1, big]\n  return xs[0]\n}\n", findTarget("typescript"));
+    check(lst.ok && has(lst.code, "[1n, big]"), "P43 D1: `[1, big]` is a List<i64> of i64 literals on TS");
+}
+
 } // namespace
 
 void run_p43() {
@@ -150,4 +198,6 @@ void run_p43() {
     slice2CastsAndNames();
     // ---- Slice 3: runtime globals checked against bindings only (#99, D5) ----------------------------------------
     slice3BindingsOnly();
+    // ---- Slice 4: contextual literal typing, C# narrow conditionals (#89, #97, D1, D2) ---------------------------
+    slice4LiteralTyping();
 }

@@ -5,6 +5,8 @@ import "std.io"
 
 enum GroupCodeValueType { None = 0, String = 1, Point3D = 2 }
 
+fn isString(t: GroupCodeValueType): bool => t == GroupCodeValueType.String
+
 record Vec(Math: i32, Exception: i32)
 
 class Box {
@@ -13,7 +15,7 @@ class Box {
 }
 
 fn main() {
-  print(GroupCodeValueType.String == GroupCodeValueType.String)
+  print(isString(GroupCodeValueType.String))
   let v = Vec(1, 2)
   print(v.Math + v.Exception)
   print(Box().Array())

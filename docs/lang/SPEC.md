@@ -877,10 +877,18 @@ differently:
   finite number (`-1e400`, an overflowing product, an `f32` product beyond single precision such as `3.0e38f * 10.0f`)
   is refused — no target can spell it as a constant. A call or
   any other expression is refused — C# and PHP accept only constants there, and Python evaluates a default once.
-- **Integer literal range** — an unsuffixed integer literal (optionally negated) is an `i32` unless it flows into
-  a 64-bit slot; one outside the range of the ≤32-bit integer slot it flows into, or of `i32` when it initializes
-  an un-annotated local, is refused (`let v: i32 = 2147483648` — C# typed it `uint`). Suffix it (`2147483648i64`).
-  The i64 minimum `-9223372036854775808` is a valid i64 literal on every target (PHP spells it `PHP_INT_MIN`).
+- **Integer literals take their context's type** (P43 D1) — an unsuffixed integer literal (optionally negated) takes
+  the integer type of the slot it flows into when its value fits (`let x: i16 = 5`, `fn f(): u8 => 255`, `h ?? 0`
+  on an `i64?` is the i64 `0`), and is an `i32` where nothing types it. The context also includes the other arms
+  of an `if`/`match`, the left side of a native `??` (the fallback converts to its type, so `small ?? big` with a
+  wider `big` needs a cast) and the sibling elements of a list literal: in `if c { 256 } else { color }` with an
+  `i16` color the `256` is an `i16`. Numeric arms of different widths widen losslessly to one type (`i16` with
+  `i32` is `i32`, `i32` with `u32` is `i64`); two with no lossless common type (`i64` with `u64`) are an error. A
+  slot the value flows into still converts each arm on its own. A suffixed literal (`5i32`) keeps its type.
+- **Integer literal range** — a literal outside the range of the integer slot it flows into (nullable or not), or
+  of `i32` when it initializes an un-annotated local, is refused (`let v: i32 = 2147483648` — C# typed it
+  `uint`). Suffix it (`2147483648i64`). The i64 minimum `-9223372036854775808` is a valid i64 literal on every
+  target (PHP spells it `PHP_INT_MIN`).
 - **Warnings-as-errors shapes** — a constant `if`/`while` condition (`if true`, `while 1 == 1`, and any condition
   built only from literals, operators and casts that C# folds: `if 1 + 1 == 3`, `if "a" == "a"`; `while true`
   itself is the infinite loop), a self-assignment `x = x`, `== null` on a non-nullable number, bool, char or

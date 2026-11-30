@@ -252,6 +252,7 @@ $cases = [ordered]@{
     "i53_bitwise.pg"                 = @("'&' is not supported on 'i53', a checked integer type", "cast to 'i64' or 'u64' for bit operations")
     # --- P43 (issues #85–#99) ---
     "reserved_word_param.pg"         = @("expected a parameter name, but 'actual' is a reserved word")
+    "if_arms_no_common_type.pg"      = @("the arms of this 'if' have types 'i64' and 'u64', and no type holds both without loss")
 }
 
 foreach ($fx in $cases.Keys) {

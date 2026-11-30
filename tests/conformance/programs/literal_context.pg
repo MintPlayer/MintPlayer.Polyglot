@@ -1,0 +1,53 @@
+// P43 D1/D2 (#89, #97): an unsuffixed integer literal takes the type of its context — a slot, the other arms of an
+// `if`/`match`, the left side of `??`, the sibling elements of a list literal — and numeric arms of different widths
+// widen losslessly to one type. C# casts a narrow-int conditional as a whole (`(short)(c ? 1 : 0)`), and TS spells an
+// i64 fallback `0n` (it was the number 0, so BigInt.asIntN threw).
+import "std.io"
+
+fn bitAsShort(c: bool): i16 => if c { 1i16 } else { 0i16 }
+fn bitAsByte(c: bool): u8 => if c { 1 } else { 0 }
+fn bitAsSByte(c: bool): i8 => if c { -1 } else { 1 }
+fn bitAsUShort(c: bool): u16 => match c { true => 65535, false => 0 }
+
+fn fromIndex(index: i16): i32 => (i32)index * 2
+fn clampColor(color: i16): i32 => fromIndex(if color > 256i16 { 256i16 } else { color })
+
+fn pick(handle: i64?): i64 {
+  let key = handle ?? 0
+  return key + 1
+}
+fn pickDefault(handle: i64? = null): i64 => handle ?? -1
+fn small(v: i16?): i16 => v ?? 0i16
+fn smallLit(v: i16?): i16 => v ?? 7
+
+fn widen(c: bool, a: i16, b: i32): i32 {
+  let m = if c { a } else { b }
+  return m
+}
+
+fn pickBig(k: i32, big: i64): i64 {
+  let m = match k { 1 => 1, _ => big }
+  return m
+}
+
+fn main() {
+  print(bitAsShort(true))
+  print(bitAsShort(false))
+  print(bitAsByte(true))
+  print(bitAsSByte(true))
+  print(bitAsUShort(true))
+  print(clampColor(300i16))
+  print(clampColor(7i16))
+  print(pick(null))
+  print(pick(41))
+  print(pickDefault())
+  print(small(null))
+  print(smallLit(null))
+  print(widen(true, 5i16, 70000))
+  print(widen(false, 5i16, 70000))
+  let big: i64 = 9007199254740993
+  print(pickBig(1, big))
+  print(pickBig(2, big))
+  let xs = [1, big]
+  print(xs[0] + xs[1])
+}

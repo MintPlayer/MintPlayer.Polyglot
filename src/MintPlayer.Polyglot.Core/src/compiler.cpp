@@ -2128,7 +2128,12 @@ std::unordered_set<std::string> exportsOf(const CompilationUnit& mod) {
     for (const auto& c : mod.classes)    exports.insert(c.name);
     for (const auto& r : mod.records)    exports.insert(r.name);
     for (const auto& e : mod.enums)      exports.insert(e.name);
-    for (const auto& u : mod.unions)     exports.insert(u.name);
+    // P43 #95/#98: a union's cases are its module's exports too (`import { Kind, Small } from "./kinds"`). Only the
+    // first import statement of a module used to be validated, so this held for a re-import only.
+    for (const auto& u : mod.unions) {
+        exports.insert(u.name);
+        for (const auto& c : u.cases) exports.insert(c.name);
+    }
     for (const auto& i : mod.interfaces) exports.insert(i.name);
     for (const auto& v : mod.values)     exports.insert(v.name);
     for (const auto& f : mod.functions)  exports.insert(f.name);
