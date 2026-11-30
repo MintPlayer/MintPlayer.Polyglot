@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,6 +35,7 @@
 #include "mintplayer/polyglot/backend.hpp"
 #include "mintplayer/polyglot/capability.hpp"
 #include "mintplayer/polyglot/json.hpp"
+#include "mintplayer/polyglot/parse_cache.hpp"
 #include "mintplayer/polyglot/sourcemap.hpp"
 #include "mintplayer/polyglot/polyglot.hpp"
 
@@ -67,7 +69,7 @@ void printUsage() {
         << "  polyglot --version\n"
         << "  polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>] [--root <dir>]\n"
         << "                            [--lib <a,b>] [--target-option <target>.<name>=<value>]\n"
-        << "                            [--origin-info] [--check] [--watch]\n"
+        << "                            [--origin-info] [--check] [--watch] [--timings]\n"
         << "                            [--record <file>] [--depfile <file>]\n"
         << "                            [--outputs-list <file>] [--adopt] [--build-owned <dir>]\n"
         << "  polyglot fmt <input.pg>\n"
@@ -112,6 +114,8 @@ void printUsage() {
         << "         \"targetOptions\" (project level or per include rule). Repeatable.\n"
         << "         --watch rebuilds whenever the input, an imported .pg, or pgconfig.json changes\n"
         << "         (a failed rebuild keeps watching and never touches the last good outputs).\n"
+        << "         --timings prints, after the build, the time each compile phase took over every\n"
+        << "         root and target (link, sema, scope check, target checks, lower, emit, other).\n"
         << "  fmt    Re-prints <input.pg> as canonical Polyglot to stdout (the round-trip printer).\n"
         << "  check  Reports parse/type diagnostics without emitting. --json prints a machine-readable\n"
         << "         array (line/col/severity/message) for editor tooling.\n"
@@ -1392,7 +1396,42 @@ int reconcileOutputs(RunState& run, const fs::path& recordPath, bool defaultReco
     return rc;
 }
 
+int runBuildCommand(const std::vector<std::string>& args);
+
+// P43 S1: `build --timings` prints, after the build, the wall-clock totals of each compile phase over every compile
+// the build ran (every root, every target), and the rest of the build ("other": config, resolution, file writes).
 int runBuild(const std::vector<std::string>& args) {
+    std::vector<std::string> rest;
+    bool timings = false;
+    for (const auto& a : args) {
+        if (a == "--timings") timings = true;
+        else rest.push_back(a);
+    }
+    if (!timings) return runBuildCommand(args);
+    enablePhaseTimings(true);
+    const auto start = std::chrono::steady_clock::now();
+    const int rc = runBuildCommand(rest);
+    const double total = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    enablePhaseTimings(false);
+    double phases = 0;
+    std::ostringstream table;
+    table.setf(std::ios::fixed);
+    table.precision(3);
+    for (const auto& p : phaseTimings()) {
+        phases += p.seconds;
+        table << "polyglot: timings: " << p.phase << " " << p.seconds << " s (" << p.count << "x, "
+              << (total > 0 ? 100.0 * p.seconds / total : 0.0) << " %)\n";
+    }
+    const double other = total > phases ? total - phases : 0.0;
+    table << "polyglot: timings: other " << other << " s (" << (total > 0 ? 100.0 * other / total : 0.0) << " %)\n";
+    const ParseCacheStats pcs = parseCacheStats();
+    table << "polyglot: timings: total " << total << " s; parse cache " << pcs.hits << " hits, " << pcs.misses
+          << " misses, " << pcs.entries << " entries\n";
+    std::cout << table.str();
+    return rc;
+}
+
+int runBuildCommand(const std::vector<std::string>& args) {
     std::vector<fs::path> inputs; // one or more .pg files (a multi-file project passes them all — §4.5)
     BuildOpts o;
     int targetFlags = 0;

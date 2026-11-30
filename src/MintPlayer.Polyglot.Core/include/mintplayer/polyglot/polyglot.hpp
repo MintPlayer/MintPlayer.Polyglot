@@ -275,4 +275,26 @@ AnalysisResult analyze(const std::string& source, ModuleResolver* resolver = nul
 // declaration. Empty when `name` isn't a known embedded module.
 std::string embeddedModuleSource(const std::string& name);
 
+// P43 S1 (`build --timings`): wall-clock totals per compile phase, summed over every compile() of the process. Off by
+// default (a disabled timer costs one relaxed atomic load). A host enables it before building and reads the totals
+// after; the phases are the front end's link, sema and scope check, the target passes, lowering, and the emit.
+struct PhaseTiming {
+    std::string phase;
+    double seconds = 0;
+    std::size_t count = 0; // how many times the phase ran
+};
+void enablePhaseTimings(bool on);
+std::vector<PhaseTiming> phaseTimings(); // in first-run order
+// A scoped timer a host can use for its own phases (the CLI's file writes); a no-op while timings are off.
+class PhaseTimer {
+public:
+    explicit PhaseTimer(const char* phase);
+    ~PhaseTimer();
+    PhaseTimer(const PhaseTimer&) = delete;
+    PhaseTimer& operator=(const PhaseTimer&) = delete;
+private:
+    const char* phase_;
+    long long startNs_ = -1; // -1 = timings were off when the timer started
+};
+
 } // namespace mintplayer::polyglot

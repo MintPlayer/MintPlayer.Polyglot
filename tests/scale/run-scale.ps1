@@ -76,7 +76,8 @@ function Invoke-Timed([string]$proj, [string]$log) {
             & dotnet build --nologo -v q *> $log
         } else {
             $inputs = @(Get-ChildItem -Path src -Filter *.pg | Sort-Object Name | ForEach-Object { "src/$($_.Name)" })
-            & $Cli build @inputs --out out --root . --only $Target *> $log
+            # P43 S1: --timings appends the per-phase totals to the log; the cold builds print them below.
+            & $Cli build @inputs --out out --root . --only $Target --timings *> $log
         }
         $rc = $LASTEXITCODE
     } finally {
@@ -170,6 +171,11 @@ foreach ($t in $Tops) {
                     Seconds = [math]::Round($r.Seconds, 2); Rc = $r.Rc; Files = $files; Lines = $sizeWork[$n].Lines
                     ClosureLines = $sizeWork[$n].ClosureLines; GenSeconds = [math]::Round($sizeWork[$n].Gen, 1)
                 })
+                if ($phase -eq 'cold' -and -not $NuGet) {
+                    # P43 S1: where a cold build's time goes, phase by phase.
+                    Write-Host "$Target N=$n tops=$t round $round cold:"
+                    Select-String -Path $log -Pattern 'polyglot: timings:' | ForEach-Object { Write-Host "    $($_.Line)" }
+                }
                 if ($r.Rc -ne 0) {
                     $failed = $true
                     Write-Host "[FAIL] $Target N=$n tops=$t round $round $phase exited $($r.Rc); the log's tail:"

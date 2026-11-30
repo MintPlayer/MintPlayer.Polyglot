@@ -1,7 +1,10 @@
 #include "mintplayer/polyglot/polyglot.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <tuple>
@@ -2946,13 +2949,17 @@ bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfi
     ScopeRec scope;
     scope.userModules.insert(""); // the entry
     std::set<std::string> ambient;
-    const int coreFile = linkCoreModule(unit, diags, src); if (diags.hasErrors()) return false; // Error/Iterable (no import)
-    linkModules(unit, resolver, diags, src, graph, &scope); if (diags.hasErrors()) return false; // imported std + user modules
-    linkLibModules(unit, lib, resolver, diags, src, &ambient); if (diags.hasErrors()) return false; // ambient prelude (not recorded)
-    // P42 D8: the `Meta.members` desugaring constructs std.meta's classes, imported or not.
-    if (!scope.fileOf.count("std.meta") && MetaTableScan{}.run(unit)) {
-        linkImplicitStd(unit, "std.meta", resolver, diags, src);
-        if (diags.hasErrors()) return false;
+    int coreFile = 0;
+    {
+        PhaseTimer timer("link"); // P43 S1
+        coreFile = linkCoreModule(unit, diags, src); if (diags.hasErrors()) return false; // Error/Iterable (no import)
+        linkModules(unit, resolver, diags, src, graph, &scope); if (diags.hasErrors()) return false; // imported std + user modules
+        linkLibModules(unit, lib, resolver, diags, src, &ambient); if (diags.hasErrors()) return false; // ambient prelude (not recorded)
+        // P42 D8: the `Meta.members` desugaring constructs std.meta's classes, imported or not.
+        if (!scope.fileOf.count("std.meta") && MetaTableScan{}.run(unit)) {
+            linkImplicitStd(unit, "std.meta", resolver, diags, src);
+            if (diags.hasErrors()) return false;
+        }
     }
     if (importedStd) { // P42: what the USER side asks for — a module only another std module imports is not in it
         for (const auto& [importer, imports] : scope.edges)
@@ -2978,9 +2985,15 @@ bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfi
             return c == canonOf.end() ? std::string("?") : c->second;
         };
     }
-    check(unit, diags, model, req, src ? &vis : nullptr);
+    {
+        PhaseTimer timer("sema"); // P43 S1
+        check(unit, diags, model, req, src ? &vis : nullptr);
+    }
     // D16: names are visible only to the module that imports them. Needs the per-module file ids (src).
-    if (src && !diags.hasErrors()) ScopeChecker(unit, scope, coreFile, ambient, *src, diags).run();
+    if (src && !diags.hasErrors()) {
+        PhaseTimer timer("scope check"); // P43 S1
+        ScopeChecker(unit, scope, coreFile, ambient, *src, diags).run();
+    }
     return !diags.hasErrors();
 }
 
@@ -3437,7 +3450,10 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     const int entryFileId = result.sources.add(entryKey);
 
     CompilationUnit unit;
-    if (!parseCached(entryKey, source, entryFileId, diags, unit)) { result.diagnostics = diags.items(); return result; }
+    {
+        PhaseTimer timer("link"); // P43 S1: the entry's parse (a cache copy) counts with the rest of linking
+        if (!parseCached(entryKey, source, entryFileId, diags, unit)) { result.diagnostics = diags.items(); return result; }
+    }
 
     ImportGraph importGraph; // §4.5: user cross-module import edges, keyed by importer ("" = entry)
     std::set<std::string> importedStd; // P42: the std modules a user module or the lib config imports
@@ -3446,6 +3462,8 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         return result;
     }
 
+    std::optional<PhaseTimer> targetTimer;
+    targetTimer.emplace("target checks"); // P43 S1: overlays, capabilities, options, reserved names
     injectStdOverlays(unit, *target.backend()); // the plugin's std arms land on the skeletons (P19 s9b)
 
     // §3.E: refuse any used feature this target can't emit, before lowering/emitting (never miscompile).
@@ -3538,7 +3556,12 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // The unit is lowered ONCE (P41 D13, issue #76): the Lowerer needs the full type universe, and the
     // flat-namespace features (overload mangling, extension disambiguation, prelude reach) are unit-wide by design
     // (P40 D16). A partitioned emit slices every output file out of this one module.
+    targetTimer.reset();
+    std::optional<PhaseTimer> lowerTimer;
+    lowerTimer.emplace("lower"); // P43 S1
     ir::Module whole = lower(unit, target.name());
+    lowerTimer.reset();
+    PhaseTimer emitTimer("emit"); // P43 S1: slicing + every emitted file, to the end of the compile
     if (loweringFailed(whole)) { result.diagnostics = diags.items(); return result; } // P40 A2: write nothing
     // P42 D21: where every file carries its own prelude (manifest `preludePerFile`), each non-core std module with
     // emitted declarations becomes a shared file of its own; C# keeps them in the entry or the shared prelude.
@@ -3922,6 +3945,45 @@ AnalysisResult analyze(const std::string& source, ModuleResolver* resolver, cons
     result.diagnostics = diags.items();
     result.unit = std::move(unit);
     return result;
+}
+
+// P43 S1: the phase totals behind `build --timings`.
+namespace {
+struct PhaseTotals {
+    std::atomic<bool> on{false};
+    std::mutex mu;
+    std::vector<PhaseTiming> rows; // first-run order
+};
+PhaseTotals& phaseTotals() {
+    static PhaseTotals t;
+    return t;
+}
+long long nowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+} // namespace
+
+void enablePhaseTimings(bool on) { phaseTotals().on.store(on, std::memory_order_relaxed); }
+
+std::vector<PhaseTiming> phaseTimings() {
+    PhaseTotals& t = phaseTotals();
+    std::lock_guard<std::mutex> lock(t.mu);
+    return t.rows;
+}
+
+PhaseTimer::PhaseTimer(const char* phase) : phase_(phase) {
+    if (phaseTotals().on.load(std::memory_order_relaxed)) startNs_ = nowNs();
+}
+
+PhaseTimer::~PhaseTimer() {
+    if (startNs_ < 0) return;
+    const double seconds = static_cast<double>(nowNs() - startNs_) / 1e9;
+    PhaseTotals& t = phaseTotals();
+    std::lock_guard<std::mutex> lock(t.mu);
+    for (auto& r : t.rows)
+        if (r.phase == phase_) { r.seconds += seconds; ++r.count; return; }
+    t.rows.push_back(PhaseTiming{phase_, seconds, 1});
 }
 
 } // namespace mintplayer::polyglot
