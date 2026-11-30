@@ -1,0 +1,7 @@
+// REFUSED (P42 slice 6, PR #84 review): unary '~' on a type parameter, refused like the binary operators. C# has no
+// '~' on a type parameter (CS0023), and the unsigned wrap (`~5u32` is 4294967290, not -6) is per type on TS/Python/PHP.
+fn complement<T: INumber>(a: T): T => ~a
+
+fn main() {
+  let n = complement(5u32)
+}

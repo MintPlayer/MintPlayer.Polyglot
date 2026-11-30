@@ -453,7 +453,13 @@ class Line : Entity {
   `==` is emitted as `===`, so `Set` agrees too. A user generic body comparing two `T` values with `==` is a
   pre-existing gap, listed in SPEC, not refused here.
 - **Arithmetic, bitwise and ordering operators on a type parameter are refused** at the `.pg` line (before: C#
-  CS0019, and TS printed the operator without the wrap).
+  CS0019, and TS printed the operator without the wrap). That covers every path to one: the binary operators,
+  unary `-` and `~` (C# CS0023), and compound assignment (`s += x` with `s: T` is the binary `s + x`) (PR #84
+  review).
+- **A user extension's free name is claimed like a std guard's.** The receiver's spelling as an identifier is not
+  injective (`List<A_B>` and `List<A<B>>` are both `List_A_B`), so two specializations can meet on one free
+  name: a duplicate function on TS, a silent rebinding on Python. That is refused at the `.pg` line, naming both
+  declarations (PR #84 review).
 - **`toArray()` is a per-target binding**; the language has no sized array construction.
 - **Lambda-return inference covers block lambdas**: the agreed type of the `return` statements, made nullable by
   a `return null`.

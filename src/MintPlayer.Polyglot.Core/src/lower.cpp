@@ -185,7 +185,14 @@ public:
             for (const auto& e : unit.extensions) {
                 const std::string key = extensionKey(e);
                 if (!e.bindings.empty() || extEmitName_.count(key)) continue;
-                if (extCount[e.name] > 1 || taken.count(e.name)) extFreeName_[key] = e.name + "$" + extensionKeyIdent(key);
+                if (extCount[e.name] > 1 || taken.count(e.name)) {
+                    // P42 slice 6 (PR #84 review): the spelling ident is not injective (`List<A_B>` and `List<A<B>>`
+                    // are both `List_A_B`), so two specializations can meet on one free name: a duplicate on TS, a
+                    // silent rebinding on Python. They are claimed like the std guards, and a collision is refused.
+                    const std::string fn = e.name + "$" + extensionKeyIdent(key);
+                    claimFreeName(fn, "the extension '" + key + "'", e.pos);
+                    extFreeName_[key] = fn;
+                }
             }
         }
         // P40 B3: an `extern class` static with a .pg body (std `string.fromCodePoint`, a guard) is emitted as a

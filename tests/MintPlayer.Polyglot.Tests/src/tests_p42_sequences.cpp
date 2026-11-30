@@ -4,7 +4,7 @@
 // receivers get the same operations as `List<T>`, std.sequences emits nothing a program does not reach, Set and
 // Queue live in the std collections file (D21), and arithmetic on a type parameter is refused. The runtime
 // behaviour is the conformance programs seq_*.pg, set_basic.pg, queue_basic.pg, extension_own_typeparam.pg and
-// extension_specialization.pg; the refusals are tests/refusals/fixtures/set_key_f64.pg and typeparam_arithmetic.pg.
+// extension_specialization.pg; the refusals are tests/refusals/fixtures/set_key_f64.pg and typeparam_*.pg.
 
 #include "test_support.hpp"
 
@@ -108,6 +108,18 @@ void run_p42_sequences() {
         EmitResult dup = compileStd("extension fn List<i32>.twice(): i32 => 1\nextension fn List<i32>.twice(): i32 => 2\n",
                                     findTarget("csharp"));
         check(!dup.ok, "P42 slice 6: two specializations for one receiver spelling still collide");
+        // PR #84 review: the spelling ident is not injective. `List<A_B>` and `List<A<B>>` are both `List_A_B`, so
+        // their free names met: a duplicate function on TS, a silent rebinding on Python. Refused at the .pg line.
+        const char* clash =
+            "record B(x: i32)\nrecord A<T>(v: T)\nrecord A_B(y: i32)\n"
+            "extension fn List<A_B>.describe(): string => \"flat\"\n"
+            "extension fn List<A<B>>.describe(): string => \"nested\"\n";
+        for (const char* t : {"typescript", "python"}) {
+            EmitResult r = compileStd(clash, findTarget(t));
+            check(!r.ok && has(diagText(r), "would both be emitted as the function 'describe$List_A_B'"),
+                  std::string("P42 slice 6: two user specializations whose spellings meet as an identifier are refused "
+                              "on ") + t + diagText(r));
+        }
     }
 
     // ---- arithmetic and ordering on a type parameter are refused in sema ----
@@ -118,6 +130,17 @@ void run_p42_sequences() {
         EmitResult less = compileStd("fn less<T>(a: T, b: T): bool => a < b\n", findTarget("typescript"));
         check(!less.ok && has(firstErr(less), "'<' on the type parameter 'T'"),
               "P42 slice 6: ordering on a type parameter is refused too");
+        // PR #84 review: the unary operators and compound assignment took other paths and were not refused.
+        EmitResult neg = compileStd("fn neg<T: INumber>(a: T): T => -a\n", findTarget("csharp"));
+        check(!neg.ok && has(firstErr(neg), "unary '-' on the type parameter 'T'"),
+              "P42 slice 6: unary '-' on a type parameter is refused (C# CS0023, TS unwrapped)" + diagText(neg));
+        EmitResult bnot = compileStd("fn bnot<T: INumber>(a: T): T => ~a\n", findTarget("typescript"));
+        check(!bnot.ok && has(firstErr(bnot), "unary '~' on the type parameter 'T'"),
+              "P42 slice 6: unary '~' on a type parameter is refused" + diagText(bnot));
+        EmitResult acc = compileStd("fn acc<T: INumber>(a: T, b: T): T {\n  var s = a\n  s += b\n  return s\n}\n",
+                                    findTarget("python"));
+        check(!acc.ok && has(firstErr(acc), "'+=' on the type parameter 'T'"),
+              "P42 slice 6: compound assignment on a type parameter is refused like its binary operator" + diagText(acc));
         EmitResult hidden = compileStd("import \"std.sequences\"\n"
                                        "fn f(xs: List<i32>): List<i32> => xs.__pgSortRange(0, 1, (a, b) => a - b)\n",
                                        findTarget("csharp"));

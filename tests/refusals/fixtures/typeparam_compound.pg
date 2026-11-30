@@ -1,0 +1,13 @@
+// REFUSED (P42 slice 6, PR #84 review): compound assignment on a type parameter. `s += x` is the binary `s + x`,
+// which is refused on a type parameter; checkCompoundValue only converted the value into the slot.
+fn total<T: INumber>(xs: T[], start: T): T {
+  var s = start
+  for x in xs {
+    s += x
+  }
+  return s
+}
+
+fn main() {
+  let n = total([1, 2, 3], 0)
+}

@@ -2762,6 +2762,9 @@ private:
                 return;
             }
         }
+        // P42 slice 6 (PR #84 review): `s += x` with `s: T` is the binary `s + x`, refused on a type parameter.
+        if (s.op != "=" && s.op != "??=" && refuseTypeParamOperator(slot, "'" + s.op + "'", s.op.substr(0, s.op.size() - 1), s.pos))
+            return;
         if (s.op == ">>>=") { // refused like the binary `>>>` (see checkBinary)
             diags_.error(s.pos, "'>>>=' (unsigned shift) is not supported — the targets disagree on its result "
                                 "type; shift an unsigned value with '>>=' instead");
@@ -5114,9 +5117,25 @@ private:
                 return tUnknown();
             }
         }
+        // P42 slice 6 (PR #84 review): `-a` and `~a` on a type parameter are refused like the binary operators.
+        if (refuseTypeParamOperator(ot, "unary '" + e.text + "'", e.text, e.pos)) return tUnknown();
         if (e.text == "~") return ot;
         if (o != Ty::Unknown && !isNumeric(o)) diags_.error(e.pos, std::string("unary '-' expects a numeric operand, found ") + tyName(o));
         return ot;
+    }
+
+    // P42 slice 6: an operator on a value of a type parameter. Its scalar kind is unknown, so the operand checks skip
+    // it and the operator reached the targets as written: C# has no `+`, `-` or `~` on an unconstrained `T` (CS0019,
+    // CS0023; INumber is erased), and TS/Python/PHP printed it without the per-type §3.C wrap (`| 0` for i32,
+    // `BigInt.asIntN(64, …)` for i64), which one generic body cannot choose. Reports and returns true when `t` is one.
+    // (A bounded `T` whose bound declares the operator resolves before this check.)
+    bool refuseTypeParamOperator(const TypeRef& t, const std::string& what, const std::string& op, const SourcePos& pos) {
+        if (t.kind != TypeRef::Kind::Named || !t.args.empty() || !genericsInScope_.count(t.name)) return false;
+        diags_.error(pos, what + " on the type parameter '" + t.name + "' has no form that is faithful on every target "
+                          "(each numeric type wraps differently, and C# has no '" + op + "' on a type parameter); "
+                          "declare it once per type (an extension on 'List<i32>', 'List<f64>', …) or take the "
+                          "operation as a function argument");
+        return true;
     }
 
     TypeRef checkBinary(Expr& e) {
@@ -5257,19 +5276,9 @@ private:
             if (l != Ty::Unknown && r != Ty::Unknown && l != r) diags_.error(e.pos, "'" + op + "' compares mismatched types " + tyName(l) + " and " + tyName(r));
             return tNamed("bool");
         }
-        // P42 slice 6: arithmetic, bitwise and ordering operators on a type parameter. A type parameter's scalar kind
-        // is unknown, so the operand checks below skipped it, and the operator reached the targets as written: C# has
-        // no `+` or `<` on an unconstrained `T` (CS0019; INumber is erased), and TS/Python/PHP printed it without the
-        // per-type §3.C wrap (`| 0` for i32, `BigInt.asIntN(64, …)` for i64), which one generic body cannot choose.
-        // (A bounded `T` whose bound declares the operator resolved above.)
+        // P42 slice 6: arithmetic, bitwise and ordering operators on a type parameter (see refuseTypeParamOperator).
         for (const TypeRef* t : {&lt, &rt})
-            if (t->kind == TypeRef::Kind::Named && t->args.empty() && genericsInScope_.count(t->name)) {
-                diags_.error(e.pos, "'" + op + "' on the type parameter '" + t->name + "' has no form that is faithful on "
-                                    "every target (each numeric type wraps differently, and C# has no '" + op +
-                                    "' on a type parameter); declare it once per type (an extension on 'List<i32>', "
-                                    "'List<f64>', …) or take the operation as a function argument");
-                return tUnknown();
-            }
+            if (refuseTypeParamOperator(*t, "'" + op + "'", op, e.pos)) return tUnknown();
         if (op == "<" || op == "<=" || op == ">" || op == ">=") {
             if (reconcileNumeric(e, lt, rt, common)) return tNamed("bool");
             if (l != Ty::Unknown && r != Ty::Unknown && (l != r || !isNumeric(l))) diags_.error(e.pos, "'" + op + "' expects matching numeric operands, found " + tyName(l) + " and " + tyName(r));

@@ -246,6 +246,9 @@ $cases = [ordered]@{
     "property_override_not_open.pg"  = @("'p' overrides a base-class member that is not 'open'/'abstract'")
     "set_key_f64.pg"                 = @("type argument 'f64' of 'Set' does not satisfy the bound 'T: IMapKey'", "floating-point keys are refused")
     "typeparam_arithmetic.pg"        = @("'+' on the type parameter 'T' has no form that is faithful on every target")
+    "typeparam_negate.pg"            = @("unary '-' on the type parameter 'T' has no form that is faithful on every target")
+    "typeparam_complement.pg"        = @("unary '~' on the type parameter 'T' has no form that is faithful on every target")
+    "typeparam_compound.pg"          = @("'+=' on the type parameter 'T' has no form that is faithful on every target")
 }
 
 foreach ($fx in $cases.Keys) {
