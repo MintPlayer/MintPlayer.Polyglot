@@ -614,7 +614,10 @@ instead. LSP incremental analysis becomes a separate issue (D18): #86.
   runs (raw 2.19–2.41), so one slow build on a shared runner came within 0.07 of the limit. The runner now times
   it twice per size, interleaved (400, 800, 400, 800), so a slow stretch lands on both sides, and the ratio
   reads the fastest build of each size. The 60 s gate reads every cold build at 800 modules: the slowest must
-  pass. The second round costs the leg about 55 s, which keeps it inside the five-minute wall beside `coverage`.
+  pass. On the first run the two rounds agreed to about 1 % (TS 42.03 s and 42.04 s at 800), and both 50-top
+  ratios scaled to 2.07. The second round costs the leg 60–70 s (TS 78 s → 148 s), which made it the
+  critical path (4m40s). The `build` job's apt step went too: the image ships cmake and g++, and every leg waits
+  on `build`, so that gives back ~17 s.
 - **Measured** (four CI runs on `ubuntu-22.04`, cold builds of 800 modules; no commit after `61458dd` touches the
   compiler):
 

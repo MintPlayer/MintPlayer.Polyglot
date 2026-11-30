@@ -55,9 +55,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install toolchain (cmake, g++)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq cmake g++
-
+      # cmake and g++ come with the ubuntu-22.04 image (the coverage job builds on them too), so no apt step:
+      # its `apt-get update` cost ~17 s, and every leg below waits for this job (P42 slice 8 review).
       - name: Build (cmake Release, -j nproc)
         run: bash scripts/build-linux.sh
 
