@@ -153,7 +153,7 @@
       "preludeClass": "PolyglotStd",
       "namespaceMembers": ["record", "class", "interface", "enum", "union", "unionCase"],
       "namespacesHideTypes": true,
-      "identifierCharacters": "unicode"
+      "identifierCharacters": "unicodeCategories"
     },
     "nativeCompoundAssign": true,
     "nativeCoalesceAssign": true,
@@ -1010,7 +1010,7 @@
               "tmpl": [
                 { "get": "node.moduleClass" },
                 ".",
-                { "fn": "ident", "args": [ { "get": "node.method" } ] },
+                { "fn": "mangleName", "args": [ { "fn": "ident", "args": [ { "get": "node.memberName" } ] } ] },
                 "(",
                 { "emit": "node.object" },
                 { "case": { "when": [ [ { "eq": ["node.args.count", "0"] }, "" ] ], "else": { "tmpl": [ ", ", { "map": "node.args", "sep": ", " } ] } } },
@@ -3512,14 +3512,7 @@
           "type": "decl.returnType"
         },
         " ",
-        {
-          "fn": "ident",
-          "args": [
-            {
-              "get": "decl.name"
-            }
-          ]
-        },
+        { "fn": "mangleName", "args": [ { "fn": "ident", "args": [ { "get": "decl.memberName" } ] } ] },
         {
           "fn": "generics"
         },

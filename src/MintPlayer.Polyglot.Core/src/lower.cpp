@@ -201,6 +201,9 @@ public:
                     const std::string fn = e.name + "$" + extensionKeyIdent(key);
                     claimFreeName(fn, "the extension '" + key + "'", e.pos);
                     extFreeName_[key] = fn;
+                    // P43 D18: as a class member that overloads by receiver (C#), only a value, type or function of
+                    // that name clashes (a field and a method may not share one; a same-signature method is CS0111)
+                    if (taken.count(e.name)) extMemberName_[key] = fn;
                 }
             }
         }
@@ -576,6 +579,9 @@ public:
             // `decl.name` stays the extension method's name
             if (auto fr = extFreeName_.find(extKey); fr != extFreeName_.end())
                 f.mangledName = fr->second;
+            // P43 D18: the name as a member of the module class (`decl.memberName`), for a target whose extensions are
+            // methods that overload by receiver (C#): renamed only where a value, type or function shares the name
+            if (auto mn = extMemberName_.find(extKey); mn != extMemberName_.end()) f.memberName = mn->second;
             f.isExtension = !stdGuard;
             f.generics = generics(ext.generics);
             f.returnType = ext.returnType;
@@ -756,6 +762,7 @@ private:
     std::unordered_map<std::string, const std::vector<Param>*> extParams_; // "Recv.method" -> extension params (defaults)
     std::unordered_map<std::string, std::string> extEmitName_;    // "Recv.method" -> emitted name (std .pg guards)
     std::unordered_map<std::string, std::string> extFreeName_;    // "Recv.method" -> free-function name (r6: a shared name)
+    std::unordered_map<std::string, std::string> extMemberName_;  // P43 D18: the same, only where a value/type/fn clashes
     std::unordered_map<std::string, std::string> staticRedirect_; // "Type.member" -> prelude free fn (extern static with a body)
     struct InstanceRedirect { std::string fn; const std::vector<Param>* params = nullptr; };
     std::unordered_map<std::string, InstanceRedirect> instanceRedirect_; // "Type.member" -> free fn (extern instance method with a body)
@@ -1470,6 +1477,7 @@ private:
                         if (auto f = extFile_.find(extKey); f != extFile_.end()) mc->declFile = f->second; // P43 D18
                         if (auto en = extEmitName_.find(extKey); en != extEmitName_.end()) mc->method = en->second;
                         if (auto fr = extFreeName_.find(extKey); fr != extFreeName_.end()) mc->freeName = fr->second;
+                        if (auto mn = extMemberName_.find(extKey); mn != extMemberName_.end()) mc->memberName = mn->second;
                     }
                     for (const auto& a : e.args) mc->args.push_back(expr(*a));
                     if (mc->isExtension) // P40 slice 7: an extension's omitted defaults are filled at the call

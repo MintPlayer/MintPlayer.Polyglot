@@ -100,6 +100,8 @@ public:
     LocalScoping localScoping() const override { return spec_.localScoping; }
     NamespaceGranularity namespaceGranularity() const override { return spec_.namespaceGranularity; }
     const ModuleLayout& moduleLayout() const override { return spec_.moduleLayout; }
+    const RelativeImports& relativeImports() const override { return spec_.relativeImports; }
+    std::string packageMarker() const override { return spec_.packageMarker; }
     bool expressionOnlyLambdas() const override { return spec_.expressionOnlyLambdas; }
     bool nativeCompoundAssign() const override { return spec_.nativeCompoundAssign; }
     bool lateOperandReads() const override { return !spec_.operandSnapshot.empty(); }

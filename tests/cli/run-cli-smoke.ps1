@@ -1430,11 +1430,13 @@ try {
         } catch { }
         return , $paths
     }
-    # T9.4: two include rules route two roots to two output directories, TypeScript + Python. A non-core std module
-    # is written beside each entry that reaches it (Python and PHP cannot import across directories; TS keeps the
-    # same layout): std.encoding lands in both directories, the cp1252 page and std.io only beside the root that
-    # imports them. (std.binary gets no file: std.encoding uses only `Bytes`, an extern type on both targets.) The
-    # outputs record lists every std file (8: 2 in web/, 6 in tools/), and `build --check` is then clean.
+    # T9.4: two include rules route two roots to two output directories, TypeScript + Python. P43 D11: a target that
+    # imports across directories (TS) writes ONE copy of each std module a build reaches, in its shared directory —
+    # the common folder of its rules' templates, `out/` here; Python (until it imports across directories, P43
+    # slice 12) still writes one beside each entry that reaches it: std.encoding in both directories, the cp1252 page
+    # and std.io only beside the root that imports them. (std.binary gets no file: std.encoding uses only `Bytes`, an
+    # extern type on both targets.) The outputs record lists every std file (7: 3 TS in out/, 1 Python in web/, 3 in
+    # tools/), and `build --check` is then clean.
     & {
         $d = New-Proj (Join-Path $work "p42-t94") '{"targets":["typescript","python"],"include":[{"pattern":"web/*.pg","output":"out/web/%(Filename)"},{"pattern":"tools/*.pg","output":"out/tools/%(Filename)"}]}' @{
             "web/app.pg"   = "import { Encoding } from `"std.encoding`"`n`nfn label(e: Encoding): string => `"cp`${e.codePage}`"`n"
@@ -1442,23 +1444,25 @@ try {
         }
         $r = Pg $d @("build")
         $missing = @()
-        foreach ($ext in @("ts", "py")) {
-            foreach ($dir in @("web", "tools")) {
-                if (-not (Test-Path (Join-Path $d "out/$dir/__polyglot_std_encoding.$ext"))) { $missing += "out/$dir/__polyglot_std_encoding.$ext" }
-            }
-            foreach ($stem in @("__polyglot_std_encoding_cp1252", "__polyglot_std_io")) {
-                if (-not (Test-Path (Join-Path $d "out/tools/$stem.$ext"))) { $missing += "out/tools/$stem.$ext" }
-            }
+        foreach ($stem in @("__polyglot_std_encoding", "__polyglot_std_encoding_cp1252", "__polyglot_std_io")) {
+            if (-not (Test-Path (Join-Path $d "out/$stem.ts"))) { $missing += "out/$stem.ts" }
         }
-        $strays = @(Get-ChildItem -LiteralPath (Join-Path $d "out/web") -File -Filter "__polyglot_std_encoding_cp*" -ErrorAction SilentlyContinue | ForEach-Object Name)
+        foreach ($dir in @("web", "tools")) {
+            if (-not (Test-Path (Join-Path $d "out/$dir/__polyglot_std_encoding.py"))) { $missing += "out/$dir/__polyglot_std_encoding.py" }
+        }
+        foreach ($stem in @("__polyglot_std_encoding_cp1252", "__polyglot_std_io")) {
+            if (-not (Test-Path (Join-Path $d "out/tools/$stem.py"))) { $missing += "out/tools/$stem.py" }
+        }
+        $strays = @(Get-ChildItem -LiteralPath (Join-Path $d "out/web") -File -Filter "__polyglot_std_*" -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -ne "__polyglot_std_encoding.py" } | ForEach-Object Name)
         Check ($r.Rc -eq 0 -and $missing.Count -eq 0 -and $strays.Count -eq 0) `
-            "P42 T9.4: two output directories (ts + py) each get std.encoding beside the entry, the cp1252 page and std.io only tools/ (exit $($r.Rc)$(if ($missing.Count) { '; missing: ' + ($missing -join ', ') })$(if ($strays.Count) { '; stray in web/: ' + ($strays -join ', ') }))"
+            "P42 T9.4 / P43 D11: TS std files once in the shared out/, Python's beside each entry that reaches them (exit $($r.Rc)$(if ($missing.Count) { '; missing: ' + ($missing -join ', ') })$(if ($strays.Count) { '; stray in web/: ' + ($strays -join ', ') }))"
         if ($r.Rc -ne 0) { Write-Host $r.Out }
         $recorded = Get-RecordedOutputs $d
         $stdOnDisk = @(Get-ChildItem -LiteralPath (Join-Path $d "out") -Recurse -File -Filter "__polyglot_std_*" -ErrorAction SilentlyContinue |
             ForEach-Object { [IO.Path]::GetRelativePath($d, $_.FullName) -replace '\\', '/' })
         $unrecorded = @($stdOnDisk | Where-Object { $p = $_; -not ($recorded | Where-Object { $_ -eq $p -or $_.EndsWith("/$p") }) })
-        Check ($stdOnDisk.Count -eq 8 -and $unrecorded.Count -eq 0) `
+        Check ($stdOnDisk.Count -eq 7 -and $unrecorded.Count -eq 0) `
             "P42 T9.4: the outputs record lists every std file ($($stdOnDisk.Count) on disk$(if ($unrecorded.Count) { '; unrecorded: ' + ($unrecorded -join ', ') }))"
         $c = Pg $d @("build", "--check")
         Check ($c.Rc -eq 0) "P42 T9.4: build --check after the build is clean (exit $($c.Rc))"

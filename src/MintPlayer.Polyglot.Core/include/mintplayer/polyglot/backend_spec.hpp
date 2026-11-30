@@ -71,6 +71,26 @@ struct OriginMapping {
 // one name in a closure, or one beside a std type of that name, are refused before emitting).
 enum class NamespaceGranularity { File, Directory, Closure };
 
+// P43 D18 / D13: the identifier rules a manifest may name for identifiers spelled from folder and file names — "ascii"
+// (nothing past ASCII), "unicodeCategories" (ECMA-334 §6.4.3: C#), "unicodeXid" (XID_Start/XID_Continue, PEP 3131:
+// Python), "bytes" (any byte from 0x80 up: PHP).
+inline constexpr const char* kIdentifierRules = "\"ascii\", \"unicodeCategories\", \"unicodeXid\", \"bytes\"";
+inline bool isIdentifierRule(const std::string& r) {
+    return r == "ascii" || r == "unicodeCategories" || r == "unicodeXid" || r == "bytes";
+}
+
+// P43 D13: how a `crossDirImports` target spells a relative import specifier (manifest `relativeImports`).
+//   "esm"    — `./x`, `./sub/x`, `../a/x` (a path that does not climb starts with `./`: TS)
+//   "slash"  — `x`, `sub/x`, `../a/x` (PHP: `require_once __DIR__ . '/<path>.php'`)
+//   "dotted" — `.x`, `.sub.x`, `..a.x` (Python package-relative). Every name INSIDE such a specifier (the folders it
+//              descends into and the module stem) must be an identifier under `identifierCharacters` and not one of
+//              `reserved` (Python's hard keywords), or the import is a syntax error — refused at build time.
+struct RelativeImports {
+    std::string style = "esm";
+    std::string identifierCharacters = "ascii";
+    std::vector<std::string> reserved;
+};
+
 // P43 D18: manifest `moduleLayout` — a target whose module-level functions and values live in a class per module and
 // whose types live in a namespace per source directory (C#, PHP). Present = the Core computes each module's namespace
 // (`<root namespace option><sep><Pascal.Segments>`) and class (`<PascalStem><classSuffix>`), stamps every free call,
@@ -92,9 +112,8 @@ struct ModuleLayout {
     // A child namespace hides a same-named type of its parent (C#: inside `Root`, `Line` names `Root.Line` the
     // namespace before `Root.Line` the type) — such a type beside a sub-folder of that name is refused.
     bool namespacesHideTypes = false;
-    // Which non-ASCII characters an identifier spelled from a folder or file name may hold: "ascii" (none), "unicode"
-    // (C#: letters start one; digits, connectors, combining and formatting marks continue it — ECMA-334 §6.4.3) or
-    // "bytes" (PHP: any byte from 0x80 up). A name outside the rule is refused, naming the folder or file.
+    // Which non-ASCII characters an identifier spelled from a folder or file name may hold — one of kIdentifierRules
+    // (C# "unicodeCategories", PHP "bytes"). A name outside the rule is refused, naming the folder or file.
     std::string identifierCharacters = "ascii";
 };
 
@@ -180,6 +199,11 @@ struct BackendSpec {
     LocalScoping localScoping = LocalScoping::Lexical; // P43 D4 (was the boolean forbidsShadowedLocals)
     NamespaceGranularity namespaceGranularity = NamespaceGranularity::Closure; // P43 D15
     ModuleLayout moduleLayout;                                                  // P43 D18
+    RelativeImports relativeImports;                                            // P43 D13
+    // P43 D13: the stem of the file that makes a folder a package (Python `__init__`, the extension is the target's);
+    // "" = none. The host writes one, carrying the header, in every output folder from the shared directory down,
+    // and a module with that stem is refused.
+    std::string packageMarker;
     bool expressionOnlyLambdas = false; // lambdas are expression-only; block lambdas hoist to local fns
     // A native `a op= b` on a built-in scalar slot means exactly `a = a op b` as the Binary rule renders it
     // (same §3.C wrap, integer division, concatenation) — C#'s compound narrows back implicitly. Off (the

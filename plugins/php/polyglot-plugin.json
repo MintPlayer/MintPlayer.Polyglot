@@ -673,7 +673,7 @@
           "case": {
             "when": [
               [
-                { "eq": ["node.calleeKind", "member"] },
+                { "or": [ { "eq": ["node.calleeKind", "member"] }, { "has": "node.calleeIsClassMember" } ] },
                 { "tmpl": ["(", { "emit": "node.calleeExpr" }, ")"] }
               ],
               [

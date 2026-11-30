@@ -208,6 +208,13 @@ std::string IrExprCtx::get(const std::string& path) const {
         if (path == "node.linkCallee")    return c.linkCallee.empty() || c.linkCallee == c.callee ? std::string() : c.linkCallee; // P40 r3 2(e)
         if (path == "node.hasCalleeExpr") return c.calleeExpr ? "true" : "";
         if (path == "node.calleeKind")    return c.calleeExpr ? exprKindName(c.calleeExpr->kind) : "";
+        // P43 D18: the callee is a module value read through its module class (PHP `(MainModule::$f)(5)` — unparenthesized,
+        // `MainModule::$f(5)` calls the static METHOD named by a local `$f`).
+        if (path == "node.calleeIsClassMember")
+            return c.calleeExpr && c.calleeExpr->kind == ir::ExprKind::Var &&
+                           !static_cast<const ir::Var&>(*c.calleeExpr).moduleClass.empty()
+                       ? "true"
+                       : "";
     }
     if (e_.kind == ir::ExprKind::Member) {
         const auto& m = static_cast<const ir::Member&>(e_);
@@ -225,6 +232,7 @@ std::string IrExprCtx::get(const std::string& path) const {
         if (path == "node.method")      return mc.method;
         // P40 review r6: an extension called as a free function, by its emitted name (ir::MethodCall::freeName)
         if (path == "node.freeName")    return mc.freeName.empty() ? mc.method : mc.freeName;
+        if (path == "node.memberName")  return mc.memberName.empty() ? mc.method : mc.memberName; // P43 D18
         if (path == "node.staticType")  return mc.staticType;
         if (path == "node.isExtension") return mc.isExtension ? "true" : "false";
         if (path == "node.args.count")  return std::to_string(mc.args.size());
@@ -1466,6 +1474,7 @@ std::string FnDeclCtx::get(const std::string& path) const {
     if (path == "decl.mangledName") return f_.mangledName;
     if (path == "decl.linkName") return f_.linkName.empty() || f_.linkName == f_.name ? std::string() : f_.linkName; // P40 r3 2(e)
     if (path == "decl.emitName")    return f_.mangledName.empty() ? f_.name : f_.mangledName;
+    if (path == "decl.memberName")  return f_.memberName.empty() ? f_.name : f_.memberName; // P43 D18
     // A std/core/lib prelude function (originModule "<prelude>"), emitted into EVERY module. On a target
     // with one global function namespace (PHP), that redeclares it across `require`d files — the plugin
     // guards such a fn (e.g. `function_exists`). Inert for namespaced targets (C#/TS/Python) that don't read it.

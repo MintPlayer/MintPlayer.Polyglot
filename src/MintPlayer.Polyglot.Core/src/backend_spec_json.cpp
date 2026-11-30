@@ -212,10 +212,9 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
             l.namespacesHideTypes = ml["namespacesHideTypes"].asBool(false);
             if (const json::Value& ic = ml["identifierCharacters"]; ic.kind != json::Value::Kind::Null) {
                 l.identifierCharacters = ic.kind == json::Value::Kind::String ? ic.asString() : std::string();
-                if (l.identifierCharacters != "ascii" && l.identifierCharacters != "unicode" &&
-                    l.identifierCharacters != "bytes")
-                    r.errors.push_back("backend spec: 'moduleLayout.identifierCharacters' must be \"ascii\", "
-                                       "\"unicode\" or \"bytes\"");
+                if (!isIdentifierRule(l.identifierCharacters))
+                    r.errors.push_back("backend spec: 'moduleLayout.identifierCharacters' must be one of " +
+                                       std::string(kIdentifierRules));
             }
             static const std::set<std::string> kinds{"record", "class", "interface", "enum", "union", "unionCase"};
             if (const json::Value& nm = ml["namespaceMembers"]; nm.kind == json::Value::Kind::Array) {
@@ -235,6 +234,34 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
         }
     } else if (r.spec.namespaceGranularity == NamespaceGranularity::Directory) {
         r.errors.push_back("backend spec: \"namespaceGranularity\": \"directory\" needs a 'moduleLayout'");
+    }
+    if (const json::Value& ri = doc["relativeImports"]; ri.kind != json::Value::Kind::Null) { // P43 D13
+        if (ri.kind != json::Value::Kind::Object) {
+            r.errors.push_back("backend spec: 'relativeImports' must be an object");
+        } else {
+            RelativeImports& x = r.spec.relativeImports;
+            x.style = ri["style"].asString();
+            if (x.style != "esm" && x.style != "slash" && x.style != "dotted")
+                r.errors.push_back("backend spec: 'relativeImports.style' must be \"esm\", \"slash\" or \"dotted\"");
+            if (const json::Value& ic = ri["identifierCharacters"]; ic.kind != json::Value::Kind::Null) {
+                x.identifierCharacters = ic.kind == json::Value::Kind::String ? ic.asString() : std::string();
+                if (!isIdentifierRule(x.identifierCharacters))
+                    r.errors.push_back("backend spec: 'relativeImports.identifierCharacters' must be one of " +
+                                       std::string(kIdentifierRules));
+            }
+            if (const json::Value& rs = ri["reserved"]; rs.kind == json::Value::Kind::Array) {
+                for (const auto& w : rs.items())
+                    if (w.kind == json::Value::Kind::String) x.reserved.push_back(w.asString());
+                    else r.errors.push_back("backend spec: 'relativeImports.reserved' entries must be strings");
+            } else if (rs.kind != json::Value::Kind::Null) {
+                r.errors.push_back("backend spec: 'relativeImports.reserved' must be an array");
+            }
+        }
+    }
+    if (const json::Value& pm = doc["packageMarker"]; pm.kind != json::Value::Kind::Null) { // P43 D13
+        r.spec.packageMarker = pm.kind == json::Value::Kind::String ? pm.asString() : std::string();
+        if (r.spec.packageMarker.empty() || r.spec.packageMarker.find_first_of("/\\.") != std::string::npos)
+            r.errors.push_back("backend spec: 'packageMarker' must be a non-empty file stem (no folder, no extension)");
     }
     r.spec.expressionOnlyLambdas = doc["expressionOnlyLambdas"].asBool(false);
     r.spec.nativeCompoundAssign  = doc["nativeCompoundAssign"].asBool(false);
@@ -667,6 +694,15 @@ std::string backendSpecToJson(const BackendSpec& spec) {
                           return s;
                       }() +
                       "]}") +
+           ",\"relativeImports\":{\"style\":" + json::quote(spec.relativeImports.style) +
+           ",\"identifierCharacters\":" + json::quote(spec.relativeImports.identifierCharacters) + ",\"reserved\":[" +
+           [&] {
+               std::string s;
+               for (const auto& w : spec.relativeImports.reserved) s += (s.empty() ? "" : ",") + json::quote(w);
+               return s;
+           }() +
+           "]}" +
+           (spec.packageMarker.empty() ? std::string() : ",\"packageMarker\":" + json::quote(spec.packageMarker)) +
            std::string(",\"expressionOnlyLambdas\":") + (spec.expressionOnlyLambdas ? "true" : "false") +
            std::string(",\"nativeCompoundAssign\":") + (spec.nativeCompoundAssign ? "true" : "false") +
            (spec.operandSnapshot.empty() ? std::string() : ",\"operandSnapshot\":" + json::quote(spec.operandSnapshot)) +

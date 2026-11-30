@@ -478,9 +478,16 @@ void run_p40_review() {
                 emitsR6("extension fn i32.twice(): i32 => this * 2\nlet twice = 7\nfn f(): i32 => 3.twice() + twice\n",
                         "typescript", {"function twice$i32(", "twice$i32(3)", "let twice"}, {"function twice("},
                         "an extension named like a module value becomes twice$i32 on TS");
+                // P43 D18: on C# the extension and the value are members of one module class, where a field and a method
+                // may not share a name (CS0102) — renamed there too; extensions that differ only in their receiver
+                // overload, so they keep the plain name.
                 emitsR6("extension fn i32.twice(): i32 => this * 2\nlet twice = 7\nfn f(): i32 => 3.twice() + twice\n",
-                        "csharp", {"twice(this int self)", "MainModule.twice(3)"}, {"twice__i32"},
-                        "C# keeps the extension method's name");
+                        "csharp", {"twice__i32(this int self)", "MainModule.twice__i32(3)", "MainModule.twice"},
+                        {"twice(this"}, "C# renames an extension a module value shares its name with");
+                emitsR6("extension fn i32.twice(): i32 => this * 2\nextension fn string.twice(): string => this + this\n"
+                        "fn f(): string => \"a\".twice()\nfn g(): i32 => 3.twice()\n",
+                        "csharp", {"twice(this int self)", "twice(this string self)", "MainModule.twice(3)"},
+                        {"twice__"}, "C# overloads extensions that differ only in their receiver");
                 emitsR6("extension fn i32.twice(): i32 => this * 2\nfn f(): i32 => 3.twice()\n", "typescript",
                         {"function twice(", "twice(3)"}, {"$i32"}, "a lone extension keeps its plain name");
                 // Part 2 — TS: a `null` initializer is widened to the declared type (tsc narrows `let x: T | null = null`).

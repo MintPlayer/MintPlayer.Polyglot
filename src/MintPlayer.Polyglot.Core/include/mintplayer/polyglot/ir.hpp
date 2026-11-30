@@ -232,6 +232,10 @@ struct MethodCall : Expr { // `object.method(args)` — or a static call `Type.m
     // another extension or by a top-level function, value or type — on a target where an extension is a free
     // function in the module scope (TS/Python/PHP) both would be one name. Empty = `method`.
     std::string freeName;
+    // P43 D18: the extension's name as a member of its module class on a target whose extension methods overload by
+    // receiver (C#, `node.memberName`): renamed like `freeName` only when a value, type or function shares the name.
+    // Empty = `method`.
+    std::string memberName;
     // P43 D18: an extension call — the file of the module declaring the extension; `node.moduleClass` spells that
     // module's class on a target with a module layout (C# calls it statically through it). 0 = none.
     int declFile = 0;
@@ -585,6 +589,7 @@ struct Function {
     int tempsUsed = 0; // P41 D1/D2: this body's lowering-temp count (see the BODY NODES comment above Module)
     std::string name;
     std::string mangledName; // per-target emitted name (TS); == name unless overloaded. C# uses `name`.
+    std::string memberName;  // P43 D18: an extension's member name where it overloads by receiver (see MethodCall)
     std::string linkName;    // P40 review r3 2(e): the name in a module class with native overloading (C#); see FunctionDecl
     std::vector<GenericParam> generics;
     std::vector<Param> params;

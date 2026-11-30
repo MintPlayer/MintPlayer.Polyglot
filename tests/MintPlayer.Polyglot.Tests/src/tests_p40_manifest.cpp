@@ -338,7 +338,7 @@ void run_p40_manifest() {
             };
             check(p.ok && p.code.find(head) == 0 && io.find(head) == 0 &&
                       has(io, "if (!\\class_exists(__NAMESPACE__.'\\\\StdIoModule', false))") &&
-                      has(io, "final class StdIoModule") && has(p.code, "StdIoModule::print(StdIoModule::readText("),
+                      has(io, "final class StdIoModule") && has(p.code, "StdIoModule::print_(StdIoModule::readText("),
                   "P40 s2: PHP namespace follows <?php and precedes the guarded std class (std.io's file too)" +
                       (p.ok ? " [entry: " + lineWith(p.code, "readText") + " | io: " + lineWith(io, "class") + "]"
                             : " [" + (p.diagnostics.empty() ? std::string("no diagnostic") : p.diagnostics[0].message) +

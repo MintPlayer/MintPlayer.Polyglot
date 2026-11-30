@@ -30,6 +30,36 @@ namespace mintplayer::polyglot {
 
 namespace {
 
+// P43 D18 / D13: an identifier spelled from a folder or file name (a namespace segment or module class, a dotted import
+// segment), under a target's manifest rule: ASCII letters, digits (not first) and `_` always; past ASCII, nothing
+// ("ascii"), the ECMA-334 categories ("unicodeCategories", C#), XID_Start/XID_Continue ("unicodeXid", Python) or any
+// byte from 0x80 up ("bytes", PHP). Ill-formed UTF-8 never qualifies.
+bool isTargetIdentifier(const std::string& s, const std::string& rule) {
+    if (s.empty()) return false;
+    bool first = true;
+    for (std::size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            if (!(std::isalpha(c) || c == '_' || (!first && std::isdigit(c)))) return false;
+            ++i;
+        } else if (rule == "bytes") {
+            ++i;
+        } else {
+            char32_t cp = 0;
+            if (!unicode::decodeUtf8(s, i, cp)) return false;
+            if (rule == "unicodeCategories") {
+                if (!(first ? unicode::isIdStartNonAscii(cp) : unicode::isIdPartNonAscii(cp))) return false;
+            } else if (rule == "unicodeXid") {
+                if (!(first ? unicode::isXidStartNonAscii(cp) : unicode::isXidContinueNonAscii(cp))) return false;
+            } else {
+                return false; // "ascii"
+            }
+        }
+        first = false;
+    }
+    return true;
+}
+
 // First-party std modules, written in .pg and bound to each target via per-target FFI templates
 // (extern class + `actual(target) extern("…")` arms). `List<T>` maps to System.Collections.Generic.List
 // in C# and a native array in TS; the literal/index/for-in syntax is handled by the compiler, the
@@ -4185,28 +4215,6 @@ struct LayoutInfo {
     }
 };
 
-// P43 D18: an identifier a module layout spells from a folder or file name, under the target's manifest rule
-// (`moduleLayout.identifierCharacters`): ASCII letters, digits and `_` always; past ASCII, nothing ("ascii"), Unicode
-// identifier characters ("unicode", C#) or any byte from 0x80 up ("bytes", PHP). Ill-formed UTF-8 never qualifies.
-bool isLayoutIdent(const std::string& s, const std::string& rule) {
-    if (s.empty()) return false;
-    bool first = true;
-    for (std::size_t i = 0; i < s.size();) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        if (c < 0x80) {
-            if (!(std::isalpha(c) || c == '_' || (!first && std::isdigit(c)))) return false;
-            ++i;
-        } else if (rule == "bytes") {
-            ++i;
-        } else {
-            char32_t cp = 0;
-            if (rule != "unicode" || !unicode::decodeUtf8(s, i, cp)) return false;
-            if (!(first ? unicode::isIdStartNonAscii(cp) : unicode::isIdPartNonAscii(cp))) return false;
-        }
-        first = false;
-    }
-    return true;
-}
 // `blockdude_solver` -> `BlockdudeSolver`, `io` -> `Io`: each word's first letter uppercased, words split on `_`/`-`.
 std::string pascalWords(const std::string& s) {
     std::string out;
@@ -4328,7 +4336,7 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
                 for (const auto& word : splitOn(dir[i], ".")) { // a dotted folder: several segments
                     const std::string piece = leadingDigitSafe(pascalWords(word));
                     if (piece.empty()) continue;
-                    if (!isLayoutIdent(piece, ml.identifierCharacters)) {
+                    if (!isTargetIdentifier(piece, ml.identifierCharacters)) {
                         diags.error(SourcePos{1, 1, fid},
                                     "the folder '" + dir[i] + "' of module '" + path + "' gives the namespace segment '" +
                                         piece + "', which is not an identifier on target '" + backend.name() +
@@ -4346,7 +4354,7 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
         std::string cls;
         for (const auto& w : splitOn(unnamedEntry ? std::string("main") : stemPart(path), ".")) cls += pascalWords(w);
         cls = leadingDigitSafe(cls) + ml.classSuffix;
-        if (!isLayoutIdent(cls, ml.identifierCharacters)) {
+        if (!isTargetIdentifier(cls, ml.identifierCharacters)) {
             diags.error(SourcePos{1, 1, fid}, "module '" + path + "' would get the class '" + cls + "' on target '" +
                                                   backend.name() + "', which is not an identifier; rename the file");
             continue;
@@ -4553,9 +4561,11 @@ static void stampModuleClasses(ir::Module& m, const LayoutInfo& layout) {
 // print two DIFFERENT declarations under one spelling — a target namespace holds one, and Polyglot never renames a
 // user declaration — is refused, naming both modules. A key byte that is left once the keys are stripped means a
 // rule mangled a key: an internal error, never a silent spelling.
+// A byte from 0x80 up is a name byte too: a namespace or module class spelled from a non-ASCII folder or file name
+// (`日Module`, D18) is one identifier, and a key never sits inside a string literal (no source text can hold one).
 static bool emittedNameByte(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$' || c == declkey::kOpen ||
-           c == declkey::kClose;
+           c == declkey::kClose || static_cast<unsigned char>(c) >= 0x80;
 }
 // The bare (keyless: std, or a function) names a file's import lines bring in — finishEmit counts each as one more
 // declaration printed under its spelling. The lists are joined text (`a, b`, an overload's `f$i32 as f`).
