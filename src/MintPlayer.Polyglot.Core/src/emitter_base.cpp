@@ -1667,6 +1667,8 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
     }
     if (path.rfind("module.imports.", 0) == 0 && splitIndexed(path, 15, i, f) && i < m_.imports.size()) {
         if (f == "path")        return m_.imports[i].path;
+        if (f == "package")     return m_.imports[i].package; // P43 D13: a dotted specifier's package part (`..io`)
+        if (f == "module")      return m_.imports[i].module;  // P43 D13: and its module name (`reader`)
         if (f == "names")       return m_.imports[i].names;
         if (f == "allNames")    return m_.imports[i].allNames; // P40 B3: bare import -> every name
         if (f == "typeNames")   return m_.imports[i].typeNames; // review r7: no runtime binding (typeOnlyImports)

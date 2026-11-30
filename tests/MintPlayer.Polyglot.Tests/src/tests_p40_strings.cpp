@@ -109,7 +109,7 @@ void run_p40_strings() {
                                         findTarget("python"));
             check(col.ok && has(col.code, "def charAt(n):") &&
                       has(moduleCode(col, "__polyglot_std_strings"), "def _pg_string__charAt(self, index):") &&
-                      has(col.code, "from __polyglot_std_strings import _pg_string__charAt") && has(col.code, "_pg_string__charAt(s, charAt(0))"),
+                      has(col.code, "from .__polyglot_std_strings import _pg_string__charAt") && has(col.code, "_pg_string__charAt(s, charAt(0))"),
                   "P40 s8: a user `fn charAt` and the std guard coexist on Python (the guard is `_pg_string__charAt`)");
             // The std-reserved prefixes are refused in user code (declarations and references).
             check(has(typeErr("import \"std.strings\"\nfn f(s: string): string => s.__pgCharAt(0)\n"),

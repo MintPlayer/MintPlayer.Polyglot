@@ -67,7 +67,7 @@ void run_p42_encoding() {
     {
         const char* prog = "import { cp932 } from \"std.encoding.cp932\"\nfn page(): i32 => cp932().codePage\n";
         EmitResult py = compile(prog, findTarget("python"), nullptr, LibConfig{}, "main.pg");
-        check(py.ok && has(moduleCode(py, "__polyglot_std_encoding_cp932"), "from __polyglot_std_encoding import"),
+        check(py.ok && has(moduleCode(py, "__polyglot_std_encoding_cp932"), "from .__polyglot_std_encoding import"),
               "P42 T9.3: the Python page file imports from __polyglot_std_encoding");
         EmitResult php = compile(prog, findTarget("php"), nullptr, LibConfig{}, "main.pg");
         check(php.ok && has(moduleCode(php, "__polyglot_std_encoding_cp932"),

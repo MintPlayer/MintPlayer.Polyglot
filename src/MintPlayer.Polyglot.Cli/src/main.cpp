@@ -652,12 +652,13 @@ bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs
     noteClosureDeps(run, result.sources);
     reportDiagnostics(input, result); // warnings too, on success (P40 A1)
     if (!result.ok) return false;
-    std::vector<fs::path> outs;
+    std::vector<fs::path> outs, markers;
     std::string rerr;
     // A target with real relative imports, or one that links without imports (C#: one assembly), may spread a
     // closure over several folders — and then keeps its std files and shared prelude in the shared dir (P43 D11).
     if (!cli::resolveClosureOutputs(pc, flagRouted, input, result, target.backend()->name(), ext, fallbackDir, outs, rerr,
-                                    target.backend()->crossDirImports() || target.backend()->linksWithoutImports())) {
+                                    target.backend()->crossDirImports() || target.backend()->linksWithoutImports(),
+                                    target.backend()->packageMarker(), &markers)) {
         std::cerr << "polyglot: " << rerr << "\n";
         return false;
     }
@@ -677,6 +678,13 @@ bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs
         sec.add(out, map);
         return true;
     };
+    // P43 D13: the package markers (Python `__init__.py`): the target's two header lines and nothing else, once per path
+    // per build, through the sink like any output — recorded, `--check`ed, and cleaned up once no build produces them.
+    for (const auto& m : markers) {
+        if (!run.producedModules.insert({"<package marker>", target.backend()->name(), cli::outputKey(m)}).second) continue;
+        if (run.sink.isForeign(m, cli::OutputSink::Claim{{}, header, {}})) continue; // the user's own marker
+        if (!writeOne(m, cli::packageMarkerText(*target.backend()), {}, {})) return false;
+    }
     if (!writeOne(outs[0], result.code, result.origins, {})) return false;
     // §4.5 module linking: a multi-module program emits one file per imported user module alongside the entry.
     for (std::size_t i = 0; i < result.modules.size(); ++i) {
@@ -992,10 +1000,11 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg, cons
         if (checkOnly) continue;
         const std::string ext = h.backend()->fileExtension();
         // P30 slice 7: outputs route through the config's include rules — same resolution as build.
-        std::vector<fs::path> outs;
+        std::vector<fs::path> outs, markers;
         std::string rerr;
         if (!cli::resolveClosureOutputs(pc, flagRouted, input, result, t, ext.c_str(), outDirArg, outs, rerr,
-                                        h.backend()->crossDirImports() || h.backend()->linksWithoutImports())) {
+                                        h.backend()->crossDirImports() || h.backend()->linksWithoutImports(),
+                                        h.backend()->packageMarker(), &markers)) {
             emitTopLevel(rerr);
             continue;
         }
@@ -1012,7 +1021,11 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg, cons
             if (!e.empty()) emitTopLevel(e);
             return e.empty();
         };
-        bool wrote = writeOut(outs[0], result.code, result.origins, {});
+        bool wrote = true;
+        for (std::size_t i = 0; wrote && i < markers.size(); ++i) // P43 D13: the package markers, as build writes them
+            if (!sink.isForeign(markers[i], cli::OutputSink::Claim{{}, header, {}}))
+                wrote = writeOut(markers[i], cli::packageMarkerText(*h.backend()), {}, {});
+        wrote = wrote && writeOut(outs[0], result.code, result.origins, {});
         // §4.5 module linking: also (re)write each imported user module's file, so editing an imported .pg
         // refreshes its own output — the entry file no longer inlines it.
         for (std::size_t i = 0; wrote && i < result.modules.size(); ++i)

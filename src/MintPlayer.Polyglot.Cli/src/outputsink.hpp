@@ -308,6 +308,16 @@ public:
     // target's (a gen/ folder may hold twins of several targets). Evaluated when a directory rename needs it.
     void headerLines(std::function<std::vector<std::string>()> f) { headerLines_ = std::move(f); }
 
+    // P43 D13: an existing file the overwrite guard would refuse — no generated line, not recorded, not build-owned,
+    // no --adopt. A package marker (`__init__.py`) found so is the user's own and already makes its folder a package,
+    // so the build leaves it alone instead of failing on it. Silent, unlike mayOverwrite: nothing is taken over.
+    bool isForeign(const std::filesystem::path& out, const Claim& claim) const {
+        std::error_code ec;
+        if (!std::filesystem::exists(out, ec)) return false;
+        const std::string key = outputKey(out);
+        return !underBuildOwned(key) && !carriesGeneratedLine(out, claim.headerLine) && !recorded_.count(key) && !adopt_;
+    }
+
     // After a Refused put: the full diagnostic, when the refusal is not the plain overwrite guard ("" = it is).
     const std::string& refusal() const { return refusal_; }
 

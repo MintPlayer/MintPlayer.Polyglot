@@ -331,7 +331,7 @@ void run_p40_review() {
                 EmitResult bt = compile(prog, findTarget("typescript"), &res);
                 const bool tsOk = bt.ok && has(bt.code, "import { twice } from \"./ext\";") && has(bt.code, "twice(4)");
                 EmitResult bp = compile(prog, findTarget("python"), &res);
-                const bool pyOk = bp.ok && has(bp.code, "from ext import *");
+                const bool pyOk = bp.ok && has(bp.code, "from .ext import *");
                 check(tsOk, "P40 s8: a bare import of an extension-only module imports its names on TS (was TS2304)");
                 check(pyOk, "P40 s8: a bare import of an extension-only module star-imports on Python (was NameError)");
             }
@@ -367,7 +367,7 @@ void run_p40_review() {
                               has(t.code, "import { Tone } from \"./tones\";"),
                           "r6 #6: TS imports the types a filled-in default names (its own module's and a third module's)");
                     EmitResult p = compile(prog, findTarget("python"), &res);
-                    check(p.ok && has(p.code, "from paint import P, Color") && has(p.code, "from tones import Tone"),
+                    check(p.ok && has(p.code, "from .paint import P, Color") && has(p.code, "from .tones import Tone"),
                           "r6 #6: Python imports the types a filled-in default names");
                     // a name already imported is not imported twice; an explicitly passed field needs no import
                     const std::string both = "import { P, Color } from \"./paint\"\nfn main() {\n  let p = P(1, Color.Red)\n}\n";

@@ -212,9 +212,16 @@ try {
         "`"dependencies`": { `"pyfixture`": `"^1.2.0`" }, `"include`": [ " +
         "{ `"pattern`": `"main.pg`", `"target`": `"pyfixture`", `"output`": `"app/%(Filename)`" }, " +
         "{ `"pattern`": `"lib/*.pg`", `"target`": `"pyfixture`", `"output`": `"shared/%(Filename)`" } ] }") -NoNewline
+    # P43 D13: the Python manifest (pyfixture is it, renamed) imports across folders too — package-relative, under
+    # the shared directory (the rules' common folder, the project here), with an __init__.py in every folder. A
+    # target WITHOUT crossDirImports still refuses the split: the unit suite's allowSplit=false control.
     $out8 = & $Cli build (Join-Path $proj5 "main.pg") 2>&1 | Out-String
-    Assert ($LASTEXITCODE -ne 0 -and $out8 -match 'split the import closure') `
-        "a non-crossDirImports target still refuses a split closure (never a miscompile)"
+    $markers5 = @("__init__.py", "app/__init__.py", "shared/__init__.py" | Where-Object { -not (Test-Path (Join-Path $proj5 $_)) })
+    Assert ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $proj5 "app/main.py")) -and (Test-Path (Join-Path $proj5 "shared/util.py")) -and
+            $markers5.Count -eq 0) `
+        "a Python closure splits across routed dirs, with a package marker in each folder ($($out8.Trim()); missing: $($markers5 -join ', '))"
+    Assert ((Get-Content (Join-Path $proj5 "app/main.py") -Raw) -match 'from \.\.shared\.util import three') `
+        "the emitted Python import climbs package-relative"
     $noCfg = Join-Path $work "nocfg"
     New-Item -ItemType Directory -Force $noCfg | Out-Null
     Set-Content (Join-Path $noCfg "main.pg") "fn main() {`n}`n" -NoNewline

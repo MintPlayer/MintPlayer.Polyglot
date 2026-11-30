@@ -247,65 +247,78 @@ jobs:
       - name: Install gcovr
         run: sudo python3 -m pip install -q gcovr==5.0
 
+      # No `-g` (P43): gcov reads the .gcno/.gcda arcs, never DWARF, and debug info is a large share of an -O0
+      # template-heavy compile and of the link. Still Debug otherwise (-O0, asserts on), so line attribution holds.
       - name: Build (Debug, --coverage)
         run: |
           cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug -DPOLYGLOT_VERSION=0.0.0-dev \
-            -DCMAKE_CXX_FLAGS=--coverage -DCMAKE_EXE_LINKER_FLAGS=--coverage
+            -DCMAKE_CXX_FLAGS_DEBUG=-O0 -DCMAKE_CXX_FLAGS=--coverage -DCMAKE_EXE_LINKER_FLAGS=--coverage
           cmake --build build-cov -j"$(nproc)"
 
-      - name: Unit tests (instrumented)
-        run: ./build-cov/polyglot-tests
-
-      # `|| true` throughout: this leg's job is EXECUTION, not verification — correctness is the
+      # ONE process pool runs the unit suite and every sweep (P43: as separate steps the single-threaded unit run
+      # left all but one core idle for ~45 s, and each sweep ended in an idle tail; the job crossed the 5-minute
+      # wall at 4:59 of work). The unit suite is queued first, as the longest item; its exit code still fails the
+      # job, and its log is printed in full when it does.
+      #
+      # `|| true` on every sweep item: those items' job is EXECUTION, not verification — correctness is the
       # Windows differential gate's job, and a failing transpile must not fail the coverage job.
-      # The sweeps run one CLI process per core (P42: serial, they took 2–3 of the job's 5 minutes
-      # and a slow runner crossed the wall). Each process writes its OWN arm trace under /tmp/arm
-      # (the numerator AND the denominator come from the compiler's own parse — see arm_trace.hpp);
-      # concurrent appends to one file could interleave a buffered record, and the aggregator takes
-      # the max per line, so the files are concatenated in any order before the lcov step. libgcov
-      # merges each .gcda under a file lock, so parallel processes are safe for gcovr too. Each
-      # build gets its own --out directory, so no two processes write the same std module file.
-      - name: Conformance transpile sweep (instrumented CLI, all four targets)
+      # Each process writes its OWN arm trace under /tmp/arm (the numerator AND the denominator come from the
+      # compiler's own parse — see arm_trace.hpp); concurrent appends to one file could interleave a buffered
+      # record, and the aggregator takes the max per line, so the files are concatenated in any order before the
+      # lcov step. libgcov merges each .gcda under a file lock, so parallel processes are safe for gcovr too.
+      # Each build gets its own --out directory, so no two processes write the same std module file.
+      #
+      #  * build   — the conformance programs, one CLI process per (target, program).
+      #  * mod     — multi-file programs build the way the conformance runner builds them: entry.pg + --root with
+      #              a pgconfig naming every target, not a single --target. Swept as loose files they would miss
+      #              the linked-module arms entirely (`module.linked` -> `partial `, attribute imports, module
+      #              globals), which measured as a ~20% slice of each manifest on their own.
+      #  * refusal / check — widen past `build`, or the diagnostic and front-end-only paths read as dead code and
+      #              dishonestly depress the baseline. Both are runtime-free, so this costs seconds.
+      - name: Instrumented execution (unit suite + every sweep, one process pool)
         run: |
           mkdir -p /tmp/arm /tmp/cov-out coverage/plugins
-          for t in csharp typescript python php; do
-            for p in tests/conformance/programs/*.pg; do printf '%s %s\n' "$t" "$p"; done
-          done | xargs -P "$(nproc)" -n 2 sh -c '
-            n=$(basename "$2" .pg)
-            ./build-cov/polyglot --emit-arm-trace "/tmp/arm/build-$1-$n.tsv" \
-              build "$2" --target "$1" --lib io --out "/tmp/cov-out/$1/$n" >/dev/null 2>&1 || true' sh
-
-      # Widen past `build`, or the diagnostic and front-end-only paths read as dead code and
-      # dishonestly depress the baseline. Both are runtime-free, so this costs seconds.
-      # Multi-file programs build the way the conformance runner builds them — entry.pg + --root
-      # with a pgconfig naming every target, not a single --target. Swept as loose files they would
-      # miss the linked-module arms entirely (`module.linked` -> `partial `, attribute imports,
-      # module globals), which measured as a ~20% slice of each manifest on their own.
-      - name: Multi-module sweep (config-sourced, all targets at once)
-        run: |
-          for d in tests/conformance/programs/*/; do
-            [ -f "$d/entry.pg" ] && printf '%s\n' "$d"
-          done | xargs -P "$(nproc)" -n 1 sh -c '
-            n=$(basename "$1")
-            w="/tmp/cov-mod/$n"
-            mkdir -p "$w" && cp -r "$1"/* "$w"/
-            echo "{ \"targets\": [\"csharp\",\"typescript\",\"python\",\"php\"] }" > "$w/pgconfig.json"
-            ./build-cov/polyglot --emit-arm-trace "/tmp/arm/mod-$n.tsv" \
-              build "$w/entry.pg" --root "$w" --lib io --out "$w" >/dev/null 2>&1 || true' sh
-
-      - name: Diagnostic sweep (refusals + check)
-        run: |
-          for p in tests/refusals/fixtures/*.pg; do printf 'refusal %s\n' "$p"; done > /tmp/diag.lst
-          for p in tests/conformance/programs/*.pg; do printf 'check %s\n' "$p"; done >> /tmp/diag.lst
+          {
+            printf 'unit -\n'
+            for t in csharp typescript python php; do
+              for p in tests/conformance/programs/*.pg; do printf 'build %s:%s\n' "$t" "$p"; done
+            done
+            for d in tests/conformance/programs/*/; do
+              [ -f "$d/entry.pg" ] && printf 'mod %s\n' "$d"
+            done
+            for p in tests/refusals/fixtures/*.pg; do printf 'refusal %s\n' "$p"; done
+            for p in tests/conformance/programs/*.pg; do printf 'check %s\n' "$p"; done
+          } > /tmp/pool.lst
           xargs -P "$(nproc)" -n 2 sh -c '
-            n=$(basename "$2" .pg)
-            if [ "$1" = refusal ]; then
-              ./build-cov/polyglot --emit-arm-trace "/tmp/arm/refusal-$n.tsv" \
-                build "$2" --target csharp --lib io --out "/tmp/cov-out/refusal/$n" >/dev/null 2>&1 || true
-            else
-              ./build-cov/polyglot --emit-arm-trace "/tmp/arm/check-$n.tsv" \
-                check "$2" --lib io >/dev/null 2>&1 || true
-            fi' sh < /tmp/diag.lst
+            case "$1" in
+              unit)
+                ./build-cov/polyglot-tests > /tmp/unit.log 2>&1; echo $? > /tmp/unit.rc ;;
+              build)
+                t=${2%%:*}; p=${2#*:}; n=$(basename "$p" .pg)
+                ./build-cov/polyglot --emit-arm-trace "/tmp/arm/build-$t-$n.tsv" \
+                  build "$p" --target "$t" --lib io --out "/tmp/cov-out/$t/$n" >/dev/null 2>&1 || true ;;
+              mod)
+                n=$(basename "$2"); w="/tmp/cov-mod/$n"
+                mkdir -p "$w" && cp -r "$2"/* "$w"/
+                echo "{ \"targets\": [\"csharp\",\"typescript\",\"python\",\"php\"] }" > "$w/pgconfig.json"
+                ./build-cov/polyglot --emit-arm-trace "/tmp/arm/mod-$n.tsv" \
+                  build "$w/entry.pg" --root "$w" --lib io --out "$w" >/dev/null 2>&1 || true ;;
+              refusal)
+                n=$(basename "$2" .pg)
+                ./build-cov/polyglot --emit-arm-trace "/tmp/arm/refusal-$n.tsv" \
+                  build "$2" --target csharp --lib io --out "/tmp/cov-out/refusal/$n" >/dev/null 2>&1 || true ;;
+              check)
+                n=$(basename "$2" .pg)
+                ./build-cov/polyglot --emit-arm-trace "/tmp/arm/check-$n.tsv" \
+                  check "$2" --lib io >/dev/null 2>&1 || true ;;
+            esac' sh < /tmp/pool.lst
+          rc=$(cat /tmp/unit.rc 2>/dev/null || echo missing)
+          if [ "$rc" != 0 ]; then
+            cat /tmp/unit.log
+            echo "::error::unit tests (instrumented) failed: exit $rc"
+            exit 1
+          fi
+          tail -n 1 /tmp/unit.log
 
       # Same reason as the multi-module sweep above: `coverage remap` is a whole subcommand plus four
       # report readers and writers that `build` never reaches, so without this sweep it reads as dead

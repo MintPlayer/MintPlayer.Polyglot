@@ -132,8 +132,8 @@ void run_p42_stdfiles() {
     {
         MapModuleResolver res({{"./a", modA}});
         EmitResult py = compile(entry, findTarget("python"), &res, LibConfig{}, "main.pg");
-        check(py.ok && has(py.code, "from __polyglot_std_strings import _pg_string__charAt") &&
-                  has(moduleCode(py, "a"), "from __polyglot_std_strings import _pg_string__charAt") &&
+        check(py.ok && has(py.code, "from .__polyglot_std_strings import _pg_string__charAt") &&
+                  has(moduleCode(py, "a"), "from .__polyglot_std_strings import _pg_string__charAt") &&
                   has(moduleCode(py, "__polyglot_std_strings"), "def _pg_string__charAt"),
               "P42 D21: Python files import the guard from the std module file");
         EmitResult php = compile(entry, findTarget("php"), &res, LibConfig{}, "main.pg");
@@ -198,6 +198,12 @@ void run_p42_stdfiles() {
         check(r.ok && has(r.code, "from \"../__polyglot_std_strings\"") &&
                   has(moduleCode(r, "lib"), "from \"../__polyglot_std_strings\""),
               "P43 D11: every routed file imports the std file from the shared directory");
+        EmitResult py = compile("import \"std.strings\"\nimport { firstOf } from \"lib\"\n"
+                                "fn pair(s: string): string => s.charAt(1) + firstOf(s)\n",
+                                findTarget("python"), &res, up, "main.pg");
+        check(py.ok && has(py.code, "from ..__polyglot_std_strings import") && has(py.code, "from ..shared.lib import firstOf") &&
+                  has(moduleCode(py, "lib"), "from ..__polyglot_std_strings import"),
+              "P43 D13: Python climbs package-relative to the shared directory's std file");
     }
 
     // ==== Name collisions among the generated files ====

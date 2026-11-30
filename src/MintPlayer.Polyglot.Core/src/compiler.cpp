@@ -3902,9 +3902,16 @@ static std::set<std::string> moveStdModulesOutOfPrelude(ir::Module& m, const Sou
 // lexical arithmetic over the host-provided (already normalized, '/'-separated) dir keys; Core does
 // no filesystem IO. Same dir → "./<base>" (the historical flat shape, byte-identical); a specifier
 // that doesn't climb gets a "./" prefix (a bare "sub/mod" would read as a package import in ESM).
-static std::string relativeSpecifier(const std::string& fromDir, const std::string& toDir,
-                                     const std::string& base) {
-    if (fromDir == toDir) return "./" + base;
+// P43 D13: spelled in the target's `relativeImports.style` — "esm" as above, "slash" without the `./` (PHP
+// `__DIR__ . '/<path>'`), "dotted" package-relative (Python: `.util`, `.sub.util`, `..io.reader`; one dot per level
+// climbed plus one). `folders` receives the folder names the specifier descends into (the names a dotted import spells).
+struct RelSpec {
+    std::string path;
+    std::string package; // the folder part: dotted `..io`, slash/esm `../io` ("" = the importing file's folder)
+    std::vector<std::string> folders;
+};
+static RelSpec relativeSpecifier(const std::string& fromDir, const std::string& toDir, const std::string& base,
+                                 const std::string& style) {
     auto split = [](const std::string& s) {
         std::vector<std::string> v;
         std::size_t b = 0;
@@ -3919,11 +3926,22 @@ static std::string relativeSpecifier(const std::string& fromDir, const std::stri
     const auto f = split(fromDir), t = split(toDir);
     std::size_t i = 0;
     while (i < f.size() && i < t.size() && f[i] == t[i]) ++i;
+    RelSpec out;
+    out.folders.assign(t.begin() + static_cast<std::ptrdiff_t>(i), t.end());
+    const std::size_t ups = f.size() - i;
+    if (style == "dotted") {
+        out.package = std::string(ups + 1, '.');
+        for (std::size_t k = 0; k < out.folders.size(); ++k) out.package += (k ? "." : "") + out.folders[k];
+        out.path = out.package + (out.folders.empty() ? "" : ".") + base;
+        return out;
+    }
     std::string rel;
-    for (std::size_t k = i; k < f.size(); ++k) rel += "../";
-    for (std::size_t k = i; k < t.size(); ++k) rel += t[k] + "/";
-    if (rel.rfind("../", 0) != 0) rel = "./" + rel;
-    return rel + base;
+    for (std::size_t k = 0; k < ups; ++k) rel += "../";
+    for (const auto& d : out.folders) rel += d + "/";
+    if (style == "esm" && rel.rfind("../", 0) != 0) rel = "./" + rel; // same folder: "./<base>", byte-identical
+    out.package = rel.empty() ? rel : rel.substr(0, rel.size() - 1);
+    out.path = rel + base;
+    return out;
 }
 
 // §4.5: the cross-module import list a given file emits. C# needs none (global-namespace types + `partial`
@@ -3938,7 +3956,9 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
                                                   const std::map<std::string, std::string>& allNamesByCanon,
                                                   const std::map<std::string, std::map<std::string, std::vector<std::string>>>& fnNamesByCanon,
                                                   const std::map<std::string, std::set<std::string>>& spelledRefs,
-                                                  const std::map<std::string, std::map<std::string, char>>& unboundByCanon) {
+                                                  const std::map<std::string, std::map<std::string, char>>& unboundByCanon,
+                                                  const RelativeImports& rel,
+                                                  std::vector<std::pair<std::string, std::string>>& problems) {
     std::vector<ir::ModuleImport> out;
     // Review r7: a name the target emits with no runtime binding — importing it as a value is a run-time failure
     // (Node: "does not provide an export named", Python ImportError) although tsc accepts it. A type-only one
@@ -3971,8 +3991,32 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
     auto it = graph.find(fileOrigin);
     const std::vector<ResolvedImport>& edges = it == graph.end() ? kNone : it->second;
     const std::string fromDir = (crossDir && outDirOf) ? outDirOf(fileOrigin) : std::string();
-    auto pathTo = [&](const std::string& canon, const std::string& base) {
-        return crossDir ? relativeSpecifier(fromDir, outDirOf ? outDirOf(canon) : std::string(), base) : base;
+    // P43 D13 (S4): on a dotted target each name INSIDE the specifier — a folder it descends into, the module's own
+    // name — is part of an import statement, so it must be an identifier of the target and no reserved word (`from
+    // .my-dir.x import f` is a syntax error). Refused, naming the module, the importer and the name.
+    auto checkDotted = [&](const std::string& canon, const RelSpec& r, const std::string& base) {
+        if (rel.style != "dotted") return;
+        std::vector<std::string> names = r.folders;
+        names.push_back(base);
+        for (const auto& n : names) {
+            const bool reserved = std::find(rel.reserved.begin(), rel.reserved.end(), n) != rel.reserved.end();
+            if (isTargetIdentifier(n, rel.identifierCharacters) && !reserved) continue;
+            problems.push_back({canon, "the import of '" + canon + "' from " +
+                                           (fileOrigin.empty() ? std::string("the entry") : "'" + fileOrigin + "'") +
+                                           " is spelled '" + r.path + "', and '" + n + "' " +
+                                           (reserved ? "is a reserved word" : "is not an identifier") +
+                                           " in an import there: rename the " +
+                                           (&n == &names.back() ? "file" : "folder")});
+            return;
+        }
+    };
+    auto fill = [&](ir::ModuleImport& mi, const std::string& canon, const std::string& base) {
+        if (!crossDir) { mi.path = mi.module = base; return; }
+        const RelSpec r = relativeSpecifier(fromDir, outDirOf ? outDirOf(canon) : std::string(), base, rel.style);
+        checkDotted(canon, r, base);
+        mi.path = r.path;
+        mi.package = r.package;
+        mi.module = base;
     };
     // P40 review r6 #6: what this file's LOWERED code spells from another module but its source never imported
     // (a record or function default filled in at this call site names the default's own types). Per module:
@@ -4021,7 +4065,7 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
         auto b = baseByCanon.find(ri.fromCanon);
         if (b == baseByCanon.end()) continue; // imported module contributed no emitted decls
         ir::ModuleImport mi;
-        mi.path = pathTo(ri.fromCanon, b->second);
+        fill(mi, ri.fromCanon, b->second);
         if (ri.isNamespace) { mi.isNamespace = true; mi.ns = ri.nsAlias; }
         else {
             std::string joined;
@@ -4055,7 +4099,7 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
     const auto rest = missing;
     for (const auto& entry : rest) {
         ir::ModuleImport mi;
-        mi.path = pathTo(entry.first, baseByCanon.at(entry.first));
+        fill(mi, entry.first, baseByCanon.at(entry.first));
         appendMissing(mi, entry.first);
         splitTypeOnly(mi, entry.first);
         if (mi.names.empty() && mi.typeNames.empty()) continue; // P43 #95: nothing with a binding left
@@ -4990,6 +5034,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // Emit one file: slice `whole` to the `keep`-origin decls, set link/access, resolve imports, emit.
     // P40 §0: `forcedReach` names prelude declarations reached ELSEWHERE (the shared prelude's union across
     // roots); null = compute it here. A per-file-prelude target keeps only what THIS file reaches.
+    std::set<std::string> importNamesRefused; // P43 D13: each refused dotted import name, reported once
     auto emitKeep = [&](const std::set<std::string>& keep, const std::string& importOrigin,
                         const std::set<std::string>* forcedReach = nullptr) -> std::string {
         const bool holdsPrelude = keep.count(kPreludeOrigin) != 0;
@@ -5040,10 +5085,15 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         if (lib.originInfo && lib.originBaseDir)
             m.originBaseDir = lib.originBaseDir(importOrigin == kPreludeBasename || ir::isStdOrigin(importOrigin)
                                                     ? std::string() : importOrigin);
+        std::vector<std::pair<std::string, std::string>> importProblems; // P43 D13: (imported module, message)
         m.imports = buildImports(importGraph, importOrigin, baseByCanon,
                                  target.backend()->linksWithoutImports(),
                                  target.backend()->crossDirImports(), outDirOf, allNamesByCanon,
-                                 fnNamesByCanon, spelledRefs, unboundByCanon);
+                                 fnNamesByCanon, spelledRefs, unboundByCanon, target.backend()->relativeImports(),
+                                 importProblems);
+        for (const auto& [canon, message] : importProblems) // at the file to rename; once (a file may be emitted twice)
+            if (importNamesRefused.insert(message).second)
+                diags.error(SourcePos{1, 1, fileIdOfOrigin(canon)}, message + " (target '" + target.backend()->name() + "')");
         const std::string label =
             importOrigin.empty() ? std::string("the entry module's output file")
                                  : "output file '" + (baseByCanon.count(importOrigin) ? baseByCanon[importOrigin]

@@ -778,6 +778,11 @@ struct ExternType {
 // `* as ns` import `isNamespace` is set and `ns` holds the alias; a bare `import "x"` has all three empty.
 struct ModuleImport {
     std::string path;
+    // P43 D13: `path` split into the part naming the folder and the module's own name — Python spells a bare or
+    // namespace import `from <package> import <module>` (`from ..io import reader`), since `import ..io.reader` is not
+    // Python. (`path` == `package` + separator + `module`; for a slash/esm style `package` is the folder part.)
+    std::string package;
+    std::string module;
     std::string names;
     std::string allNames; // P40 B3: a bare `import "./mod"` — every name the module emits, joined (else empty)
     // Review r7: the names of `names`/`allNames` that are TYPES ONLY on this target (manifest `typeOnlyImports`),

@@ -47,7 +47,7 @@ fn main() {
 
 ```
 polyglot build hello.pg                      # emits hello.cs + hello.ts (the default pair)
-polyglot build hello.pg --target python     # emits hello.py
+polyglot build hello.pg --target python     # emits hello.py (+ __init__.py: run it as `python -m <dir>.hello`)
 polyglot build hello.pg --target php        # emits hello.php
 ```
 
@@ -169,6 +169,14 @@ per target**, in the target's shared folder: the common folder of that target's 
 gives `../web/gen`), or `sharedOutput` (`"sharedOutput": "gen/shared/%(TargetLanguage)"`) when set; without
 rules for the target it is the folder the outputs fall back to. Files in other folders import them by a relative
 path.
+
+**Python output is a package.** Generated Python imports its neighbours package-relative (`from .shapes import
+Circle`, `from ..std import …`), so a build writes an `__init__.py` (two header lines, nothing else) in every folder
+from each output up to the target's shared folder — the top package — and every output must lie at or below it.
+Run an entry as a module from the folder above that package: `python -m gen.hello`, not `python gen/hello.py` (a
+script has no package, so its relative imports fail). An `__init__.py` you wrote yourself is left alone. Folder and
+file names on the way must be Python identifiers and not keywords — a build that would emit `from .my-dir.x import …`
+refuses, naming the folder to rename.
 
 `originInfo` (or `--origin-info`, which wins) records where each emitted line came from, so a
 coverage run over the **generated** code attributes hits back to the `.pg` — the path *and* the line
