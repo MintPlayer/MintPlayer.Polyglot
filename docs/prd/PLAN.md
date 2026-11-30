@@ -3721,3 +3721,35 @@ bundle size weigh most) and settled in a grilling round that added D21–D23.
   The P42 std modules bind only a few primitives (`Bytes.*`, the bit casts, `<scalar>.__pgParse`), and an
   unbound one is refused at its use site, not at load. `docs/plugin-authoring.md` lists them under §3.3 "The
   P42 bindings".
+
+## P43 — Issue batch #85–#99: thirteen issues in one PR — 🚧 designed (2026-11-30; PRD `docs/prd/issue-85-99-batch/`, 6-agent investigation, D1–D17 pending)
+
+The maintainer asked for issues #85, #86 and #89–#99 to be fixed in as few PRs as possible, preferably one. Most of
+them came from Mercator's ACadSharp port on 0.10.8. Twelve share one shape: a valid `.pg` builds with exit code 0 and
+the output then fails to compile or misbehaves. #86 is the cross-root and LSP performance work split out of P42
+(D18). Evidence is in `ANALYSIS.md`; decisions and design are in `PRD.md`; spikes S1–S6, slices 0–14 and the test
+matrix are in its `PLAN.md`.
+
+- **Literal typing (#89, #97).** Unsuffixed literals take the type of the other arm of `if`/`match`, the left side of
+  `??`, or their sibling list elements. C# casts a narrow-int conditional.
+- **Names in the emitted code (#91, #96, #99).**
+  - C# qualifies module lets as `Lib.x`.
+  - The C# scope legalizer renames every colliding nested binder, not only `for` binders.
+  - The runtime-global check applies to scope bindings only.
+- **Bounded generics (#93, #94).** A bounded `T` exposes its bounds' members inside the generic body. Native `T?` is
+  allowed under a reference-type bound.
+- **Front end (#92, #95, #98).**
+  - `(Flags)(i32)x` is a cast, and a reserved-word parameter name gets a clear message.
+  - Importing a union brings its cases.
+  - Several import statements from one module are merged.
+- **Layout (#85, #90).**
+  - One copy of each std file (and the C# shared prelude) per target per build, in a shared directory.
+  - Python output becomes a package with relative imports.
+  - Python and PHP gain `crossDirImports`.
+- **Incremental analysis (#86).**
+  - `--timings`.
+  - One check per connected component of roots that share modules, aiming for the 30 s acceptance. It is gated on
+    spikes S1 and S2, and may also fix a suspected cross-root link-name miscompile (S3).
+  - LSP debounce with flush-on-request, importers-only analysis and parse-cache eviction.
+
+  A per-module checked-state cache is out of scope.
