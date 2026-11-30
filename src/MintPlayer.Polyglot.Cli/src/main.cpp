@@ -14,6 +14,7 @@
 #include <tuple>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #ifdef _WIN32
@@ -281,11 +282,17 @@ public:
     FileModuleResolver(fs::path root, fs::path entryDir)
         : root_(std::move(root)), entryDir_(std::move(entryDir)) {}
 
-    std::optional<ResolvedModule> resolve(const std::string& spec, const std::string& importer) override {
-        fs::path file = candidate(spec, importer);
+    std::optional<std::string> locate(const std::string& spec, const std::string& importer) override {
+        const fs::path file = candidate(spec, importer);
+        std::error_code ec;
+        if (!fs::is_regular_file(file, ec)) return std::nullopt;
+        const fs::path canon = fs::weakly_canonical(file, ec);
+        return (ec ? file : canon).string();
+    }
+    std::optional<std::string> read(const std::string& canonicalPath) override {
         std::string src;
-        if (!readFile(file, src)) return std::nullopt;
-        return ResolvedModule{fs::weakly_canonical(file).string(), std::move(src)};
+        if (!readFile(fs::path(canonicalPath), src)) return std::nullopt;
+        return src;
     }
 
     // The file this resolver WOULD load for a specifier — exposed so watch mode can also poll the paths
@@ -350,13 +357,15 @@ struct SectionOut {
     std::string target;
     std::vector<fs::path> inputs;
     std::vector<std::pair<fs::path, fs::path>> outputs; // emitted file, its sidecar ("" = none)
+    // P42 R8 (S10): each recorded output's key, computed once. Re-keying every recorded output on each add was
+    // O(files²) `weakly_canonical` calls, half of a C# build's time at 400 modules.
+    std::unordered_map<std::string, std::size_t> outputIndex;
     void add(const fs::path& file, const fs::path& map) {
-        const std::string k = cli::outputKey(file);
-        for (auto& o : outputs)
-            if (cli::outputKey(o.first) == k) {
-                if (!map.empty()) o.second = map;
-                return;
-            }
+        const auto [it, fresh] = outputIndex.emplace(cli::outputKey(file), outputs.size());
+        if (!fresh) {
+            if (!map.empty()) outputs[it->second].second = map;
+            return;
+        }
         outputs.emplace_back(file, map);
     }
 };
@@ -589,6 +598,7 @@ struct SharedPreludeGroup {
     std::set<std::string> stdModules;
     std::map<std::string, std::string> options;
     std::string owner; // the first root that reached the prelude ("" = none yet)
+    std::string key;   // P42 R8: `path`'s output key, computed once (was re-keyed per group per module)
 };
 struct SharedPreludePhase {
     std::vector<SharedPreludeGroup> groups;
@@ -598,8 +608,19 @@ bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs
              const fs::path& fallbackDir, const BackendHandle& target, const char* ext, ModuleResolver* resolver,
              const LibConfig& lib, const PgConfig& pc, bool flagRouted,
              const cli::TargetOptionsByTarget& optionFlags, SharedPreludePhase* prelude = nullptr) {
-    EmitResult result = compile(source, target, resolver,
-                                libForTarget(lib, target, pc, flagRouted, input, fallbackDir, optionFlags),
+    LibConfig compileLib = libForTarget(lib, target, pc, flagRouted, input, fallbackDir, optionFlags);
+    // P41 D4 / P42 R8: a module an earlier root already produced here is not even emitted — the Core asks, routing
+    // it exactly as resolveClosureOutputs will (an include rule, else the fallback dir), with the same key.
+    const std::string tname = target.backend()->name();
+    compileLib.moduleProduced = [&run, &pc, flagRouted, &fallbackDir, &tname, ext](const std::string& origin,
+                                                                                  const std::string& basename) {
+        fs::path out;
+        std::string err;
+        if (!cli::routeSourceOutput(pc, flagRouted, fs::path(origin), basename, tname, ext, fallbackDir, out, err))
+            return false; // (resolveClosureOutputs reports the template error)
+        return run.producedModules.count({origin, tname, cli::outputKey(out)}) != 0;
+    };
+    EmitResult result = compile(source, target, resolver, compileLib,
                                 fs::weakly_canonical(input).string()); // P38: canonical entry, fileId 1
     noteClosureDeps(run, result.sources);
     reportDiagnostics(input, result); // warnings too, on success (P40 A1)
@@ -614,12 +635,14 @@ bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs
     const OriginMapping& om = target.backend()->originMapping();
     const std::string header = target.backend()->generatedHeaderLine();
     auto writeOne = [&](const fs::path& out, const std::string& code, const std::vector<OriginRecord>& origins,
-                        const std::string& moduleSource) {
+                        const std::string& moduleSource, const char* hint = nullptr) {
         fs::path map;
         const cli::OutputSink::Claim claim{producerName(input, moduleSource), header, {}};
         if (std::string e = produceEmitted(run.sink, out, code, origins, result.sources, om, lib.originInfo, map, claim);
             !e.empty()) {
-            std::cerr << "polyglot: " << e << "\n";
+            // (the hint explains a content conflict only — not a refused overwrite or a failed write)
+            const bool conflict = e.rfind("conflicting output", 0) == 0;
+            std::cerr << "polyglot: " << e << (hint && conflict ? hint : "") << "\n";
             return false;
         }
         sec.add(out, map);
@@ -631,11 +654,12 @@ bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs
         if (prelude && result.modules[i].sharedPrelude) {
             // P40 §0: deferred to phase 2 (writeSharedPrelude) — each root's share differs once pruned.
             const fs::path& p = outs[i + 1];
+            const std::string pk = cli::outputKey(p);
             SharedPreludeGroup* g = nullptr;
             for (auto& q : prelude->groups)
-                if (cli::outputKey(q.path) == cli::outputKey(p)) g = &q;
+                if (q.key == pk) g = &q;
             if (!g) {
-                prelude->groups.push_back(SharedPreludeGroup{p, {}, {}, {}, {}});
+                prelude->groups.push_back(SharedPreludeGroup{p, {}, {}, {}, {}, pk});
                 g = &prelude->groups.back();
             }
             if (result.preludeReach.names.empty()) continue; // reaches nothing: no claim on the shared file
@@ -662,8 +686,22 @@ bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs
             continue;
         }
         if (result.modules[i].sharedPrelude && result.modules[i].code.empty()) continue; // nothing reached
+        // P42 D21: a std module's shared file goes through the sink every time. Its bytes follow the closure-scoped
+        // options of the root that produced it (the PHP namespace), so skipping it as "already produced" could
+        // leave a second root importing a file built for another namespace; the sink proves equal bytes instead
+        // and refuses different ones.
+        if (result.modules[i].stdModule) {
+            if (!writeOne(outs[i + 1], result.modules[i].code, result.modules[i].origins, result.modules[i].sourcePath,
+                          "\npolyglot:   roots that share an output directory share its std module files, so they must "
+                          "agree on closure-scoped target options; route them to different output directories, or "
+                          "give them the same value"))
+                return false;
+            continue;
+        }
         // P41 D4: a non-root module already produced for this target at this path in this build (reached from an
-        // earlier root) is skipped outright — identical by construction, so no second emit, sink put or write.
+        // earlier root) is skipped outright — identical by construction, so no second emit (P42 R8: the Core did not
+        // emit it, `produced`), sink put or write.
+        if (result.modules[i].produced) continue;
         if (!result.modules[i].sharedPrelude &&
             !run.producedModules.insert({result.modules[i].sourcePath, target.backend()->name(),
                                          cli::outputKey(outs[i + 1])}).second)
@@ -1192,7 +1230,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
     for (const auto& e : ins) {
         FileModuleResolver r(root, dirOf(e.path));
         for (const auto& spec : importSpecifiers(e.source))
-            if (auto rm = r.resolve(spec, e.canon)) importedCanons.insert(rm->canonicalPath);
+            if (auto canon = r.locate(spec, e.canon)) importedCanons.insert(*canon);
     }
     for (const auto& t : targets) {
         SectionOut& sec = newSection(t.first);
@@ -1927,21 +1965,21 @@ void lspSend(const std::string& body) {
 // A ModuleResolver that serves an OPEN editor buffer's (possibly unsaved) text for any imported module the
 // editor currently has open, delegating to the on-disk resolver otherwise. So editing an imported .pg updates
 // its dependents live, before the import is saved. Matching is by real path (`fs::equivalent`, robust to
-// uri-encoding/drive-case), and only the source text is swapped — the `canonicalPath` (dedup/cycle identity)
+// uri-encoding/drive-case), and only the source text is swapped — the canonical path (dedup/cycle identity)
 // stays the disk path, so transitive loading is unaffected.
 class BufferResolver : public ModuleResolver {
 public:
     BufferResolver(ModuleResolver& disk, const std::map<std::string, std::string>& buffers)
         : disk_(disk), buffers_(buffers) {}
-    std::optional<ResolvedModule> resolve(const std::string& spec, const std::string& importer) override {
-        auto r = disk_.resolve(spec, importer);
-        if (r) {
-            for (const auto& kv : buffers_) {
-                std::error_code ec;
-                if (fs::equivalent(uriToPath(kv.first), r->canonicalPath, ec) && !ec) { r->source = kv.second; break; }
-            }
+    std::optional<std::string> locate(const std::string& spec, const std::string& importer) override {
+        return disk_.locate(spec, importer);
+    }
+    std::optional<std::string> read(const std::string& canonicalPath) override {
+        for (const auto& kv : buffers_) {
+            std::error_code ec;
+            if (fs::equivalent(uriToPath(kv.first), canonicalPath, ec) && !ec) return kv.second;
         }
-        return r;
+        return disk_.read(canonicalPath);
     }
 private:
     ModuleResolver& disk_;

@@ -1,0 +1,10 @@
+// REFUSED (P42, PR #84 review): a Map has no indexer. `m[k]` used to pass sema and emit a native `m[k]` (on TS a
+// property of the Map object, not an entry); call its get and set methods instead.
+import "std.io"
+import "std.collections"
+
+fn main() {
+  let m = Map<string, i32>()
+  m.set("a", 1)
+  print(m["a"])
+}

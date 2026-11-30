@@ -1,0 +1,22 @@
+// REFUSED (P42 R3, T3.11): memberGroups walks non-generic class levels only. A level's members would need the
+// generic base's type arguments, which a group's getters cannot spell.
+import "std.io"
+
+attribute Code(n: i32)
+attribute Marker(name: string)
+
+union DxfValue {
+  Int(n: i32)
+}
+
+open class Base<T> {
+  [Code(1)] var count: i32 = 0
+}
+
+class Derived : Base<i32> {
+  [Code(2)] var extra: i32 = 0
+}
+
+fn main() {
+  print(Meta.memberGroups<Derived, Code, DxfValue, Marker>().count)
+}

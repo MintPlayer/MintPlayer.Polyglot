@@ -1,0 +1,19 @@
+add b: true
+add a: true
+add b again: false
+count: 2
+has a: true, has z: false
+order: [b][a]
+remove b: true
+remove b again: false
+add b back: true
+order after re-add: [a][b]
+snapshot unchanged: 2, set now: 3
+after clear: 0, has a: false
+add after clear: true
+order: [a]
+i64 count: 3
+i64 has big: true, has big+2: false
+9007199254740993
+9007199254740992
+-1

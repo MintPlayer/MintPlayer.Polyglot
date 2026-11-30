@@ -1,0 +1,14 @@
+min: min: the sequence is empty
+max: max: the sequence is empty
+minOrNull: -1
+maxOrNull: -1
+f64[] min: min: the sequence is empty
+nan first: NaN NaN
+nan middle: NaN NaN
+nan last: NaN NaN
+no nan: -1.5 3
+min/max nan middle: NaN NaN
+empty: -99 99
+f32: NaN NaN
+i64: -9007199254740993 7
+u32: 0 4294967295

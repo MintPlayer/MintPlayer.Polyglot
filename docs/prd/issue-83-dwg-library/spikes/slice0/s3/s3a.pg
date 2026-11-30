@@ -1,0 +1,16 @@
+// S3a: an extension method `count(pred)` next to the bound `count` property on List<T>.
+import { List } from "std.collections"
+
+extension fn List<T>.count(f: (T) => bool): i32 {
+  var n = 0
+  for x in this {
+    if f(x) { n = n + 1 }
+  }
+  return n
+}
+
+fn main() {
+  var xs: List<i32> = [1, 2, 3]
+  print(xs.count)                  // 3
+  print(xs.count((x) => x > 1))    // 2
+}

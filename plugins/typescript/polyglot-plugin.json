@@ -22,6 +22,7 @@
       "char": "string",
       "i64": "bigint",
       "u64": "bigint",
+      "i53": "number",
       "i8": "number",
       "i16": "number",
       "i32": "number",
@@ -84,7 +85,8 @@
         "void"
       ],
       "globals": [
-        "console", "globalThis", "Math", "Number", "String", "BigInt", "Array", "JSON", "Promise"
+        "console", "globalThis", "Math", "Number", "String", "BigInt", "Array", "JSON", "Promise",
+        "Uint8Array", "DataView", "ArrayBuffer"
       ],
       "classNames": {
         "Object": "TS2725: a class named 'Object' is a compile error under --module nodenext (a field, local or enum of that name is fine)"
@@ -92,8 +94,16 @@
     },
     "rethrow": "throw __e;",
     "preludes": {
+      "pgCk53": "// i53 (P42 R7): a checked integer on a JS number. Out of range throws .NET's own text, as C#'s checked long does;\n// `+ 0` turns a -0 (from `-x` or `%`) into the 0 that a long has.\nfunction __pgCk53(x: number): number {\n    if (!(x >= -9007199254740991 && x <= 9007199254740991)) {\n        throw new globalThis.Error(\"Arithmetic operation resulted in an overflow.\");\n    }\n    return x + 0;\n}\n",
+      "pgCodec": "// std.encoding (P42 R2): a string from scalar values (in chunks: an argument list has a limit), and a string's UTF-16 code units\nfunction __pgFromCps(cps: number[]): string {\n    let s = \"\";\n    for (let i = 0; i < cps.length; i += 4096) {\n        s += String.fromCodePoint(...cps.slice(i, i + 4096));\n    }\n    return s;\n}\nfunction __pgUnits(s: string): number[] {\n    const r: number[] = [];\n    for (let i = 0; i < s.length; i++) {\n        r.push(s.charCodeAt(i));\n    }\n    return r;\n}\n",
       "unionEq": "function __pgUnionEq(a: unknown, b: unknown): boolean {\n    // a union value (a tagged object literal) compared as C# compares its generated case records (review r5): the\n    // same case with equal payloads, a record payload by its equals(), a nested union recursively, anything else (a\n    // class instance, a list) by reference. (Comparing serialized text matched class payloads by content and threw on a bigint.)\n    if (a === b) {\n        return true;\n    }\n    if (typeof a === \"number\" && typeof b === \"number\") {\n        return a !== a && b !== b;\n    }\n    if (typeof a !== \"object\" || typeof b !== \"object\" || a === null || b === null) {\n        return false;\n    }\n    const proto = globalThis.Object.getPrototypeOf(a);\n    if (proto !== globalThis.Object.getPrototypeOf(b)) {\n        return false;\n    }\n    if (proto === globalThis.Object.prototype) {\n        const ra = a as { [k: string]: unknown }, rb = b as { [k: string]: unknown };\n        const ka = globalThis.Object.keys(ra);\n        if (ka.length !== globalThis.Object.keys(rb).length) {\n            return false;\n        }\n        for (const k of ka) {\n            if (!(k in rb) || !__pgUnionEq(ra[k], rb[k])) {\n                return false;\n            }\n        }\n        return true;\n    }\n    const eq = (a as { equals?: unknown }).equals;\n    return typeof eq === \"function\" && (eq as (o: unknown) => boolean).call(a, b);\n}\n",
-      "nullAssert": "function __pgNullAssert(at: string): never {\n    throw new globalThis.TypeError(\"null-assert failed (\" + at + \")\");\n}\n"
+      "nullAssert": "function __pgNullAssert(at: string): never {\n    throw new globalThis.TypeError(\"null-assert failed (\" + at + \")\");\n}\n",
+      "pgBytes": "// std.binary Bytes (P42 R1): checked like C#'s byte[], with .NET's own texts, so every target prints the same\nfunction __pgBytesNew(n: number): Uint8Array {\n    if (n < 0) {\n        throw new globalThis.Error(\"Arithmetic operation resulted in an overflow.\");\n    }\n    return new Uint8Array(n);\n}\nfunction __pgByteOob(): never {\n    throw new globalThis.Error(\"Index was outside the bounds of the array.\");\n}\nfunction __pgByteAt(b: Uint8Array, i: number): number {\n    if (i >= 0 && i < b.length) {\n        return b[i]!;\n    }\n    throw new globalThis.Error(\"Index was outside the bounds of the array.\");\n}\nfunction __pgByteSet(b: Uint8Array, i: number, v: number): void {\n    if (i >= 0 && i < b.length) {\n        b[i] = v;\n        return;\n    }\n    throw new globalThis.Error(\"Index was outside the bounds of the array.\");\n}\n",
+      "pgBinRead": "// std.binary multi-byte reads (P42 R1): the reader proved the range, so these read without a check\nfunction __pgGetU16(b: Uint8Array, p: number, le: boolean): number {\n    return le ? (b[p]! | (b[p + 1]! << 8)) : ((b[p]! << 8) | b[p + 1]!);\n}\nfunction __pgGetU32(b: Uint8Array, p: number, le: boolean): number {\n    return (le\n        ? (b[p]! | (b[p + 1]! << 8) | (b[p + 2]! << 16) | (b[p + 3]! << 24))\n        : ((b[p]! << 24) | (b[p + 1]! << 16) | (b[p + 2]! << 8) | b[p + 3]!)) >>> 0;\n}\nfunction __pgGetU64(b: Uint8Array, p: number, le: boolean): bigint {\n    const lo = __pgGetU32(b, le ? p : p + 4, le);\n    const hi = __pgGetU32(b, le ? p + 4 : p, le);\n    return (BigInt(hi) << 32n) | BigInt(lo);\n}\nfunction __pgGetF32(b: Uint8Array, p: number, le: boolean): number {\n    for (let k = 0; k < 4; k++) {\n        __pgBitsView.setUint8(k, b[p + k]!);\n    }\n    return __pgBitsView.getFloat32(0, le);\n}\nfunction __pgGetF64(b: Uint8Array, p: number, le: boolean): number {\n    for (let k = 0; k < 8; k++) {\n        __pgBitsView.setUint8(k, b[p + k]!);\n    }\n    return __pgBitsView.getFloat64(0, le);\n}\n",
+      "pgBits": "// the float bit casts (P42 D4) through one scratch DataView\nconst __pgBitsView = new DataView(new ArrayBuffer(8));\nfunction __pgF32ToBits(x: number): number {\n    __pgBitsView.setFloat32(0, x);\n    return __pgBitsView.getInt32(0);\n}\nfunction __pgF32FromBits(b: number): number {\n    __pgBitsView.setInt32(0, b);\n    return __pgBitsView.getFloat32(0);\n}\nfunction __pgF64ToBits(x: number): bigint {\n    __pgBitsView.setFloat64(0, x);\n    return __pgBitsView.getBigInt64(0);\n}\nfunction __pgF64FromBits(b: bigint): number {\n    __pgBitsView.setBigInt64(0, b);\n    return __pgBitsView.getFloat64(0);\n}\n"
+    },
+    "preludeRequires": {
+      "pgBinRead": ["pgBits"]
     },
     "tables": {
       "baseRootMembers": {
@@ -193,6 +203,9 @@
       "i32": "($x | 0)",
       "i64": "BigInt.asIntN(64, $x)",
       "u64": "BigInt.asUintN(64, $x)"
+    },
+    "checkInt": {
+      "i53": { "template": "__pgCk53($x)", "requires": ["pgCk53"] }
     },
     "absentNormalize": { "prefix": "(", "suffix": " ?? null)", "foldedBy": ["coalesce", "nullAssert", "nullSafe"] },
     "nativeCoalesceAssign": true,
@@ -817,6 +830,10 @@
             }
           ],
           [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.op", "-" ] }, { "not": { "eq": [ "node.negatesNonZeroIntLit", "true" ] } } ] },
+            { "fn": "wrap", "args": [ { "get": "node.type" }, { "tmpl": [ "-", { "emitChild": "node.operand", "side": "unary" } ] } ] }
+          ],
+          [
             {
               "and": [
                 {
@@ -848,6 +865,16 @@
                     }
                   ]
                 }
+              ]
+            }
+          ],
+          [
+            { "and": [ { "eq": [ "node.typeIsUnsigned", "true" ] }, { "eq": [ "node.op", "~" ] } ] },
+            {
+              "fn": "wrap",
+              "args": [
+                { "get": "node.type" },
+                { "tmpl": [ "~", { "emitChild": "node.operand", "side": "unary" } ] }
               ]
             }
           ]
@@ -904,6 +931,22 @@
             {
               "emit": "node.operand"
             }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.fromIsInt64", "true" ] } ] },
+            { "fn": "wrap", "args": [ { "get": "node.type" }, { "tmpl": [ "Number(", { "emit": "node.operand" }, ")" ] } ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.fromIsFloat", "true" ] } ] },
+            { "fn": "wrap", "args": [ { "get": "node.type" }, { "tmpl": [ "Math.trunc(", { "emit": "node.operand" }, ")" ] } ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.fromIsInt", "true" ] } ] },
+            { "emit": "node.operand" }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "u64" ] }, { "eq": [ "node.fromIsInt", "true" ] }, { "not": { "eq": [ "node.fromIsInt64", "true" ] } } ] },
+            { "fn": "wrap", "args": [ { "get": "node.type" }, { "tmpl": [ "BigInt(", { "emit": "node.operand" }, ")" ] } ] }
           ],
           [
             {
@@ -1236,6 +1279,56 @@
             ")"
           ]
         }
+      }
+    },
+    "SuperCall": {
+      "tmpl": [
+        "super.",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.method"
+            }
+          ]
+        },
+        "(",
+        {
+          "map": "node.args",
+          "sep": ", "
+        },
+        ")"
+      ]
+    },
+    "SuperMember": {
+      "tmpl": [
+        "super.",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.field"
+            }
+          ]
+        }
+      ]
+    },
+    "SuperMemberSet": {
+      "line": {
+        "tmpl": [
+          {
+            "emit": "stmt.target"
+          },
+          " ",
+          {
+            "get": "stmt.op"
+          },
+          " ",
+          {
+            "emit": "stmt.value"
+          },
+          ";"
+        ]
       }
     },
     "Match": {
@@ -1983,7 +2076,7 @@
                   "block": {
                     "head": {
                       "tmpl": [
-                        { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } },
+                        { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } }, { "case": { "when": [ [ { "eq": [ "decl.isOverride", "true" ] }, "override " ] ] } },
                         "get ",
                         {
                           "fn": "ident",
@@ -2045,7 +2138,7 @@
                           "block": {
                             "head": {
                               "tmpl": [
-                                { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } },
+                                { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } }, { "case": { "when": [ [ { "eq": [ "decl.isOverride", "true" ] }, "override " ] ] } },
                                 "set ",
                                 {
                                   "fn": "ident",
@@ -4394,6 +4487,26 @@
             }
           ],
           [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "or": [ { "eq": [ "node.op", "+" ] }, { "eq": [ "node.op", "-" ] }, { "eq": [ "node.op", "*" ] }, { "eq": [ "node.op", "/" ] }, { "eq": [ "node.op", "%" ] } ] } ] },
+            {
+              "fn": "wrap",
+              "args": [
+                { "get": "node.type" },
+                {
+                  "case": {
+                    "when": [
+                      [
+                        { "eq": [ "node.op", "/" ] },
+                        { "tmpl": [ "Math.trunc(", { "emitChild": "node.lhs", "side": "l" }, " / ", { "emitChild": "node.rhs", "side": "r" }, ")" ] }
+                      ]
+                    ],
+                    "else": { "tmpl": [ { "emitChild": "node.lhs", "side": "l" }, " ", { "get": "node.op" }, " ", { "emitChild": "node.rhs", "side": "r" } ] }
+                  }
+                }
+              ]
+            }
+          ],
+          [
             {
               "and": [
                 {
@@ -4430,7 +4543,8 @@
                   "tmpl": [
                     "(",
                     {
-                      "emit": "node.lhs"
+                      "emitChild": "node.lhs",
+                      "side": "l"
                     },
                     " ",
                     {
@@ -4473,13 +4587,39 @@
                   "tmpl": [
                     "(",
                     {
-                      "emit": "node.lhs"
+                      "emitChild": "node.lhs",
+                      "side": "l"
                     },
                     " << ",
                     {
                       "emitChild": "node.rhs",
                       "side": "r"
                     },
+                    ")"
+                  ]
+                }
+              ]
+            }
+          ],
+          [
+            {
+              "and": [
+                { "eq": [ "node.type", "u32" ] },
+                { "or": [ { "eq": [ "node.op", "|" ] }, { "eq": [ "node.op", "&" ] }, { "eq": [ "node.op", "^" ] } ] }
+              ]
+            },
+            {
+              "fn": "wrap",
+              "args": [
+                { "get": "node.type" },
+                {
+                  "tmpl": [
+                    "(",
+                    { "emitChild": "node.lhs", "side": "l" },
+                    " ",
+                    { "fn": "opSpelling", "args": [ { "get": "node.op" } ] },
+                    " ",
+                    { "emitChild": "node.rhs", "side": "r" },
                     ")"
                   ]
                 }
@@ -4736,13 +4876,40 @@
       "Map.keys": "[...$this.keys()]",
       "Map.values": "[...$this.values()]"
     },
+    "std.sequences": {
+      "List.toArray": "$this.slice()",
+      "Array.toArray": "$this.slice()"
+    },
     "std.io": {
       "print": "console.log(String(x))",
       "readText": "globalThis.process.getBuiltinModule('fs').readFileSync(path, 'utf8')",
       "writeText": "globalThis.process.getBuiltinModule('fs').writeFileSync(path, content)",
       "appendText": "globalThis.process.getBuiltinModule('fs').appendFileSync(path, content)",
       "fileExists": "globalThis.process.getBuiltinModule('fs').existsSync(path)",
-      "deleteFile": "globalThis.process.getBuiltinModule('fs').unlinkSync(path)"
+      "deleteFile": "globalThis.process.getBuiltinModule('fs').unlinkSync(path)",
+      "readBytes": "new Uint8Array(globalThis.process.getBuiltinModule('fs').readFileSync(path))",
+      "writeBytes": "globalThis.process.getBuiltinModule('fs').writeFileSync(path, data)"
+    },
+    "std.binary": {
+      "Bytes.type": "Uint8Array",
+      "Bytes.constructor": { "template": "__pgBytesNew($0)", "requires": ["pgBytes"] },
+      "Bytes.length": "$this.length",
+      "Bytes.get": { "template": "__pgByteAt($this, $0)", "simple": "(($0 >>> 0) < $this.length ? $this[$0]! : __pgByteOob())", "requires": ["pgBytes"] },
+      "Bytes.set": { "template": "__pgByteSet($this, $0, $1)", "simple": "($this[$0] = $1, ($0 >>> 0) < $this.length || __pgByteOob())", "requires": ["pgBytes"] },
+      "Bytes.fill": "$this.fill($0)",
+      "Bytes.toList": "Array.from($this)",
+      "Bytes.fromList": "Uint8Array.from($0)",
+      "Bytes.__pgCopyTo": "$0.set($this.subarray($2, $2 + $3), $1)",
+      "Bytes.__pgSlice": "$this.slice($0, $1)",
+      "Bytes.__pgU16": { "template": "__pgGetU16($this, $0, $1)", "requires": ["pgBinRead"] },
+      "Bytes.__pgU32": { "template": "__pgGetU32($this, $0, $1)", "requires": ["pgBinRead"] },
+      "Bytes.__pgU64": { "template": "__pgGetU64($this, $0, $1)", "requires": ["pgBinRead"] },
+      "Bytes.__pgF32": { "template": "__pgGetF32($this, $0, $1)", "requires": ["pgBinRead"] },
+      "Bytes.__pgF64": { "template": "__pgGetF64($this, $0, $1)", "requires": ["pgBinRead"] }
+    },
+    "std.encoding": {
+      "__pgCodec.fromCodePoints": { "template": "__pgFromCps($0)", "requires": ["pgCodec"] },
+      "__pgCodec.units": { "template": "__pgUnits($0)", "requires": ["pgCodec"] }
     },
     "std.math": {
       "Math.PI": "Math.PI",
@@ -4813,12 +4980,17 @@
       "i16.__pgParse": "(Number.parseInt($0, 10) << 16 >> 16)",
       "i32.__pgParse": "(Number.parseInt($0, 10) | 0)",
       "i64.__pgParse": "BigInt($0)",
+      "i53.__pgParse": "(Number.parseInt($0, 10) + 0)",
       "u8.__pgParse": "(Number.parseInt($0, 10) & 0xff)",
       "u16.__pgParse": "(Number.parseInt($0, 10) & 0xffff)",
       "u32.__pgParse": "(Number.parseInt($0, 10) >>> 0)",
       "u64.__pgParse": "BigInt($0)",
       "f32.__pgParse": "Math.fround(Number($0))",
-      "f64.__pgParse": "Number($0)"
+      "f64.__pgParse": "Number($0)",
+      "f32.toBits": { "template": "__pgF32ToBits($0)", "requires": ["pgBits"] },
+      "f32.fromBits": { "template": "__pgF32FromBits($0)", "requires": ["pgBits"] },
+      "f64.toBits": { "template": "__pgF64ToBits($0)", "requires": ["pgBits"] },
+      "f64.fromBits": { "template": "__pgF64FromBits($0)", "requires": ["pgBits"] }
     }
   },
   "fileExtension": ".ts",

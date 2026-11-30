@@ -1,0 +1,123 @@
+# S10 perf profiles (Release + -g -fno-omit-frame-pointer, ubuntu-22.04 runner, perf record -F 999 -g).
+# Inclusive (children) %, symbols >= 2 %, templates trimmed. Kernel frames under readlink/fstatat have no user
+# caller: glibc is built without frame pointers, so those stacks end in garbage addresses.
+
+== p400-typescript
+    50.16%     0.00%  [.] main
+    50.16%     0.00%  [.] 0x00007f5dc9029d90
+    50.03%     0.00%  [.] (anonymous namespace)::runBuild(std::vector<std::__cxx11::basic_string<char, std::char_traits<
+    48.93%     0.00%  [.] (anonymous namespace)::buildGroup((anonymous namespace)::RunState&, mintplayer::polyglot::cli:
+    47.83%     0.00%  [.] (anonymous namespace)::emitOne((anonymous namespace)::RunState&, (anonymous namespace)::Sectio
+    47.53%     0.00%  [.] mintplayer::polyglot::compile
+    47.51%     0.00%  [.] mintplayer::polyglot::compileImpl
+    39.53%     0.02%  [.] mintplayer::polyglot::compileImpl
+    39.53%     0.00%  [.] mintplayer::polyglot::compileImpl
+    32.61%     2.82%  [.] mintplayer::polyglot::crossModuleReferences
+    19.80%     0.00%  [k] entry_SYSCALL_64_after_hwframe
+    19.56%     1.36%  [k] do_syscall_64
+    19.08%     0.00%  [k] 0x726f772f72656e6e
+    17.93%     3.81%  [.] readlink
+    17.79%     0.21%  [k] x64_sys_call
+    15.22%     0.17%  [.] mintplayer::polyglot::crossModuleReferences
+    15.14%     0.55%  [.] mintplayer::polyglot::crossModuleReferences
+    12.37%     0.08%  [k] __x64_sys_readlink
+    12.28%     0.40%  [k] do_readlinkat
+    11.24%     0.19%  [k] user_path_at_empty
+     9.87%     0.36%  [k] filename_lookup
+     9.25%     0.68%  [k] path_lookupat
+     6.58%     2.12%  [k] link_path_walk.part.0.constprop.0
+     5.29%     0.70%  [.] fstatat64
+     5.12%     0.02%  [.] mintplayer::polyglot::runFrontEnd
+     4.95%     3.62%  [.] std::__detail::_Map_base<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocat
+     4.47%     3.22%  [.] std::__detail::_Map_base<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocat
+     4.28%     0.97%  [.] std::__detail::_Map_base<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocat
+
+== p400-csharp
+    43.61%     0.00%  [k] entry_SYSCALL_64_after_hwframe
+    43.18%     3.24%  [k] do_syscall_64
+    42.94%     0.00%  [k] 0x726f772f72656e6e
+    39.60%     8.59%  [.] readlink
+    38.69%     0.38%  [k] x64_sys_call
+    33.21%     0.00%  [.] main
+    33.21%     0.00%  [.] 0x00007f13fc029d90
+    32.87%     0.00%  [.] (anonymous namespace)::runBuild(std::vector<std::__cxx11::basic_string<char, std::char_traits<
+    30.44%     0.00%  [.] (anonymous namespace)::buildGroup((anonymous namespace)::RunState&, mintplayer::polyglot::cli:
+    28.29%     0.00%  [.] (anonymous namespace)::emitOne((anonymous namespace)::RunState&, (anonymous namespace)::Sectio
+    27.15%     0.00%  [.] mintplayer::polyglot::compile
+    27.15%     0.00%  [.] mintplayer::polyglot::compileImpl
+    27.10%     0.19%  [k] __x64_sys_readlink
+    26.81%     0.91%  [k] do_readlinkat
+    24.48%     0.91%  [k] user_path_at_empty
+    21.37%     0.81%  [k] filename_lookup
+    20.37%     1.67%  [k] path_lookupat
+    13.41%     4.01%  [k] link_path_walk.part.0.constprop.0
+    11.40%     1.53%  [.] fstatat64
+    10.88%     0.00%  [.] mintplayer::polyglot::runFrontEnd
+     8.92%     0.05%  [k] __x64_sys_newfstatat
+     8.87%     0.05%  [k] __do_sys_newfstatat
+     8.87%     0.00%  [.] 0x0000000000000028
+     8.49%     0.00%  [.] mintplayer::polyglot::compileImpl
+     8.44%     0.00%  [.] mintplayer::polyglot::compileImpl
+     8.21%     0.19%  [k] vfs_fstatat
+     7.87%     0.48%  [k] getname_flags
+     7.30%     0.67%  [k] getname_flags.part.0
+
+== p10-typescript
+    54.55%     0.00%  [.] main
+    54.55%     0.00%  [.] 0x00007f7070029d90
+    42.42%     0.00%  [.] (anonymous namespace)::runBuild(std::vector<std::__cxx11::basic_string<char, std::char_traits<
+    39.39%     0.00%  [.] (anonymous namespace)::buildGroup((anonymous namespace)::RunState&, mintplayer::polyglot::cli:
+    39.39%     0.00%  [.] (anonymous namespace)::emitOne((anonymous namespace)::RunState&, (anonymous namespace)::Sectio
+    39.39%     0.00%  [.] mintplayer::polyglot::compile
+    39.39%     0.00%  [.] mintplayer::polyglot::compileImpl
+    24.24%     0.00%  [.] mintplayer::polyglot::compileImpl
+    21.21%     0.00%  [.] mintplayer::polyglot::compileImpl
+    15.15%     3.03%  [.] mintplayer::polyglot::EmitterBase::runDeclRule
+    15.15%     0.00%  [.] mintplayer::polyglot::(anonymous namespace)::LoadedBackend::emit
+    15.15%     0.00%  [.] mintplayer::polyglot::InterpretedEmitter::emit[abi:cxx11]
+    12.12%     0.00%  [.] (anonymous namespace)::loadPluginsNextToExe(char const*)
+    12.12%     0.00%  [k] do_syscall_64
+    12.12%     0.00%  [k] entry_SYSCALL_64_after_hwframe
+    12.12%     0.00%  [.] mintplayer::polyglot::loadBackend
+    12.12%     0.00%  [.] mintplayer::polyglot::runFrontEnd
+    12.12%     0.00%  [k] x64_sys_call
+     9.09%     0.00%  [.] mintplayer::polyglot::(anonymous namespace)::buildBackend
+     9.09%     0.00%  [.] mintplayer::polyglot::engine::evalRule
+     9.09%     0.00%  [.] 0x00007f70700a47d0
+     6.06%     6.06%  [.] mintplayer::polyglot::json::(anonymous namespace)::Parser::parseValueInner()
+     6.06%     6.06%  [.] strlen@plt
+     6.06%     3.03%  [k] __handle_mm_fault
+     6.06%     3.03%  [.] fstatat64
+     6.06%     3.03%  [.] mintplayer::polyglot::(anonymous namespace)::Checker::checkStmt
+     6.06%     3.03%  [.] mintplayer::polyglot::json::parse
+     6.06%     0.00%  [k] add_dirent_to_buf
+
+== p10-csharp
+    64.29%     0.00%  [.] main
+    64.29%     0.00%  [.] 0x00007fce65c29d90
+    39.29%     0.00%  [.] (anonymous namespace)::runBuild(std::vector<std::__cxx11::basic_string<char, std::char_traits<
+    35.71%     0.00%  [.] (anonymous namespace)::buildGroup((anonymous namespace)::RunState&, mintplayer::polyglot::cli:
+    35.71%     0.00%  [.] (anonymous namespace)::emitOne((anonymous namespace)::RunState&, (anonymous namespace)::Sectio
+    32.14%     0.00%  [.] mintplayer::polyglot::compile
+    32.14%     0.00%  [.] mintplayer::polyglot::compileImpl
+    25.00%     0.00%  [.] (anonymous namespace)::loadPluginsNextToExe(char const*)
+    25.00%     0.00%  [.] mintplayer::polyglot::loadBackend
+    17.86%     0.00%  [k] do_syscall_64
+    17.86%     0.00%  [k] entry_SYSCALL_64_after_hwframe
+    17.86%     0.00%  [.] mintplayer::polyglot::(anonymous namespace)::buildBackend
+    14.29%     0.00%  [.] mintplayer::polyglot::runFrontEnd
+    14.29%     0.00%  [k] x64_sys_call
+    14.29%     0.00%  [k] 0x726f772f72656e6e
+    10.71%     3.57%  [.] mintplayer::polyglot::EmitterBase::emitStmt
+    10.71%     0.00%  [.] mintplayer::polyglot::(anonymous namespace)::LoadedBackend::emit
+    10.71%     0.00%  [.] mintplayer::polyglot::EmitterBase::runDeclRule
+    10.71%     0.00%  [.] mintplayer::polyglot::InterpretedEmitter::emit[abi:cxx11]
+    10.71%     0.00%  [.] mintplayer::polyglot::compileImpl
+    10.71%     0.00%  [.] mintplayer::polyglot::compileImpl
+     7.14%     7.14%  [k] link_path_walk.part.0.constprop.0
+     7.14%     7.14%  [.] 0x000000000019d887
+     7.14%     3.57%  [.] __close_nocancel
+     7.14%     3.57%  [.] mintplayer::polyglot::IrExprCtx::get
+     7.14%     3.57%  [.] mintplayer::polyglot::json::(anonymous namespace)::Parser::parseValueInner()
+     7.14%     3.57%  [.] mintplayer::polyglot::json::parse
+     7.14%     0.00%  [k] __handle_mm_fault

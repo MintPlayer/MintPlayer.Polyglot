@@ -1,0 +1,56 @@
+// P42 slice 6 (T6.2): the order and number of lambda calls are the same on every target, because each operation is
+// one .pg loop (no LINQ, Array.prototype or itertools semantics): `map` and `filter` call once per element in
+// order, `any` stops at the first true, `all` at the first false, `firstOrNull` at the first match from the start,
+// and `lastOrNull` at the first match from the end.
+import { List } from "std.collections"
+import "std.sequences"
+
+class Log {
+  var lines: List<string> = []
+
+  fn note(s: string) {
+    this.lines.add(s)
+  }
+
+  // The calls so far, space-separated; the log starts over.
+  fn take(): string {
+    var s = ""
+    for line in this.lines {
+      if s != "" {
+        s += " "
+      }
+      s += line
+    }
+    this.lines.clear()
+    return s
+  }
+}
+
+fn seen(log: Log, tag2: string, x: i32): i32 {
+  log.note("${tag2}${x}")
+  return x
+}
+
+fn main() {
+  let xs: List<i32> = [1, 2, 3, 4, 5]
+  let log = Log()
+
+  let doubled = xs.map((x) => seen(log, "m", x) * 2)
+  print("map: " + log.take() + " | ${doubled.count}")
+  let evens = xs.filter((x) => seen(log, "f", x) % 2 == 0)
+  print("filter: " + log.take() + " | ${evens.count}")
+  let anyBig = xs.any((x) => seen(log, "a", x) > 2)
+  print("any: " + log.take() + " | ${anyBig}")
+  let allSmall = xs.all((x) => seen(log, "l", x) < 3)
+  print("all: " + log.take() + " | ${allSmall}")
+  let first = xs.firstOrNull((x) => seen(log, "p", x) % 2 == 0) ?? -1
+  print("firstOrNull: " + log.take() + " | ${first}")
+  let last = xs.lastOrNull((x) => seen(log, "q", x) % 2 == 1) ?? -1
+  print("lastOrNull: " + log.take() + " | ${last}")
+  let n = xs.countWhere((x) => seen(log, "c", x) > 3)
+  print("countWhere: " + log.take() + " | ${n}")
+  let total = xs.fold(0, (acc, x) => acc + seen(log, "s", x))
+  print("fold: " + log.take() + " | ${total}")
+  let none = xs.firstOrNull((x) => seen(log, "z", x) > 9) ?? -1
+  print("no match: " + log.take() + " | ${none}")
+}

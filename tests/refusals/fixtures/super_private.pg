@@ -1,0 +1,8 @@
+// REFUSED (P42 R4): `super.secret()` reaches a member private to the base — a subclass cannot (C# CS0122, TS2341).
+open class A {
+  private fn secret(): i32 => 1
+}
+
+class B : A {
+  fn n(): i32 => super.secret()
+}

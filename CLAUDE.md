@@ -190,8 +190,16 @@ the esbuild-pattern npm CLI sibling), **P16d** (Visual Studio LSP client — bui
 **P20** (alternative input "skins" — designed, demand-gated). **P40** (issue #73 library-grade output) is
 merged (PR #75, approved by the Spark session after 10 review rounds; `docs/prd/issue-73-library-grade/`).
 
-**Next step:** land P41 (issues #76 + #68 + the 5-minute CI wall, `docs/prd/issue-76-68-deterministic-output/`,
-built, PR open); then issue #74, P23 verification, or the P22 tail.
+**P41** (issues #76 + #68 + the 5-minute CI wall) is merged (`50ab7a3`).
+
+**P42** (issue #83, library-scale port support for a DWG/DXF library: bytes, encodings, `Meta.members`, `super`,
+constructors, sequences, `i53`, 800-module builds; `docs/prd/issue-83-dwg-library/`) is built on PR #84
+(slices 1–10, 2026-11-30), reviewed slice by slice by the Mercator session; it merges once that session agrees and CI is green.
+The `scale / typescript` and `scale / csharp` legs now block every PR.
+
+**Next step:** issue #86 (incremental analysis: the LSP loop, and reusing checked modules across the roots of
+one build, which the 50-top scale shape needs to reach P42's 30 s acceptance), issue #74, P23 verification, or
+the P22 tail.
 
 To verify a build: `pwsh scripts/build-and-test.ps1` (build → unit tests → differential C#/TS/Python
 conformance), or the **`/build-and-test`** skill.

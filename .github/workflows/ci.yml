@@ -55,9 +55,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install toolchain (cmake, g++)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq cmake g++
-
+      # cmake and g++ come with the ubuntu-22.04 image (the coverage job builds on them too), so no apt step:
+      # its `apt-get update` cost ~17 s, and every leg below waits for this job (P42 slice 8 review).
       - name: Build (cmake Release, -j nproc)
         run: bash scripts/build-linux.sh
 
@@ -100,9 +99,11 @@ jobs:
               pwsh -NoProfile -File tests/watch/run-watch.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
               pwsh -NoProfile -File tests/registry/run-registry.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
 
-          # The CLI front door, the §3.B refusal contract and the LSP protocol gate: dependency-free
-          # (none of the three probes for node/dotnet/python/php).
+          # The CLI front door, the §3.B refusal contract and the LSP protocol gate. Only the smoke's P42
+          # T9.5 host check needs a runtime: node >= 22, which runs the emitted TS by type-stripping (the
+          # image ships 20; without it that one check skips with a note).
           - leg: smoke-refusals-lsp
+            node: 22
             run: |
               pwsh -NoProfile -File tests/cli/run-cli-smoke.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
               pwsh -NoProfile -File tests/refusals/run-refusals.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
@@ -169,12 +170,64 @@ jobs:
       - name: Run leg
         run: ${{ matrix.run }}
 
+  # P42 slice 8 (T8.3, D17): the scale guard, BLOCKING. One job per target on the build artifact, in parallel with the
+  # legs. Each generates the T8.1 fixture (an ACadSharp-shaped library) at 400 and 800 modules, one top and 50 tops,
+  # and builds it with the Release CLI: the one-top fixture cold, unchanged and with one file touched, the 50-top
+  # fixture cold. It fails when an 800-module cold build takes more than 60 s or cold(800)/cold(400) exceeds 2.3
+  # (tests/scale/run-scale.ps1). Issue #83's acceptance is <= 30 s per target; the table in the log shows it.
+  scale:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    name: scale / ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [typescript, csharp]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download binaries + plugins
+        uses: actions/download-artifact@v4
+        with:
+          name: polyglot-linux
+          path: build
+
+      - name: Restore executable bits
+        run: chmod +x build/polyglot build/polyglot-tests
+
+      - name: Build the scale fixture and check the gates
+        run: pwsh -NoProfile -File tests/scale/run-scale.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" -Target ${{ matrix.target }} -Work /tmp/polyglot-scale
+
+  # P42 slice 3 (T2.10, S12): std.encoding's code-page tables and the encoding goldens are GENERATED from .NET 10.
+  # `-Verify` regenerates both in memory from this runner's .NET 10 and fails on any difference from the committed
+  # files (CRLF-normalized), so a hand edit, a stale table or a .NET patch that moved a mapping cannot merge. Needs
+  # only the SDK, not the built binary, so it runs beside `build` rather than after it.
+  encoding-tables:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    name: encoding tables (-Verify)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Regenerate and diff
+        run: pwsh -NoProfile -File scripts/gen-encoding-tables.ps1 -Verify
+
   # Wave-2 slice 7: C++ line coverage of the Core/CLI, report-only (no threshold until a baseline
   # exists). Unit suite + a four-target CLI transpile sweep of the conformance programs, so both the
   # front-end AND the emitter/rule-interpreter paths accumulate .gcda. What this deliberately does NOT
   # measure: the plugin JSON templates — their instrument is the differential conformance suite.
   # Builds its OWN instrumented Debug binary (not the artifact above), so it runs in parallel with
-  # `build` rather than after it; ~4 min today, inside the wall on its own.
+  # `build` rather than after it. It is the run's critical path: 3–5 min depending on the runner (P42 measured
+  # 174–300 s for the same commit range), so its fixed costs are kept small — gcovr from pip, the arm-trace fold
+  # in compiled C# (scripts/arm-trace-fold.cs, ~35 s → ~2 s).
   coverage:
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -188,8 +241,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install toolchain (cmake, g++, gcovr)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq cmake g++ gcovr
+      # cmake and g++ come with the ubuntu-22.04 image; only gcovr is missing. pip instead of apt skips the
+      # ~15 s `apt-get update` on the job that sets the wall (P42 slice 10). 5.0 is the version jammy's apt
+      # shipped, so the report flags below (`--xml`, see that step) are unchanged.
+      - name: Install gcovr
+        run: sudo python3 -m pip install -q gcovr==5.0
 
       - name: Build (Debug, --coverage)
         run: |
@@ -202,17 +258,22 @@ jobs:
 
       # `|| true` throughout: this leg's job is EXECUTION, not verification — correctness is the
       # Windows differential gate's job, and a failing transpile must not fail the coverage job.
-      # --emit-arm-trace appends to one file across every invocation (the numerator AND the
-      # denominator come from the compiler's own parse — see arm_trace.hpp).
+      # The sweeps run one CLI process per core (P42: serial, they took 2–3 of the job's 5 minutes
+      # and a slow runner crossed the wall). Each process writes its OWN arm trace under /tmp/arm
+      # (the numerator AND the denominator come from the compiler's own parse — see arm_trace.hpp);
+      # concurrent appends to one file could interleave a buffered record, and the aggregator takes
+      # the max per line, so the files are concatenated in any order before the lcov step. libgcov
+      # merges each .gcda under a file lock, so parallel processes are safe for gcovr too. Each
+      # build gets its own --out directory, so no two processes write the same std module file.
       - name: Conformance transpile sweep (instrumented CLI, all four targets)
         run: |
-          mkdir -p /tmp/cov-out coverage/plugins
+          mkdir -p /tmp/arm /tmp/cov-out coverage/plugins
           for t in csharp typescript python php; do
-            for p in tests/conformance/programs/*.pg; do
-              ./build-cov/polyglot --emit-arm-trace /tmp/arm-trace.tsv \
-                build "$p" --target "$t" --lib io --out /tmp/cov-out >/dev/null 2>&1 || true
-            done
-          done
+            for p in tests/conformance/programs/*.pg; do printf '%s %s\n' "$t" "$p"; done
+          done | xargs -P "$(nproc)" -n 2 sh -c '
+            n=$(basename "$2" .pg)
+            ./build-cov/polyglot --emit-arm-trace "/tmp/arm/build-$1-$n.tsv" \
+              build "$2" --target "$1" --lib io --out "/tmp/cov-out/$1/$n" >/dev/null 2>&1 || true' sh
 
       # Widen past `build`, or the diagnostic and front-end-only paths read as dead code and
       # dishonestly depress the baseline. Both are runtime-free, so this costs seconds.
@@ -223,24 +284,28 @@ jobs:
       - name: Multi-module sweep (config-sourced, all targets at once)
         run: |
           for d in tests/conformance/programs/*/; do
-            [ -f "$d/entry.pg" ] || continue
-            w="/tmp/cov-mod/$(basename "$d")"
-            mkdir -p "$w" && cp -r "$d"/* "$w"/
-            echo '{ "targets": ["csharp","typescript","python","php"] }' > "$w/pgconfig.json"
-            ./build-cov/polyglot --emit-arm-trace /tmp/arm-trace.tsv \
-              build "$w/entry.pg" --root "$w" --lib io --out "$w" >/dev/null 2>&1 || true
-          done
+            [ -f "$d/entry.pg" ] && printf '%s\n' "$d"
+          done | xargs -P "$(nproc)" -n 1 sh -c '
+            n=$(basename "$1")
+            w="/tmp/cov-mod/$n"
+            mkdir -p "$w" && cp -r "$1"/* "$w"/
+            echo "{ \"targets\": [\"csharp\",\"typescript\",\"python\",\"php\"] }" > "$w/pgconfig.json"
+            ./build-cov/polyglot --emit-arm-trace "/tmp/arm/mod-$n.tsv" \
+              build "$w/entry.pg" --root "$w" --lib io --out "$w" >/dev/null 2>&1 || true' sh
 
       - name: Diagnostic sweep (refusals + check)
         run: |
-          for p in tests/refusals/fixtures/*.pg; do
-            ./build-cov/polyglot --emit-arm-trace /tmp/arm-trace.tsv \
-              build "$p" --target csharp --lib io --out /tmp/cov-out >/dev/null 2>&1 || true
-          done
-          for p in tests/conformance/programs/*.pg; do
-            ./build-cov/polyglot --emit-arm-trace /tmp/arm-trace.tsv \
-              check "$p" --lib io >/dev/null 2>&1 || true
-          done
+          for p in tests/refusals/fixtures/*.pg; do printf 'refusal %s\n' "$p"; done > /tmp/diag.lst
+          for p in tests/conformance/programs/*.pg; do printf 'check %s\n' "$p"; done >> /tmp/diag.lst
+          xargs -P "$(nproc)" -n 2 sh -c '
+            n=$(basename "$2" .pg)
+            if [ "$1" = refusal ]; then
+              ./build-cov/polyglot --emit-arm-trace "/tmp/arm/refusal-$n.tsv" \
+                build "$2" --target csharp --lib io --out "/tmp/cov-out/refusal/$n" >/dev/null 2>&1 || true
+            else
+              ./build-cov/polyglot --emit-arm-trace "/tmp/arm/check-$n.tsv" \
+                check "$2" --lib io >/dev/null 2>&1 || true
+            fi' sh < /tmp/diag.lst
 
       # Same reason as the multi-module sweep above: `coverage remap` is a whole subcommand plus four
       # report readers and writers that `build` never reaches, so without this sweep it reads as dead
@@ -302,6 +367,7 @@ jobs:
       # whether the server ingests and renders a report whose source file is a .json.
       - name: Plugin arm coverage (trace -> lcov)
         run: |
+          cat /tmp/arm/*.tsv > /tmp/arm-trace.tsv
           pwsh -NoProfile -File scripts/arm-trace-to-lcov.ps1 \
             -Trace /tmp/arm-trace.tsv -OutDir coverage/plugins
 

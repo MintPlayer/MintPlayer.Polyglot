@@ -1,0 +1,60 @@
+// P42 slice 2 (T1.2): every out-of-range `Bytes` operation throws the std `Error`, with the same text on all
+// four targets. Index get/set and a negative length use .NET's own texts (C# keeps the native `byte[]`, whose
+// exceptions are the std `Error`; the other targets' checked helpers throw those texts). copyTo/slice are
+// guarded in std.binary's own .pg, so their message names the whole range. No target may wrap a negative
+// index (Python's `b[-1]`) or clamp a range (JS `subarray`).
+
+import "std.io"
+import { Bytes } from "std.binary"
+
+fn attempt(label: string, f: () => string) {
+  try {
+    print(label + " = " + f())
+  } catch (e: Error) {
+    print(label + " threw: " + e.message)
+  }
+}
+
+// The index and the length go through parameters: a constant negative one is a C# compile error/warning.
+fn getAt(b: Bytes, i: i32): string {
+  return "${b[i]}"
+}
+
+fn setAt(b: Bytes, i: i32): string {
+  b[i] = 1u8
+  return "stored"
+}
+
+fn make(n: i32): string {
+  return "${Bytes(n).length}"
+}
+
+fn copy(src: Bytes, dst: Bytes, targetOffset: i32, sourceOffset: i32, count: i32): string {
+  src.copyTo(dst, targetOffset, sourceOffset, count)
+  return "copied"
+}
+
+fn main() {
+  let b = Bytes(3)
+  attempt("get 2", () => getAt(b, 2))
+  attempt("get 3", () => getAt(b, 3))
+  attempt("get -1", () => getAt(b, -1))
+  attempt("set 2", () => setAt(b, 2))
+  attempt("set 3", () => setAt(b, 3))
+  attempt("set -1", () => setAt(b, -1))
+  attempt("new -1", () => make(-1))
+  attempt("new 0", () => make(0))
+
+  let d = Bytes(4)
+  attempt("copy ok", () => copy(b, d, 1, 0, 3))
+  attempt("copy count", () => copy(b, d, 0, 0, 4))
+  attempt("copy src", () => copy(b, d, 0, 1, 3))
+  attempt("copy dst", () => copy(b, d, 2, 0, 3))
+  attempt("copy neg", () => copy(b, d, 0, 0, -1))
+  attempt("copy negsrc", () => copy(b, d, 0, -1, 1))
+
+  attempt("slice ok", () => "${b.slice(0, 3).length}")
+  attempt("slice end", () => "${b.slice(1, 4).length}")
+  attempt("slice start", () => "${b.slice(-1, 2).length}")
+  attempt("slice inverted", () => "${b.slice(2, 1).length}")
+}

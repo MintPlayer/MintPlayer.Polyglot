@@ -1,0 +1,44 @@
+// P42 R3 (T3.4): an enum member travels in the union's i32 case. `get` gives the integer (`(i32)e`), and `set`
+// takes one back through the unchecked `(E)n` (D22), so a declared value and an undeclared one both round-trip.
+import "std.io"
+
+attribute Code(n: i32)
+
+enum LineWeight { ByLayer = -1, Thin = 13, Thick = 50 }
+
+union DxfValue {
+  Int(n: i32),
+  Text(s: string)
+}
+
+class Line {
+  [Code(370)] var weight: LineWeight = LineWeight.Thin
+  [Code(8)] var layer: string = "0"
+}
+
+fn intOf(v: DxfValue): i32 => match v {
+  Int(n) => n,
+  Text(_) => -999
+}
+
+fn main() {
+  var line = Line()
+  let table = Meta.members<Line, Code, DxfValue>()
+  let w = table[0]
+  print(w.name + " ${intOf(w.get(line))}")
+  let s = w.set
+  if s != null {
+    s(line, Int(50))
+    print(line.weight == LineWeight.Thick)
+    print(intOf(w.get(line)))
+    s(line, Int(77))
+    print((i32)line.weight)
+    print(LineWeight.isDefined((i32)line.weight))
+    print(intOf(w.get(line)))
+    try {
+      s(line, Text("heavy"))
+    } catch (e: Error) {
+      print(e.message)
+    }
+  }
+}

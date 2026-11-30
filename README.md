@@ -396,8 +396,8 @@ The emitted C# needs **C# 11 and a .NET 8 BCL** (`std.collections` `Map<K, V>` n
 
 `csharp.class` renames only the top-level wrapper. Your own `extension` functions live in a separate static
 class, `PolyglotExtensions`, in the same namespace, with the same `csharp.access`. The `std` guards
-(`_pg_charAt`, `_pg_split`, …) are plain `internal static` methods of the wrapper class, called as
-`PolyglotProgram._pg_charAt(s, 1)`; they are not `this string` extensions, so an assembly you grant
+(`_pg_string__charAt`, `_pg_string__split`, …) are plain `internal static` methods of the wrapper class, called as
+`PolyglotProgram._pg_string__charAt(s, 1)`; they are not `this string` extensions, so an assembly you grant
 `InternalsVisibleTo` sees nothing new on `string`. Give each library its own `csharp.namespace` and these
 helpers never meet.
 

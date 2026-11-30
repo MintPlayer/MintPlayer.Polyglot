@@ -1,0 +1,122 @@
+// P42 slice 2 (T1.6): BinaryWriter writes every width in both byte orders; the bytes are pinned as hex rows
+// and read back through BinaryReader. Then the buffer rules: growth from a zero capacity, overwriting
+// after moving `position` back (length unchanged), a gap past the end zero-filled, `toBytes` a copy, and the
+// two refusals (a capacity out of range, a write at a negative position).
+
+import "std.io"
+import { List } from "std.collections"
+import { Bytes, BinaryReader, BinaryWriter } from "std.binary"
+
+fn bytesOf(xs: List<i32>): Bytes {
+  let b = Bytes(xs.count)
+  for i in 0..xs.count {
+    b[i] = (u8)xs[i]
+  }
+  return b
+}
+
+fn dump(b: Bytes): string {
+  var s = ""
+  for i in 0..b.length {
+    if i > 0 {
+      s = s + " "
+    }
+    s = s + b[i].toHex(2)
+  }
+  return "[" + s + "]"
+}
+
+fn rows(b: Bytes) {
+  var start = 0
+  while start < b.length {
+    var end = start + 16
+    if end > b.length {
+      end = b.length
+    }
+    print(dump(b.slice(start, end)))
+    start = end
+  }
+}
+
+fn attempt(label: string, f: () => string) {
+  try {
+    print(label + " = " + f())
+  } catch (e: Error) {
+    print(label + " threw: " + e.message)
+  }
+}
+
+fn main() {
+  let w = BinaryWriter()
+  w.writeU8(171u8)
+  w.writeI8((i8)(-2))
+  w.writeU16(4660u16)
+  w.writeU16BE(4660u16)
+  w.writeI16((i16)(-300))
+  w.writeI16BE((i16)(-300))
+  w.writeU32(305419896u32)
+  w.writeU32BE(4294967280u32)
+  w.writeI32(-2)
+  w.writeI32BE(-305419896)
+  w.writeU64(81985529216486895u64)
+  w.writeU64BE(u64.parseHex("FEDCBA9876543210"))
+  w.writeI64(-2i64)
+  w.writeI64BE(-81985529216486895i64)
+  w.writeF32((f32)1.5)
+  w.writeF32BE((f32)-2.25)
+  w.writeF64(-2.25)
+  w.writeF64BE(1.5)
+  w.writeBytes(bytesOf([0xDE, 0xAD]))
+  print(w.length)              // 84
+  print(w.position)            // 84
+  let out = w.toBytes()
+  rows(out)
+
+  let r = BinaryReader(out)
+  print(r.readU8())            // 171
+  print(r.readI8())            // -2
+  print(r.readU16())           // 4660
+  print(r.readU16BE())         // 4660
+  print(r.readI16())           // -300
+  print(r.readI16BE())         // -300
+  print(r.readU32())           // 305419896
+  print(r.readU32BE())         // 4294967280
+  print(r.readI32())           // -2
+  print(r.readI32BE())         // -305419896
+  print(r.readU64())           // 81985529216486895
+  print(r.readU64BE().toHex()) // FEDCBA9876543210
+  print(r.readI64())           // -2
+  print(r.readI64BE())         // -81985529216486895
+  print(r.readF32())           // 1.5
+  print(r.readF32BE())         // -2.25
+  print(r.readF64())           // -2.25
+  print(r.readF64BE())         // 1.5
+  print(dump(r.readBytes(2)))  // [DE AD]
+  print(r.remaining)           // 0
+
+  let g = BinaryWriter(0)
+  for i in 0..20 {
+    g.writeU8((u8)i)
+  }
+  print(g.length)              // 20
+  g.position = 0
+  g.writeU16BE(65535u16)
+  print(g.length)              // 20
+  print(g.position)            // 2
+  g.position = 22
+  g.writeU8(9u8)
+  print(g.length)              // 23
+  print(dump(g.toBytes().slice(0, 4)))    // [FF FF 02 03]
+  print(dump(g.toBytes().slice(16, 23)))  // [10 11 12 13 00 00 09]
+  let copy = g.toBytes()
+  copy[0] = 0u8
+  print(g.toBytes()[0])        // 255
+
+  attempt("capacity -1", () => "${BinaryWriter(-1).length}")
+  attempt("capacity 0", () => "${BinaryWriter(0).length}")
+  g.position = -1
+  attempt("write at -1", () => {
+    g.writeU8(1u8)
+    return "${g.length}"
+  })
+}

@@ -225,7 +225,7 @@ private:
             case ExprKind::Bool:  repr = static_cast<const BoolLit&>(e).value ? "true" : "false"; break;
             case ExprKind::Str:   repr = "\"" + static_cast<const StrLit&>(e).value + "\""; break;
             case ExprKind::Var:   repr = static_cast<const Var&>(e).name; break;
-            case ExprKind::This:  repr = "this"; break;
+            case ExprKind::This:  repr = static_cast<const This&>(e).isSuper ? "super" : "this"; break;
             case ExprKind::MethodCall: {
                 const auto& mc = static_cast<const MethodCall&>(e);
                 repr = (mc.object ? expr(*mc.object) : mc.staticType) + "." + mc.method + "(";

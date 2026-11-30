@@ -1,0 +1,20 @@
+// REFUSED (P42 R3, T3.8): a member table's A (and memberGroups' C) must be an `attribute` declaration; a record of
+// the same shape is not portable metadata.
+import "std.io"
+
+record Code(n: i32)
+attribute Tag(n: i32)
+record Marker(name: string)
+
+union DxfValue {
+  Int(n: i32)
+}
+
+class Line {
+  [Tag(1)] var flags: i32 = 0
+}
+
+fn main() {
+  print(Meta.members<Line, Code, DxfValue>().count)
+  print(Meta.memberGroups<Line, Tag, DxfValue, Marker>().count)
+}

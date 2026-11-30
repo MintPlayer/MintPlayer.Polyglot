@@ -132,7 +132,10 @@ void run_frontend() {
         check(ts.ok, "compile: program -> TS succeeds");
         check(has(ts.code, "function add(a: number, b: number): number"), "TS: function signature mapped");
         // print's typescript `actual` wraps in String(...) so bigint/number print identically to C# WriteLine.
-        check(has(ts.code, "console.log(String(x))"), "TS: std.io print body -> console.log(String(x))");
+        // P42 D21: std.io is its own shared file on TS; the entry imports print from it.
+        check(has(moduleCode(ts, "__polyglot_std_io"), "console.log(String(x))"),
+              "TS: std.io print body -> console.log(String(x))");
+        check(has(ts.code, "import { print } from \"./__polyglot_std_io\""), "TS: the entry imports print from std.io's file");
         check(has(ts.code, "print(add(sum, 100))"), "TS: print call site");
         check(has(ts.code, "\nmain();\n"), "TS: top-level main() call emitted");
     }

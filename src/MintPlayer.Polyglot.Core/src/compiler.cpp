@@ -12,10 +12,12 @@
 #include "mintplayer/polyglot/capability.hpp"
 #include "mintplayer/polyglot/lexer.hpp"
 #include "mintplayer/polyglot/lower.hpp"
+#include "mintplayer/polyglot/parse_cache.hpp"
 #include "mintplayer/polyglot/parser.hpp"
 #include "mintplayer/polyglot/pg_printer.hpp"
 #include "mintplayer/polyglot/reachability.hpp"
 #include "mintplayer/polyglot/sema.hpp"
+#include "mintplayer/polyglot/std_generated.hpp"
 
 namespace mintplayer::polyglot {
 
@@ -70,14 +72,85 @@ extern class Map<K: IMapKey, V> {
   fn values(): List<V> {
   }
 }
+// P42 R6 (D14): an insertion-ordered set, written in .pg over Map<T, bool>, so it inherits Map's pinned order
+// (re-adding a removed item puts it last), its key restriction (IMapKey) and PHP's key handling.
+class Set<T: IMapKey> {
+  private var items: Map<T, bool> = Map<T, bool>()
+  let count: i32 => this.items.count
+  // false when the item was already present (the set is unchanged).
+  fn add(item: T): bool {
+    if this.items.has(item) {
+      return false
+    }
+    this.items.set(item, true)
+    return true
+  }
+  fn has(item: T): bool => this.items.has(item)
+  // false when the item was absent.
+  fn remove(item: T): bool => this.items.remove(item)
+  fn clear() {
+    this.items = Map<T, bool>()
+  }
+  // A snapshot, in insertion order.
+  fn toList(): List<T> => this.items.keys()
+}
+// P42 R6: a FIFO queue over List<T> with a head index (TS has no native queue, and shifting an array is O(n)).
+// When the head passes half the list, the live items move to a new list: amortised O(1) per operation.
+class Queue<T> {
+  private var items: List<T> = List<T>()
+  private var head: i32 = 0
+  let count: i32 => this.items.count - this.head
+  fn isEmpty(): bool => this.items.count == this.head
+  fn enqueue(item: T) {
+    this.items.add(item)
+  }
+  // null when the queue is empty.
+  fn dequeue(): T? {
+    if this.head >= this.items.count {
+      return null
+    }
+    let item = this.items[this.head]
+    this.head += 1
+    if this.head * 2 > this.items.count {
+      this.items = this.toList()
+      this.head = 0
+    }
+    return item
+  }
+  // null when the queue is empty.
+  fn peek(): T? {
+    if this.head >= this.items.count {
+      return null
+    }
+    return this.items[this.head]
+  }
+  fn clear() {
+    this.items = List<T>()
+    this.head = 0
+  }
+  // A snapshot, front first.
+  fn toList(): List<T> {
+    let out = List<T>()
+    var i = this.head
+    while i < this.items.count {
+      out.add(this.items[i])
+      i += 1
+    }
+    return out
+  }
+}
 )PG";
 
 // std.io — filesystem access bound per target via the capability mechanism (expect + per-target actual).
 // A top-level `actual` `extern("…")` is emitted verbatim, so the template references the function's
 // parameters BY NAME (`path`, `content`) — they emit unchanged to both targets. Unit-returning bindings
 // use a block body `{ extern("…") }` (an `=> extern` expression-body would expect a value). File IO is not
-// on the §3.B refuse-list, so it's permitted.
+// on the §3.B refuse-list, so it's permitted. `readBytes`/`writeBytes` (P42 R1) take std.binary's `Bytes`, so
+// this module links std.binary: its names share every std.io closure's namespace (SPEC §11), but it gets no
+// output file unless something reaches it (moveStdModulesOutOfPrelude).
 const char* STD_IO = R"PG(
+import { Bytes } from "std.binary"
+
 expect fn print<T>(x: T)
 
 expect fn readText(path: string): string
@@ -89,6 +162,10 @@ expect fn appendText(path: string, content: string)
 expect fn fileExists(path: string): bool
 
 expect fn deleteFile(path: string)
+
+expect fn readBytes(path: string): Bytes
+
+expect fn writeBytes(path: string, data: Bytes)
 )PG";
 
 // std.math — the Math namespace as a native-backed `extern class` (preserving the `Math.sqrt(x)` / `Math.PI`
@@ -302,6 +379,819 @@ extension fn string.split(separator: string): List<string> {
 }
 )PG";
 
+// std.binary — binary data (P42 R1, D2/D3). The same three layers as std.strings:
+//   * `Bytes`, a fixed-length byte buffer bound per target (C# `byte[]`, TS `Uint8Array`, Python `bytearray`,
+//     PHP an `\ArrayObject` of ints). `b[i]` is checked everywhere and fails with .NET's own texts, so the four
+//     targets print the same message: C# keeps the native subscript and `new byte[n]` (whose exceptions ARE the
+//     std `Error`), the other three call a checked helper that throws those texts;
+//   * unchecked primitives (`__pg…`) the guards below call with plain identifiers once the range is proven:
+//     the block copy and slice, and one native read per multi-byte width (S7: a value costs one check);
+//   * the guards and the reader/writer, written once here in .pg, so the range checks, the messages, the
+//     growth rule and the integer assembly cannot drift between the plugins.
+// `position` is a plain field (PHP has no property setters): a reader validates it at the next read, and a
+// writer writing past its end zero-fills the gap. A writer holds at most 2^30 bytes.
+const char* STD_BINARY = R"PG(
+import { List } from "std.collections"
+
+extern class Bytes {
+  type {
+  }
+  constructor(n: i32) {
+  }
+  let length: i32 {
+  }
+  operator fn get(i: i32): u8 {
+  }
+  operator fn set(i: i32, v: u8) {
+  }
+  fn fill(value: u8) {
+  }
+  fn toList(): List<u8> {
+  }
+  static fn fromList(xs: List<u8>): Bytes {
+  }
+  fn __pgCopyTo(target: Bytes, targetOffset: i32, sourceOffset: i32, count: i32) {
+  }
+  fn __pgSlice(start: i32, end: i32): Bytes {
+  }
+  fn __pgU16(pos: i32, le: bool): u16 {
+  }
+  fn __pgU32(pos: i32, le: bool): u32 {
+  }
+  fn __pgU64(pos: i32, le: bool): u64 {
+  }
+  fn __pgF32(pos: i32, le: bool): f32 {
+  }
+  fn __pgF64(pos: i32, le: bool): f64 {
+  }
+  fn copyTo(target: Bytes, targetOffset: i32, sourceOffset: i32, count: i32) {
+    let n = this.length
+    let m = target.length
+    if count < 0 || sourceOffset < 0 || targetOffset < 0 || sourceOffset > n - count || targetOffset > m - count {
+      throw Error("copyTo: ${count} byte(s) from offset ${sourceOffset} of ${n} to offset ${targetOffset} of ${m} is out of range")
+    }
+    this.__pgCopyTo(target, targetOffset, sourceOffset, count)
+  }
+  fn slice(start: i32, end: i32): Bytes {
+    let n = this.length
+    if start < 0 || end > n || start > end {
+      throw Error("slice: range [${start}, ${end}) is out of range for length ${n}")
+    }
+    return this.__pgSlice(start, end)
+  }
+}
+
+class BinaryReader {
+  let data: Bytes
+  var position: i32
+  constructor(data: Bytes) {
+    this.data = data
+    this.position = 0
+  }
+  let length: i32 => this.data.length
+  let remaining: i32 => this.data.length - this.position
+  fn _pg_take(n: i32): i32 {
+    let p = this.position
+    let len = this.data.length
+    if n < 0 || p < 0 || p > len - n {
+      throw Error("BinaryReader: cannot read ${n} byte(s) at position ${p} of ${len}")
+    }
+    this.position = p + n
+    return p
+  }
+  fn readU8(): u8 {
+    let p = this._pg_take(1)
+    return this.data[p]
+  }
+  fn readI8(): i8 {
+    return (i8)this.readU8()
+  }
+  fn readU16(): u16 {
+    let p = this._pg_take(2)
+    return this.data.__pgU16(p, true)
+  }
+  fn readU16BE(): u16 {
+    let p = this._pg_take(2)
+    return this.data.__pgU16(p, false)
+  }
+  fn readI16(): i16 {
+    return (i16)this.readU16()
+  }
+  fn readI16BE(): i16 {
+    return (i16)this.readU16BE()
+  }
+  fn readU32(): u32 {
+    let p = this._pg_take(4)
+    return this.data.__pgU32(p, true)
+  }
+  fn readU32BE(): u32 {
+    let p = this._pg_take(4)
+    return this.data.__pgU32(p, false)
+  }
+  fn readI32(): i32 {
+    return (i32)this.readU32()
+  }
+  fn readI32BE(): i32 {
+    return (i32)this.readU32BE()
+  }
+  fn readU64(): u64 {
+    let p = this._pg_take(8)
+    return this.data.__pgU64(p, true)
+  }
+  fn readU64BE(): u64 {
+    let p = this._pg_take(8)
+    return this.data.__pgU64(p, false)
+  }
+  fn readI64(): i64 {
+    return (i64)this.readU64()
+  }
+  fn readI64BE(): i64 {
+    return (i64)this.readU64BE()
+  }
+  fn readF32(): f32 {
+    let p = this._pg_take(4)
+    return this.data.__pgF32(p, true)
+  }
+  fn readF32BE(): f32 {
+    let p = this._pg_take(4)
+    return this.data.__pgF32(p, false)
+  }
+  fn readF64(): f64 {
+    let p = this._pg_take(8)
+    return this.data.__pgF64(p, true)
+  }
+  fn readF64BE(): f64 {
+    let p = this._pg_take(8)
+    return this.data.__pgF64(p, false)
+  }
+  fn readBytes(n: i32): Bytes {
+    let p = this._pg_take(n)
+    return this.data.__pgSlice(p, p + n)
+  }
+}
+
+class BinaryWriter {
+  var _pg_buf: Bytes
+  var _pg_len: i32
+  var position: i32
+  constructor(capacity: i32 = 256) {
+    if capacity < 0 || capacity > 1073741824 {
+      throw Error("BinaryWriter: capacity ${capacity} is out of range [0, 1073741824]")
+    }
+    this._pg_buf = Bytes(capacity)
+    this._pg_len = 0
+    this.position = 0
+  }
+  let length: i32 => this._pg_len
+  fn _pg_room(n: i32): i32 {
+    let p = this.position
+    if p < 0 || p > 1073741824 - n {
+      throw Error("BinaryWriter: cannot write ${n} byte(s) at position ${p}")
+    }
+    let end = p + n
+    var cap = this._pg_buf.length
+    if end > cap {
+      if cap < 16 {
+        cap = 16
+      }
+      while cap < end {
+        cap = cap * 2
+      }
+      let grown = Bytes(cap)
+      this._pg_buf.__pgCopyTo(grown, 0, 0, this._pg_len)
+      this._pg_buf = grown
+    }
+    if end > this._pg_len {
+      this._pg_len = end
+    }
+    this.position = end
+    return p
+  }
+  fn _pg_store(p: i32, v: u32, n: i32, le: bool) {
+    var k = 0
+    while k < n {
+      var shift = 8 * k
+      if !le {
+        shift = 8 * (n - 1 - k)
+      }
+      this._pg_buf[p + k] = (u8)(v >> shift)
+      k += 1
+    }
+  }
+  fn _pg_store64(v: u64, le: bool) {
+    let p = this._pg_room(8)
+    let lo = (u32)v
+    let hi = (u32)(v >> 32)
+    if le {
+      this._pg_store(p, lo, 4, true)
+      this._pg_store(p + 4, hi, 4, true)
+    } else {
+      this._pg_store(p, hi, 4, false)
+      this._pg_store(p + 4, lo, 4, false)
+    }
+  }
+  fn writeU8(v: u8) {
+    let p = this._pg_room(1)
+    this._pg_buf[p] = v
+  }
+  fn writeI8(v: i8) {
+    this.writeU8((u8)v)
+  }
+  fn writeU16(v: u16) {
+    this._pg_store(this._pg_room(2), (u32)v, 2, true)
+  }
+  fn writeU16BE(v: u16) {
+    this._pg_store(this._pg_room(2), (u32)v, 2, false)
+  }
+  fn writeI16(v: i16) {
+    this._pg_store(this._pg_room(2), (u32)(u16)v, 2, true)
+  }
+  fn writeI16BE(v: i16) {
+    this._pg_store(this._pg_room(2), (u32)(u16)v, 2, false)
+  }
+  fn writeU32(v: u32) {
+    this._pg_store(this._pg_room(4), v, 4, true)
+  }
+  fn writeU32BE(v: u32) {
+    this._pg_store(this._pg_room(4), v, 4, false)
+  }
+  fn writeI32(v: i32) {
+    this._pg_store(this._pg_room(4), (u32)v, 4, true)
+  }
+  fn writeI32BE(v: i32) {
+    this._pg_store(this._pg_room(4), (u32)v, 4, false)
+  }
+  fn writeU64(v: u64) {
+    this._pg_store64(v, true)
+  }
+  fn writeU64BE(v: u64) {
+    this._pg_store64(v, false)
+  }
+  fn writeI64(v: i64) {
+    this._pg_store64((u64)v, true)
+  }
+  fn writeI64BE(v: i64) {
+    this._pg_store64((u64)v, false)
+  }
+  fn writeF32(v: f32) {
+    this._pg_store(this._pg_room(4), (u32)f32.toBits(v), 4, true)
+  }
+  fn writeF32BE(v: f32) {
+    this._pg_store(this._pg_room(4), (u32)f32.toBits(v), 4, false)
+  }
+  fn writeF64(v: f64) {
+    this._pg_store64((u64)f64.toBits(v), true)
+  }
+  fn writeF64BE(v: f64) {
+    this._pg_store64((u64)f64.toBits(v), false)
+  }
+  fn writeBytes(b: Bytes) {
+    let n = b.length
+    let p = this._pg_room(n)
+    b.__pgCopyTo(this._pg_buf, p, 0, n)
+  }
+  fn toBytes(): Bytes {
+    return this._pg_buf.__pgSlice(0, this._pg_len)
+  }
+}
+)PG";
+
+// std.encoding — text encodings with .NET's exact semantics (P42 R2, D6/D7). No native codec on any target:
+// Node's TextDecoder, Python's and PHP's codecs all differ from .NET (ANALYSIS.md B4/B5), and a browser has no
+// legacy encoder at all. So the algorithm is written ONCE here and runs over tables GENERATED from .NET 10
+// (scripts/gen-encoding-tables.ps1 -> std_encoding_tables.cpp, one `std.encoding.cpNNN` module per code page,
+// each importing only this module). The generator checks a C# model of exactly this code against .NET on every
+// page before it writes, and writes the conformance goldens from native .NET.
+//   * UTF-8: maximal-subpart U+FFFD on decode; a lone surrogate encodes as EF BF BD.
+//   * UTF-16LE: a lone surrogate, either way, and an odd trailing byte are U+FFFD.
+//   * ASCII (20127): a byte >= 0x80 decodes to '?'; every unit >= 0x80 encodes to '?' (a pair to "??").
+//   * A code page: a lead byte with a byte after it takes the pair's table entry (an invalid pair is one
+//     page-specific substitute, U+30FB on 932); encode is best-fit by default, `withReplacementFallback()` writes
+//     '?' instead; a lone surrogate is '?', a pair "??" (or '?' where the table's flags say so).
+//   * `decode` keeps a BOM; `skipBom` says how many bytes to skip. `withReplacementFallback` changes the
+//     encoder only: decode is always the page's default decoder.
+// Two raw primitives per target (`__pgCodec`): a string from scalar values, and a string's UTF-16 code units.
+const char* STD_ENCODING = R"PG(
+import { List } from "std.collections"
+import { Bytes } from "std.binary"
+
+extern class __pgCodec {
+  static fn fromCodePoints(cps: List<i32>): string {
+  }
+  static fn units(s: string): List<i32> {
+  }
+}
+
+// One code page's tables, unpacked at first use: the decode table on the first decode, the encode table (the
+// decode table's first-wins inverse, corrected by the exceptions, plus the best-fit extras) on the first encode.
+class _pg_CodeTable {
+  let blob: string
+  var _pg_decReady: bool = false
+  var _pg_encReady: bool = false
+  var _pg_raw: List<i32> = []
+  var _pg_pos: i32 = 0
+  var _pg_flags: i32 = 0
+  var _pg_leads: List<i32> = []
+  var _pg_rowOf: List<i32> = []
+  var _pg_dec: List<i32> = []
+  var _pg_enc: List<i32> = []
+  constructor(blob: string) {
+    this.blob = blob
+  }
+  fn _pg_byte(): i32 {
+    let x = this._pg_raw[this._pg_pos]
+    this._pg_pos = this._pg_pos + 1
+    return x
+  }
+  fn _pg_varint(): i32 {
+    var v = 0
+    var shift = 0
+    var more = true
+    while more {
+      let x = this._pg_byte()
+      v = v | ((x & 127) << shift)
+      more = x >= 128
+      shift += 7
+    }
+    return v
+  }
+  fn _pg_entry(): i32 {
+    let size = this._pg_byte()
+    if size == 0 {
+      return -1
+    }
+    var v = this._pg_byte()
+    if size == 2 {
+      v = (v << 8) | this._pg_byte()
+    }
+    return v
+  }
+  fn _pg_unpack() {
+    let s = this.blob
+    let n = __pgText.rawLen(s)
+    var raw: List<i32> = []
+    var acc = 0
+    var bits = 0
+    var i = 0
+    while i < n {
+      let c = __pgText.rawCode(s, i)
+      var v = -1
+      if c >= 65 && c <= 90 {
+        v = c - 65
+      } else if c >= 97 && c <= 122 {
+        v = c - 71
+      } else if c >= 48 && c <= 57 {
+        v = c + 4
+      } else if c == 43 {
+        v = 62
+      } else if c == 47 {
+        v = 63
+      }
+      if v >= 0 {
+        acc = ((acc << 6) | v) & 16777215
+        bits += 6
+        if bits >= 8 {
+          bits -= 8
+          raw.add((acc >> bits) & 255)
+        }
+      }
+      i += 1
+    }
+    this._pg_raw = raw
+    this._pg_pos = 0
+  }
+  fn _pg_loadDecode() {
+    if !this._pg_decReady {
+      this._pg_unpack()
+      this._pg_flags = this._pg_varint()
+      var rowOf: List<i32> = []
+      var k = 0
+      while k < 256 {
+        rowOf.add(-1)
+        k += 1
+      }
+      let leadCount = this._pg_varint()
+      var leads: List<i32> = []
+      var r = 0
+      while r < leadCount {
+        let lead = this._pg_byte()
+        rowOf[lead] = r
+        leads.add(lead)
+        r += 1
+      }
+      let total = 256 + 256 * leadCount
+      var dec: List<i32> = []
+      var prev = -1
+      while dec.count < total {
+        let z = this._pg_varint()
+        let run = this._pg_varint() + 1
+        let first = prev + 1 + ((z >> 1) ^ (0 - (z & 1)))
+        var j = 0
+        while j < run {
+          dec.add(first + j)
+          j += 1
+        }
+        prev = first + run - 1
+      }
+      this._pg_rowOf = rowOf
+      this._pg_leads = leads
+      this._pg_dec = dec
+      this._pg_decReady = true
+    }
+  }
+  fn _pg_loadEncode() {
+    if !this._pg_encReady {
+      this._pg_loadDecode()
+      let dec = this._pg_dec
+      let rowOf = this._pg_rowOf
+      let leads = this._pg_leads
+      var enc: List<i32> = []
+      var c = 0
+      while c < 65536 {
+        enc.add(-1)
+        c += 1
+      }
+      var b = 0
+      while b < 256 {
+        if rowOf[b] < 0 {
+          let u = dec[b]
+          if enc[u] < 0 {
+            enc[u] = b
+          }
+        }
+        b += 1
+      }
+      var r = 0
+      while r < leads.count {
+        let rowStart = 256 + 256 * r
+        let lead = leads[r] << 8
+        var t = 0
+        while t < 256 {
+          let u = dec[rowStart + t]
+          if enc[u] < 0 {
+            enc[u] = lead | t
+          }
+          t += 1
+        }
+        r += 1
+      }
+      var cp = -1
+      let exceptions = this._pg_varint()
+      var k = 0
+      while k < exceptions {
+        cp = cp + 1 + this._pg_varint()
+        enc[cp] = this._pg_entry()
+        k += 1
+      }
+      cp = -1
+      let extras = this._pg_varint()
+      k = 0
+      while k < extras {
+        cp = cp + 1 + this._pg_varint()
+        enc[cp] = this._pg_entry() | 65536
+        k += 1
+      }
+      this._pg_enc = enc
+      this._pg_raw = []
+      this._pg_encReady = true
+    }
+  }
+}
+
+class Encoding {
+  let codePage: i32
+  let _pg_kind: i32
+  let _pg_bestFit: bool
+  let _pg_table: _pg_CodeTable
+  constructor(codePage: i32, kind: i32, bestFit: bool, table: _pg_CodeTable) {
+    this.codePage = codePage
+    this._pg_kind = kind
+    this._pg_bestFit = bestFit
+    this._pg_table = table
+  }
+  static fn utf8(): Encoding => Encoding(65001, 0, false, _pg_CodeTable(""))
+  static fn utf16le(): Encoding => Encoding(1200, 1, false, _pg_CodeTable(""))
+  static fn ascii(): Encoding => Encoding(20127, 2, false, _pg_CodeTable(""))
+  static fn _pg_fromTable(codePage: i32, blob: string): Encoding => Encoding(codePage, 3, true, _pg_CodeTable(blob))
+  fn withReplacementFallback(): Encoding => Encoding(this.codePage, this._pg_kind, false, this._pg_table)
+
+  fn decode(data: Bytes): string => this._pg_decode(data, 0, data.length)
+  fn decodeRange(data: Bytes, offset: i32, count: i32): string {
+    let n = data.length
+    if offset < 0 || count < 0 || offset > n - count {
+      throw Error("decodeRange: ${count} byte(s) from offset ${offset} is out of range for length ${n}")
+    }
+    return this._pg_decode(data, offset, count)
+  }
+  fn _pg_decode(data: Bytes, offset: i32, count: i32): string {
+    let stop = offset + count
+    var cps: List<i32> = []
+    if this._pg_kind == 0 {
+      Encoding._pg_decodeUtf8(data, offset, stop, cps)
+    } else if this._pg_kind == 1 {
+      Encoding._pg_decodeUtf16(data, offset, stop, cps)
+    } else if this._pg_kind == 2 {
+      var i = offset
+      while i < stop {
+        let b = (i32)data[i]
+        if b < 128 {
+          cps.add(b)
+        } else {
+          cps.add(63)
+        }
+        i += 1
+      }
+    } else {
+      let t = this._pg_table
+      t._pg_loadDecode()
+      let dec = t._pg_dec
+      let rowOf = t._pg_rowOf
+      var i = offset
+      while i < stop {
+        let b = (i32)data[i]
+        let row = rowOf[b]
+        let nx = i + 1
+        if row >= 0 && nx < stop {
+          cps.add(dec[256 + 256 * row + (i32)data[nx]])
+          i += 2
+        } else {
+          cps.add(dec[b])
+          i += 1
+        }
+      }
+    }
+    return __pgCodec.fromCodePoints(cps)
+  }
+  static fn _pg_decodeUtf8(data: Bytes, start: i32, stop: i32, cps: List<i32>) {
+    var i = start
+    while i < stop {
+      let b0 = (i32)data[i]
+      if b0 < 128 {
+        cps.add(b0)
+        i += 1
+      } else {
+        var need = 0
+        var lo = 128
+        var hi = 191
+        var cp = 0
+        if b0 >= 0xC2 && b0 <= 0xDF {
+          need = 1
+          cp = b0 & 0x1F
+        } else if b0 >= 0xE0 && b0 <= 0xEF {
+          need = 2
+          cp = b0 & 0x0F
+          if b0 == 0xE0 {
+            lo = 0xA0
+          }
+          if b0 == 0xED {
+            hi = 0x9F
+          }
+        } else if b0 >= 0xF0 && b0 <= 0xF4 {
+          need = 3
+          cp = b0 & 0x07
+          if b0 == 0xF0 {
+            lo = 0x90
+          }
+          if b0 == 0xF4 {
+            hi = 0x8F
+          }
+        }
+        if need == 0 {
+          cps.add(0xFFFD)
+          i += 1
+        } else {
+          var j = i + 1
+          var k = 0
+          var ok = true
+          while k < need && ok {
+            if j >= stop {
+              ok = false
+            } else {
+              let b = (i32)data[j]
+              if b < lo || b > hi {
+                ok = false
+              } else {
+                cp = (cp << 6) | (b & 0x3F)
+                lo = 128
+                hi = 191
+                j += 1
+                k += 1
+              }
+            }
+          }
+          if ok {
+            cps.add(cp)
+          } else {
+            cps.add(0xFFFD)
+          }
+          i = j
+        }
+      }
+    }
+  }
+  static fn _pg_decodeUtf16(data: Bytes, start: i32, stop: i32, cps: List<i32>) {
+    var i = start
+    while i + 1 < stop {
+      let u = (i32)data[i] | ((i32)data[i + 1] << 8)
+      i += 2
+      if u >= 0xD800 && u <= 0xDBFF {
+        var v = -1
+        if i + 1 < stop {
+          v = (i32)data[i] | ((i32)data[i + 1] << 8)
+        }
+        if v >= 0xDC00 && v <= 0xDFFF {
+          cps.add(0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00))
+          i += 2
+        } else {
+          cps.add(0xFFFD)
+        }
+      } else if u >= 0xDC00 && u <= 0xDFFF {
+        cps.add(0xFFFD)
+      } else {
+        cps.add(u)
+      }
+    }
+    if i < stop {
+      cps.add(0xFFFD)
+    }
+  }
+
+  fn encode(s: string): Bytes {
+    let units = __pgCodec.units(s)
+    var dst: List<u8> = []
+    if this._pg_kind == 0 {
+      Encoding._pg_encodeUtf8(units, dst)
+    } else if this._pg_kind == 1 {
+      Encoding._pg_encodeUtf16(units, dst)
+    } else if this._pg_kind == 2 {
+      for u in units {
+        if u < 128 {
+          dst.add((u8)u)
+        } else {
+          dst.add(63u8)
+        }
+      }
+    } else {
+      this._pg_encodeTable(units, dst)
+    }
+    return Bytes.fromList(dst)
+  }
+  fn _pg_encodeTable(units: List<i32>, dst: List<u8>) {
+    let t = this._pg_table
+    t._pg_loadEncode()
+    let enc = t._pg_enc
+    let bestFit = this._pg_bestFit
+    var flag = 2
+    if bestFit {
+      flag = 1
+    }
+    let onePerPair = (t._pg_flags & flag) != 0
+    let n = units.count
+    var i = 0
+    while i < n {
+      let u = units[i]
+      i += 1
+      if u >= 0xD800 && u <= 0xDFFF {
+        dst.add(63u8)
+        if u <= 0xDBFF && i < n && units[i] >= 0xDC00 && units[i] <= 0xDFFF {
+          i += 1
+          if !onePerPair {
+            dst.add(63u8)
+          }
+        }
+      } else {
+        let v = enc[u]
+        if v < 0 || (v >= 65536 && !bestFit) {
+          dst.add(63u8)
+        } else {
+          if (v & 65535) > 255 {
+            dst.add((u8)((v >> 8) & 255))
+          }
+          dst.add((u8)(v & 255))
+        }
+      }
+    }
+  }
+  static fn _pg_encodeUtf8(units: List<i32>, dst: List<u8>) {
+    let n = units.count
+    var i = 0
+    while i < n {
+      var c = units[i]
+      i += 1
+      if c >= 0xD800 && c <= 0xDFFF {
+        if c <= 0xDBFF && i < n && units[i] >= 0xDC00 && units[i] <= 0xDFFF {
+          c = 0x10000 + ((c - 0xD800) << 10) + (units[i] - 0xDC00)
+          i += 1
+        } else {
+          c = 0xFFFD
+        }
+      }
+      if c < 0x80 {
+        dst.add((u8)c)
+      } else if c < 0x800 {
+        dst.add((u8)(0xC0 | (c >> 6)))
+        dst.add((u8)(0x80 | (c & 63)))
+      } else if c < 0x10000 {
+        dst.add((u8)(0xE0 | (c >> 12)))
+        dst.add((u8)(0x80 | ((c >> 6) & 63)))
+        dst.add((u8)(0x80 | (c & 63)))
+      } else {
+        dst.add((u8)(0xF0 | (c >> 18)))
+        dst.add((u8)(0x80 | ((c >> 12) & 63)))
+        dst.add((u8)(0x80 | ((c >> 6) & 63)))
+        dst.add((u8)(0x80 | (c & 63)))
+      }
+    }
+  }
+  static fn _pg_encodeUtf16(units: List<i32>, dst: List<u8>) {
+    let n = units.count
+    var i = 0
+    while i < n {
+      var u = units[i]
+      i += 1
+      if u >= 0xD800 && u <= 0xDFFF {
+        if u <= 0xDBFF && i < n && units[i] >= 0xDC00 && units[i] <= 0xDFFF {
+          dst.add((u8)(u & 255))
+          dst.add((u8)(u >> 8))
+          u = units[i]
+          i += 1
+        } else {
+          u = 0xFFFD
+        }
+      }
+      dst.add((u8)(u & 255))
+      dst.add((u8)(u >> 8))
+    }
+  }
+
+  // An exact encoding exists (a best-fit substitution does not count). A lone surrogate is false everywhere, an
+  // astral code point is false on every code page and true on UTF-8/UTF-16LE.
+  fn canEncode(codePoint: i32): bool {
+    if codePoint < 0 || codePoint > 0x10FFFF || (codePoint >= 0xD800 && codePoint <= 0xDFFF) {
+      return false
+    }
+    if this._pg_kind <= 1 {
+      return true
+    }
+    if this._pg_kind == 2 {
+      return codePoint < 128
+    }
+    if codePoint > 0xFFFF {
+      return false
+    }
+    let t = this._pg_table
+    t._pg_loadEncode()
+    let v = t._pg_enc[codePoint]
+    return v >= 0 && v < 65536
+  }
+
+  // The number of BOM bytes `data` starts with for this encoding (EF BB BF for UTF-8, FF FE for UTF-16LE), or 0.
+  fn skipBom(data: Bytes): i32 {
+    let n = data.length
+    if this._pg_kind == 0 && n >= 3 && (i32)data[0] == 0xEF && (i32)data[1] == 0xBB && (i32)data[2] == 0xBF {
+      return 3
+    }
+    if this._pg_kind == 1 && n >= 2 && (i32)data[0] == 0xFF && (i32)data[1] == 0xFE {
+      return 2
+    }
+    return 0
+  }
+}
+)PG";
+
+// std.meta (P42 R3, D8/D9) — the shapes `Meta.members<T, A, V>()` and `Meta.memberGroups<T, A, V, C>()` desugar
+// into: one `MetaMember` per member of T carrying A (its name, its A value, a getter wrapping the member in V's
+// case, and a setter, null for a read-only member), and one `MetaGroup` per class level, root base first. Plain
+// .pg, so each target emits it like any user class. The desugaring links it without a user import
+// (linkImplicitStd); a module naming the types imports them as usual. D21 emits it once, as its own file.
+const char* STD_META = R"PG(
+import { List } from "std.collections"
+
+class MetaMember<T, A, V> {
+  let name: string
+  let attr: A
+  let get: (T) => V
+  let set: ((T, V) => unit)?
+  constructor(name: string, attr: A, get: (T) => V, set: ((T, V) => unit)?) {
+    this.name = name
+    this.attr = attr
+    this.get = get
+    this.set = set
+  }
+}
+
+class MetaGroup<T, A, V, C> {
+  let typeName: string
+  let classAttr: C?
+  let members: List<MetaMember<T, A, V>>
+  constructor(typeName: string, classAttr: C?, members: List<MetaMember<T, A, V>>) {
+    this.typeName = typeName
+    this.classAttr = classAttr
+    this.members = members
+  }
+}
+)PG";
+
 // The core prelude — `extern class`es always linked into every compilation (no import: `throw`/typed
 // `catch`/`Error`/`yield`/`Iterable` are core language surface, not std). They declare their per-target
 // type spelling (and, for Error, construction + the `message` property) via the binding mechanism, so the
@@ -445,6 +1335,124 @@ extern class __pgText {
     }
     return i == n
   }
+  // Hex text (P42 D5): uppercase, two's complement at the type's width, no leading zeros beyond `minWidth`
+  // (.NET's ToString("X")/("X<n>")). Parsing is .NET's NumberStyles.HexNumber without its whitespace:
+  // `[0-9A-Fa-f]+`, leading zeros free, at most width/4 significant digits, the bits read at the width.
+  static fn hexValue(c: i32): i32 {
+    if c >= 48 && c <= 57 {
+      return c - 48
+    }
+    if c >= 65 && c <= 70 {
+      return c - 55
+    }
+    if c >= 97 && c <= 102 {
+      return c - 87
+    }
+    return -1
+  }
+  static fn hexDigit(d: i32): string {
+    if d < 10 {
+      return "${d}"
+    } else if d == 10 {
+      return "A"
+    } else if d == 11 {
+      return "B"
+    } else if d == 12 {
+      return "C"
+    } else if d == 13 {
+      return "D"
+    } else if d == 14 {
+      return "E"
+    }
+    return "F"
+  }
+  static fn padHex(s: string, minWidth: i32): string {
+    var r = s
+    var n = __pgText.rawLen(s)
+    if n == 0 {
+      r = "0"
+      n = 1
+    }
+    while n < minWidth {
+      r = "0" + r
+      n += 1
+    }
+    return r
+  }
+  static fn hex32(v: u32, minWidth: i32): string {
+    var s = ""
+    var x = v
+    while x != 0u32 {
+      s = __pgText.hexDigit((i32)(x & 15u32)) + s
+      x = x >> 4
+    }
+    return __pgText.padHex(s, minWidth)
+  }
+  // A counted loop, not `while x != 0`: PHP holds a u64 at or above 2^63 as a negative int and shifts it
+  // arithmetically (SPEC §9 PHP caveat), so it never reaches zero. Nibble k reads bits 4k..4k+3 either way.
+  static fn hex64(v: u64, minWidth: i32): string {
+    var top = 1
+    var k = 0
+    while k < 16 {
+      if ((v >> (4 * k)) & 15u64) != 0u64 {
+        top = k + 1
+      }
+      k += 1
+    }
+    var width = top
+    if minWidth > width {
+      width = minWidth
+    }
+    var s = ""
+    var i = width - 1
+    while i >= 0 {
+      if i >= 16 {
+        s = s + "0"
+      } else {
+        s = s + __pgText.hexDigit((i32)((v >> (4 * i)) & 15u64))
+      }
+      i -= 1
+    }
+    return s
+  }
+  static fn isHex(s: string, maxDigits: i32): bool {
+    let n = __pgText.rawLen(s)
+    if n == 0 {
+      return false
+    }
+    var i = 0
+    while i < n {
+      if __pgText.hexValue(__pgText.rawCode(s, i)) < 0 {
+        return false
+      }
+      i += 1
+    }
+    var k = 0
+    while k < n - 1 && __pgText.rawCode(s, k) == 48 {
+      k += 1
+    }
+    return n - k <= maxDigits
+  }
+  static fn hexBits32(s: string): u32 {
+    let n = __pgText.rawLen(s)
+    var v = 0u32
+    var i = 0
+    while i < n {
+      v = (v << 4) | (u32)__pgText.hexValue(__pgText.rawCode(s, i))
+      i += 1
+    }
+    return v
+  }
+  static fn hexBits64(s: string): u64 {
+    let n = __pgText.rawLen(s)
+    var v = 0u64
+    var i = 0
+    while i < n {
+      v = (v << 4) | (u64)(u32)__pgText.hexValue(__pgText.rawCode(s, i))
+      i += 1
+    }
+    return v
+  }
 }
 extern class i8 {
   static fn __pgParse(s: string): i8 {
@@ -460,6 +1468,21 @@ extern class i8 {
       return null
     }
     return i8.__pgParse(s)
+  }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex32((u32)(u8)this, minWidth)
+  }
+  static fn parseHex(s: string): i8 {
+    if !__pgText.isHex(s, 2) {
+      throw Error("i8.parseHex: '${s}' is not a valid i8 hex number")
+    }
+    return (i8)(u8)__pgText.hexBits32(s)
+  }
+  static fn tryParseHex(s: string): i8? {
+    if !__pgText.isHex(s, 2) {
+      return null
+    }
+    return (i8)(u8)__pgText.hexBits32(s)
   }
 }
 extern class i16 {
@@ -477,6 +1500,21 @@ extern class i16 {
     }
     return i16.__pgParse(s)
   }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex32((u32)(u16)this, minWidth)
+  }
+  static fn parseHex(s: string): i16 {
+    if !__pgText.isHex(s, 4) {
+      throw Error("i16.parseHex: '${s}' is not a valid i16 hex number")
+    }
+    return (i16)(u16)__pgText.hexBits32(s)
+  }
+  static fn tryParseHex(s: string): i16? {
+    if !__pgText.isHex(s, 4) {
+      return null
+    }
+    return (i16)(u16)__pgText.hexBits32(s)
+  }
 }
 extern class i32 {
   static fn __pgParse(s: string): i32 {
@@ -492,6 +1530,21 @@ extern class i32 {
       return null
     }
     return i32.__pgParse(s)
+  }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex32((u32)this, minWidth)
+  }
+  static fn parseHex(s: string): i32 {
+    if !__pgText.isHex(s, 8) {
+      throw Error("i32.parseHex: '${s}' is not a valid i32 hex number")
+    }
+    return (i32)__pgText.hexBits32(s)
+  }
+  static fn tryParseHex(s: string): i32? {
+    if !__pgText.isHex(s, 8) {
+      return null
+    }
+    return (i32)__pgText.hexBits32(s)
   }
 }
 extern class i64 {
@@ -509,6 +1562,60 @@ extern class i64 {
     }
     return i64.__pgParse(s)
   }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex64((u64)this, minWidth)
+  }
+  static fn parseHex(s: string): i64 {
+    if !__pgText.isHex(s, 16) {
+      throw Error("i64.parseHex: '${s}' is not a valid i64 hex number")
+    }
+    return (i64)__pgText.hexBits64(s)
+  }
+  static fn tryParseHex(s: string): i64? {
+    if !__pgText.isHex(s, 16) {
+      return null
+    }
+    return (i64)__pgText.hexBits64(s)
+  }
+}
+extern class i53 {
+  static fn __pgParse(s: string): i53 {
+  }
+  static fn parse(s: string): i53 {
+    if !__pgText.isInt(s, "9007199254740991", "9007199254740991") {
+      throw Error("i53.parse: '${s}' is not a valid i53")
+    }
+    return i53.__pgParse(s)
+  }
+  static fn tryParse(s: string): i53? {
+    if !__pgText.isInt(s, "9007199254740991", "9007199254740991") {
+      return null
+    }
+    return i53.__pgParse(s)
+  }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex64((u64)(i64)this, minWidth)
+  }
+  static fn parseHex(s: string): i53 {
+    if !__pgText.isHex(s, 16) {
+      throw Error("i53.parseHex: '${s}' is not a valid i53 hex number")
+    }
+    let v = (i64)__pgText.hexBits64(s)
+    if v > 9007199254740991i64 || v < -9007199254740991i64 {
+      throw Error("i53.parseHex: '${s}' is not a valid i53 hex number")
+    }
+    return (i53)v
+  }
+  static fn tryParseHex(s: string): i53? {
+    if !__pgText.isHex(s, 16) {
+      return null
+    }
+    let v = (i64)__pgText.hexBits64(s)
+    if v > 9007199254740991i64 || v < -9007199254740991i64 {
+      return null
+    }
+    return (i53)v
+  }
 }
 extern class u8 {
   static fn __pgParse(s: string): u8 {
@@ -524,6 +1631,21 @@ extern class u8 {
       return null
     }
     return u8.__pgParse(s)
+  }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex32((u32)this, minWidth)
+  }
+  static fn parseHex(s: string): u8 {
+    if !__pgText.isHex(s, 2) {
+      throw Error("u8.parseHex: '${s}' is not a valid u8 hex number")
+    }
+    return (u8)__pgText.hexBits32(s)
+  }
+  static fn tryParseHex(s: string): u8? {
+    if !__pgText.isHex(s, 2) {
+      return null
+    }
+    return (u8)__pgText.hexBits32(s)
   }
 }
 extern class u16 {
@@ -541,6 +1663,21 @@ extern class u16 {
     }
     return u16.__pgParse(s)
   }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex32((u32)this, minWidth)
+  }
+  static fn parseHex(s: string): u16 {
+    if !__pgText.isHex(s, 4) {
+      throw Error("u16.parseHex: '${s}' is not a valid u16 hex number")
+    }
+    return (u16)__pgText.hexBits32(s)
+  }
+  static fn tryParseHex(s: string): u16? {
+    if !__pgText.isHex(s, 4) {
+      return null
+    }
+    return (u16)__pgText.hexBits32(s)
+  }
 }
 extern class u32 {
   static fn __pgParse(s: string): u32 {
@@ -556,6 +1693,21 @@ extern class u32 {
       return null
     }
     return u32.__pgParse(s)
+  }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex32(this, minWidth)
+  }
+  static fn parseHex(s: string): u32 {
+    if !__pgText.isHex(s, 8) {
+      throw Error("u32.parseHex: '${s}' is not a valid u32 hex number")
+    }
+    return __pgText.hexBits32(s)
+  }
+  static fn tryParseHex(s: string): u32? {
+    if !__pgText.isHex(s, 8) {
+      return null
+    }
+    return __pgText.hexBits32(s)
   }
 }
 extern class u64 {
@@ -573,9 +1725,29 @@ extern class u64 {
     }
     return u64.__pgParse(s)
   }
+  fn toHex(minWidth: i32 = 0): string {
+    return __pgText.hex64(this, minWidth)
+  }
+  static fn parseHex(s: string): u64 {
+    if !__pgText.isHex(s, 16) {
+      throw Error("u64.parseHex: '${s}' is not a valid u64 hex number")
+    }
+    return __pgText.hexBits64(s)
+  }
+  static fn tryParseHex(s: string): u64? {
+    if !__pgText.isHex(s, 16) {
+      return null
+    }
+    return __pgText.hexBits64(s)
+  }
 }
 extern class f32 {
   static fn __pgParse(s: string): f32 {
+  }
+  // Bit casts (P42 D4): exact for ±0, ±∞ and subnormals; a NaN's payload and sign are unspecified (SPEC §9).
+  static fn toBits(x: f32): i32 {
+  }
+  static fn fromBits(b: i32): f32 {
   }
   static fn parse(s: string): f32 {
     if !__pgText.isFloat(s) {
@@ -593,6 +1765,10 @@ extern class f32 {
 extern class f64 {
   static fn __pgParse(s: string): f64 {
   }
+  static fn toBits(x: f64): i64 {
+  }
+  static fn fromBits(b: i64): f64 {
+  }
   static fn parse(s: string): f64 {
     if !__pgText.isFloat(s) {
       throw Error("f64.parse: '${s}' is not a valid f64")
@@ -608,14 +1784,271 @@ extern class f64 {
 }
 )PG";
 
+// std.sequences (P42 R6, D13): eager sequence operations on `List<T>` and `T[]`, written once in .pg so the order
+// and number of lambda calls are identical on every target (a native LINQ / Array.prototype binding would bring
+// four semantics: an unstable C# List.Sort, a checked LINQ Sum, lazy Select, FirstOrDefault's 0). Every result is
+// a new `List`. Each operation is written once below, over the receiver `@R@`; the module holds it for `List<T>`
+// and for `T[]` (S2: an `Iterable<T>` extension binds neither, the extern classes being unrelated).
+const char* STD_SEQUENCES_GENERIC = R"PG(
+extension fn @R@.map<U>(f: (T) => U): List<U> {
+  let out = List<U>()
+  for x in this {
+    out.add(f(x))
+  }
+  return out
+}
+// `f` returns null for an element to drop: `items.mapNotNull((x) => x as Line)` tests and casts in one pass.
+extension fn @R@.mapNotNull<U>(f: (T) => U?): List<U> {
+  let out = List<U>()
+  for x in this {
+    let y = f(x)
+    if y != null {
+      out.add(y)
+    }
+  }
+  return out
+}
+extension fn @R@.filter(pred: (T) => bool): List<T> {
+  let out = List<T>()
+  for x in this {
+    if pred(x) {
+      out.add(x)
+    }
+  }
+  return out
+}
+// Stops at the first element `pred` accepts.
+extension fn @R@.any(pred: (T) => bool): bool {
+  for x in this {
+    if pred(x) {
+      return true
+    }
+  }
+  return false
+}
+// Stops at the first element `pred` rejects.
+extension fn @R@.all(pred: (T) => bool): bool {
+  for x in this {
+    if !pred(x) {
+      return false
+    }
+  }
+  return true
+}
+// The first element `pred` accepts, testing from the start; null when none does.
+extension fn @R@.firstOrNull(pred: (T) => bool): T? {
+  for x in this {
+    if pred(x) {
+      return x
+    }
+  }
+  return null
+}
+// The last element `pred` accepts, testing from the end (so it stops at the first match from there).
+extension fn @R@.lastOrNull(pred: (T) => bool): T? {
+  var i = this.count - 1
+  while i >= 0 {
+    let x = this[i]
+    if pred(x) {
+      return x
+    }
+    i -= 1
+  }
+  return null
+}
+// Named apart from the `count` property (E7: `xs.count(pred)` would be a call of the property).
+extension fn @R@.countWhere(pred: (T) => bool): i32 {
+  var n = 0
+  for x in this {
+    if pred(x) {
+      n += 1
+    }
+  }
+  return n
+}
+extension fn @R@.fold<A>(initial: A, f: (A, T) => A): A {
+  var acc = initial
+  for x in this {
+    acc = f(acc, x)
+  }
+  return acc
+}
+// A stable top-down merge sort into a new list: `cmp(a, b)` returns a negative, zero or positive i32, and on a tie
+// the earlier element goes first. One algorithm on every target, so even an inconsistent comparer sees the same
+// calls in the same order and gives the same output.
+extension fn @R@.sortWith(cmp: (T, T) => i32): List<T> => this.__pgSortRange(0, this.count, cmp)
+extension fn @R@.__pgSortRange(lo: i32, hi: i32, cmp: (T, T) => i32): List<T> {
+  if hi - lo <= 1 {
+    let one = List<T>()
+    if hi - lo == 1 {
+      one.add(this[lo])
+    }
+    return one
+  }
+  let mid = lo + (hi - lo) / 2
+  let a = this.__pgSortRange(lo, mid, cmp)
+  let b = this.__pgSortRange(mid, hi, cmp)
+  let out = List<T>()
+  var i = 0
+  var j = 0
+  while i < a.count && j < b.count {
+    if cmp(a[i], b[j]) <= 0 {
+      out.add(a[i])
+      i += 1
+    } else {
+      out.add(b[j])
+      j += 1
+    }
+  }
+  while i < a.count {
+    out.add(a[i])
+    i += 1
+  }
+  while j < b.count {
+    out.add(b[j])
+    j += 1
+  }
+  return out
+}
+extension fn @R@.toList(): List<T> {
+  let out = List<T>()
+  for x in this {
+    out.add(x)
+  }
+  return out
+}
+// A copy as a fixed-size array (a per-target binding: the language has no sized array construction).
+extension fn @R@.toArray(): T[] {
+}
+)PG";
+
+// The per-element-type operations, as extension specializations (P42 slice 6: an extension on `List<i32>` beside
+// one on `List<T>`, keyed by the receiver's spelling, ast.hpp). They cannot be one generic body: C# has no `+` or
+// `<` on a type parameter (INumber is erased), and a generic body cannot choose each type's §3.C wrap on TS,
+// Python and PHP (sema refuses arithmetic on a type parameter). `@R@` is the receiver, `@E@` the element type and
+// `@ZERO@` a zero literal of it (`0u8`, `0.0f`: an unsuffixed `0` is an i32, which does not narrow implicitly).
+// Each body is a plain loop, so no target's built-in decides an edge (PR #84 review):
+// - `sum` adds left to right and wraps like the element type's own `+` (§3.C). LINQ's Sum is checked, and Python
+//   3.12's sum() compensates float error (Neumaier).
+// - `min`/`max` on an empty sequence throw one Error text, and `minOrNull`/`maxOrNull` return null.
+// - On f32/f64 the first NaN met is the result (NaN propagates, as JS Math.min does; LINQ, Python and PHP each
+//   follow another rule). `@NAN@` is that test, empty for the integer types.
+const char* STD_SEQUENCES_NUMERIC = R"PG(
+extension fn @R@.sum(): @E@ {
+  var s = @ZERO@
+  for x in this {
+    s += x
+  }
+  return s
+}
+extension fn @R@.min(): @E@ {
+  if this.count == 0 {
+    throw Error("min: the sequence is empty")
+  }
+  var m = this[0]
+  for x in this {
+@NAN@    if x < m {
+      m = x
+    }
+  }
+  return m
+}
+extension fn @R@.max(): @E@ {
+  if this.count == 0 {
+    throw Error("max: the sequence is empty")
+  }
+  var m = this[0]
+  for x in this {
+@NAN@    if x > m {
+      m = x
+    }
+  }
+  return m
+}
+extension fn @R@.minOrNull(): @E@? {
+  if this.count == 0 {
+    return null
+  }
+  var m = this[0]
+  for x in this {
+@NAN@    if x < m {
+      m = x
+    }
+  }
+  return m
+}
+extension fn @R@.maxOrNull(): @E@? {
+  if this.count == 0 {
+    return null
+  }
+  var m = this[0]
+  for x in this {
+@NAN@    if x > m {
+      m = x
+    }
+  }
+  return m
+}
+)PG";
+// The NaN test spliced into the float types' min/max loops.
+const char* STD_SEQUENCES_NAN_TEST = "    if Math.isNaN(x) {\n      return x\n    }\n";
+// `contains` compares with the element type's own `==`, so it is declared for the scalars, whose `==` agrees on
+// every target. (`==` on a type parameter has no form faithful everywhere: C# has none on an unconstrained `T`, and
+// TS compares a record by reference where the others compare it structurally.) For another element type,
+// `xs.any((y) => y == x)` spells the comparison at a concrete type.
+const char* STD_SEQUENCES_CONTAINS = R"PG(
+extension fn @R@.contains(item: @E@): bool {
+  for x in this {
+    if x == item {
+      return true
+    }
+  }
+  return false
+}
+)PG";
+
+// The std.sequences source: each operation above, once per receiver (and per element type for the specializations).
+const char* stdSequencesSource() {
+    static const std::string src = [] {
+        auto fill = [](std::string text, const std::string& recv, const std::string& elem, const std::string& nan) {
+            const std::string zero = elem == "f64" ? "0.0" : elem == "f32" ? "0.0f" : "0" + elem;
+            for (const auto& [from, to] : {std::pair<std::string, std::string>{"@R@", recv}, {"@E@", elem},
+                                           {"@NAN@", nan}, {"@ZERO@", zero}})
+                for (std::size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size()))
+                    text.replace(at, from.size(), to);
+            return text;
+        };
+        std::string s = "import \"std.collections\"\nimport { Math } from \"std.math\"\n";
+        for (const char* recv : {"List<T>", "T[]"}) s += fill(STD_SEQUENCES_GENERIC, recv, "", "");
+        const char* numeric[] = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64"};
+        for (const char* e : numeric) {
+            const std::string elem = e;
+            const std::string nan = elem[0] == 'f' ? STD_SEQUENCES_NAN_TEST : "";
+            for (const std::string& recv : {"List<" + elem + ">", elem + "[]"}) {
+                s += fill(STD_SEQUENCES_NUMERIC, recv, elem, nan);
+                s += fill(STD_SEQUENCES_CONTAINS, recv, elem, "");
+            }
+        }
+        for (const char* e : {"string", "bool", "char"})
+            for (const std::string& recv : {"List<" + std::string(e) + ">", std::string(e) + "[]"})
+                s += fill(STD_SEQUENCES_CONTAINS, recv, e, "");
+        return s;
+    }();
+    return src.c_str();
+}
+
 // The first-party std module registry: module path -> embedded .pg source. Adding a std module is data,
 // not control flow. No filesystem resolver yet (the source is compiled into the binary); user-module
 // resolution across files is future work.
 struct StdModule { const char* path; const char* source; };
 const StdModule STD_MODULES[] = {
+    {"std.binary", STD_BINARY},
     {"std.collections", STD_COLLECTIONS},
+    {"std.encoding", STD_ENCODING},
     {"std.io", STD_IO},
     {"std.math", STD_MATH},
+    {"std.meta", STD_META},
+    {"std.sequences", stdSequencesSource()},
     {"std.strings", STD_STRINGS},
 };
 
@@ -643,6 +2076,40 @@ constexpr const char* kPreludeOrigin = ir::kPreludeOrigin;
 // The reserved basename of the shared C# prelude file (issue #14): when a multi-file C# project build hoists
 // the prelude out, all roots emit this one file (identical content -> the CLI's writeDedup collapses it).
 const char* kPreludeBasename = "__polyglot_prelude";
+
+// P42 D21: the reserved basename prefix of a std module's shared file on a per-file-prelude target —
+// `__polyglot_std_<module>`, the module's dots as `_` (`std.encoding.cp932` -> `__polyglot_std_encoding_cp932`).
+// Host code names these files (a browser build loads a code page with `import()`), so the spelling is a stable
+// contract (SPEC §11). A user module may not take a basename with this prefix (isReservedStdBasename).
+const char* kStdBasenamePrefix = "__polyglot_std_";
+
+// ASCII case folding for output basenames. Emitted files share a directory, and on a case-insensitive filesystem
+// (Windows, the macOS default) `Util` and `util` are one file, so basename uniqueness and the reserved names are
+// compared folded. ASCII only and locale-free: a non-ASCII stem is compared exactly.
+std::string foldBasename(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+
+std::string stdModuleBasename(const std::string& module) {
+    std::string tail = module.substr(4); // after "std."
+    std::replace(tail.begin(), tail.end(), '.', '_');
+    return kStdBasenamePrefix + tail;
+}
+
+// The embedded .pg source of a first-party std module, or nullptr: the hand-written registry above, then the
+// GENERATED modules (P42 slice 3: the std.encoding pages and their dispatcher, std_encoding_tables.cpp).
+const char* stdModuleSource(const std::string& name) {
+    for (const auto& m : STD_MODULES)
+        if (name == m.path) return m.source;
+    for (const GeneratedStdModule* g = kGeneratedStdModules; g->path; ++g)
+        if (name == g->path) return g->source;
+    return nullptr;
+}
+
+// A first-party std module's logical name (the registry above; `std.core` is the prelude, not a module).
+bool isStdModuleName(const std::string& name) { return stdModuleSource(name) != nullptr; }
 
 // Module linking (§4.5): what each module imports from other USER modules, so emission can re-emit the
 // cross-module reference (a target import statement) instead of the inlined copy. Keyed by the importer's
@@ -744,7 +2211,7 @@ public:
         }
         for (const auto& d : u.values)     note(values_, d.name, d.pos.fileId);
         for (const auto& d : u.functions)  note(values_, d.name, d.pos.fileId);
-        for (const auto& d : u.extensions) note(exts_, d.receiver.name + "." + d.name, d.pos.fileId);
+        for (const auto& d : u.extensions) note(exts_, extensionKey(d), d.pos.fileId); // P42 slice 6: the key (ast.hpp)
         for (const auto& d : u.classes)
             for (const auto& m : d.members) members_[d.name].insert(m.name);
         for (const auto& d : u.records) {
@@ -858,7 +2325,7 @@ private:
     }
 
     static bool builtinType(const std::string& n) {
-        static const std::set<std::string> b = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+        static const std::set<std::string> b = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
                                                 "bool", "string", "char", "unit"};
         return b.count(n) != 0;
     }
@@ -951,6 +2418,10 @@ private:
     }
     void expr(const Expr* e, const Locals& loc) {
         if (!e) return;
+        if (e->synthesized) { // P42 D8: compiler-written below; the user spelled only the intrinsic's type arguments
+            for (const auto& ta : e->typeArgs) type(ta, e->pos, loc);
+            return;
+        }
         switch (e->kind) {
             case ExprKind::Name:
                 if (e->staticOwner.empty() && !loc.names.count(e->text)) {
@@ -968,8 +2439,8 @@ private:
                     // an extension method on the receiver's type (a declared member wins, as in lowering)
                     const std::string& rt = e->lhs->type.name;
                     auto mm = members_.find(rt);
-                    if (mm == members_.end() || !mm->second.count(e->text))
-                        judge(exts_, rt + "." + e->text, e->text, e->pos);
+                    if (mm == members_.end() || !mm->second.count(e->text)) // P42 slice 6: the key sema resolved
+                        judge(exts_, e->extKey.empty() ? rt + "." + e->text : e->extKey, e->text, e->pos);
                 }
                 break;
             default: break;
@@ -1016,16 +2487,14 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
         std::string source, canon;
         bool isStd = imp.path.rfind("std.", 0) == 0;
         if (isStd) { // first-party std: embedded, no IO
-            const char* stdSrc = nullptr;
-            for (const auto& m : STD_MODULES) if (imp.path == m.path) stdSrc = m.source;
+            const char* stdSrc = stdModuleSource(imp.path);
             if (!stdSrc) { diags.error(imp.pos, "unknown module '" + imp.path + "'"); continue; }
             source = stdSrc;
             canon = imp.path;
-        } else { // user module: ask the resolver (none => unresolvable)
-            std::optional<ResolvedModule> r = resolver ? resolver->resolve(imp.path, selfPath) : std::nullopt;
-            if (!r) { diags.error(imp.pos, "unknown module '" + imp.path + "'"); continue; }
-            source = std::move(r->source);
-            canon = std::move(r->canonicalPath);
+        } else { // user module: ask the resolver where it is (none => unresolvable); it is read below, once
+            std::optional<std::string> located = resolver ? resolver->locate(imp.path, selfPath) : std::nullopt;
+            if (!located) { diags.error(imp.pos, "unknown module '" + imp.path + "'"); continue; }
+            canon = std::move(*located);
         }
 
         if (std::find(stack.begin(), stack.end(), canon) != stack.end()) {
@@ -1044,13 +2513,16 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
             if (!isStd) scope->userModules.insert(canon);
         }
         if (!visited.insert(canon).second) continue; // already loaded (imported more than once)
+        if (!isStd) { // P42 R8: read only now — a module imported again was located, never re-read
+            std::optional<std::string> text = resolver->read(canon);
+            if (!text) { diags.error(imp.pos, "cannot read module '" + imp.path + "' (" + canon + ")"); continue; }
+            source = std::move(*text);
+        }
 
         int fileId = src ? src->add(canon) : 0; // stamp this module's tokens so its positions stay unambiguous
         if (scope) scope->fileOf[canon] = fileId;
-        std::vector<Token> toks = lex(source, diags, fileId);
-        if (diags.hasErrors()) return;
-        CompilationUnit mod = parse(toks, diags);
-        if (diags.hasErrors()) return;
+        CompilationUnit mod; // P42 R8 (D16): parsed once per process, whichever closure reaches it first
+        if (!parseCached(canon, source, fileId, diags, mod)) return;
 
         validateImportNames(imp, mod, diags);
         loadImports(root, mod, canon, resolver, diags, visited, stack, src, graph, scope); // dependencies first (post-order)
@@ -1064,10 +2536,8 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
 // double-merged. Runs before any import linking so the core types are authoritative.
 int linkCoreModule(CompilationUnit& unit, DiagnosticBag& diags, SourceMap* src) {
     const int coreFile = src ? src->add(kCoreModuleName) : 0;
-    std::vector<Token> toks = lex(STD_CORE, diags, coreFile);
-    if (diags.hasErrors()) return coreFile;
-    CompilationUnit core = parse(toks, diags);
-    if (diags.hasErrors()) return coreFile;
+    CompilationUnit core;
+    if (!parseCached(kCoreModuleName, STD_CORE, coreFile, diags, core)) return coreFile;
     std::unordered_map<std::string, SourcePos> have;
     for (const auto& c : unit.classes) have.emplace(c.name, c.namePos.line ? c.namePos : c.pos);
     for (const auto& u : unit.unions)  have.emplace(u.name, u.pos);
@@ -1120,6 +2590,7 @@ std::string fnSigKey(const std::string& name, const std::vector<Param>& ps) {
 // declaration or an explicitly-imported one (functions compared by name+signature, so user overloads of a
 // lib function survive). Shadowed lib decls are dropped SILENTLY (ambient, lowest priority). A name exported
 // by two different lib entries is left to collide in sema (a prelude must be internally consistent).
+void mergeUnshadowed(CompilationUnit& unit, CompilationUnit& staging);
 void linkLibModules(CompilationUnit& unit, const LibConfig& lib, ModuleResolver* resolver, DiagnosticBag& diags,
                     SourceMap* src, std::set<std::string>* ambient = nullptr) {
     if (lib.libs.empty()) return;
@@ -1140,7 +2611,90 @@ void linkLibModules(CompilationUnit& unit, const LibConfig& lib, ModuleResolver*
     // D16: the lib entries themselves are ambient (visible to every user module) — not what THEY import.
     if (ambient)
         for (const auto& imp : libScope.edges[""]) ambient->insert(imp.canon);
+    mergeUnshadowed(unit, staging);
+}
 
+// The type names one declaration mentions: in its signatures, bases, bounds and receiver, and in its bodies (a
+// constructor call `List<T>()` and a static access `Math.isNaN` are Name expressions). Its own type parameters are
+// left out. mergeUnshadowed uses it to tell which lib declarations a shadowed lib type takes with it.
+struct DeclTypeNames {
+    std::set<std::string> names;
+    std::set<std::string> own; // the declaration's type parameters
+
+    void type(const TypeRef& t) {
+        if (t.kind == TypeRef::Kind::Named && !t.name.empty() && !own.count(t.name)) names.insert(t.name);
+        for (const auto& a : t.args) type(a);
+        for (const auto& r : t.ret) type(r);
+    }
+    void generics(const std::vector<GenericParam>& gs) {
+        for (const auto& g : gs) own.insert(g.name);
+        for (const auto& g : gs) for (const auto& b : g.bounds) type(b);
+    }
+    void pattern(const Pattern& p) {
+        if (p.kind == PatKind::Ctor && !p.name.empty()) names.insert(p.name);
+        if (p.hasType) type(p.type);
+        expr(p.literal.get());
+        for (const auto& s : p.sub) pattern(s);
+    }
+    void expr(const Expr* e) {
+        if (!e) return;
+        if (e->kind == ExprKind::Name && !own.count(e->text)) names.insert(e->text);
+        for (const auto& t : e->typeArgs) type(t);
+        type(e->castType);
+        expr(e->lhs.get());
+        expr(e->rhs.get());
+        expr(e->extra.get());
+        for (const auto& a : e->args) expr(a.get());
+        params(e->params);
+        stmts(e->block);
+        for (const auto& f : e->fields) expr(f.value.get());
+        for (const auto& arm : e->arms) {
+            pattern(arm.pattern);
+            expr(arm.guard.get());
+            expr(arm.body.get());
+            stmts(arm.block);
+        }
+    }
+    void stmts(const std::vector<StmtPtr>& body) {
+        for (const auto& s : body) {
+            if (!s) continue;
+            if (s->hasDeclType) type(s->declType);
+            expr(s->value.get());
+            expr(s->target.get());
+            pattern(s->forBinding);
+            stmts(s->thenBody);
+            stmts(s->elseBody);
+            for (const auto& c : s->catches) { type(c.type); expr(c.guard.get()); stmts(c.body); }
+            stmts(s->finallyBody);
+        }
+    }
+    void params(const std::vector<Param>& ps) {
+        for (const auto& p : ps) { type(p.type); expr(p.defaultValue.get()); }
+    }
+    void members(const std::vector<Member>& ms) {
+        for (const auto& m : ms) {
+            const std::set<std::string> outer = own;
+            generics(m.generics);
+            type(m.type);
+            type(m.returnType);
+            params(m.params);
+            expr(m.init.get());
+            expr(m.exprBody.get());
+            stmts(m.body);
+            stmts(m.setterBody);
+            own = outer;
+        }
+    }
+};
+
+// Merge a linked staging unit's declarations into `unit` as prelude, skipping every identity `unit` already has: a
+// user declaration or an explicitly imported one (functions compared by name and signature, so a user overload of
+// a lib function survives). A skipped declaration is dropped silently.
+// P42 slice 6: a lib declaration that mentions a lib TYPE the user shadows is dropped with it, transitively. Its
+// body was written against the lib's type, so with the user's in its place it would not check (std.collections'
+// `Set` and `Queue` are built on `List`; a user `record List` shadowing the lib's took them down). Shadowing a lib
+// type takes everything in the lib that depends on it.
+void mergeUnshadowed(CompilationUnit& unit, CompilationUnit& staging) {
     std::unordered_set<std::string> types, values, fns, exts;
     for (const auto& d : unit.records)    types.insert(d.name);
     for (const auto& d : unit.classes)    types.insert(d.name);
@@ -1149,17 +2703,228 @@ void linkLibModules(CompilationUnit& unit, const LibConfig& lib, ModuleResolver*
     for (const auto& d : unit.unions)     types.insert(d.name);
     for (const auto& v : unit.values)     values.insert(v.name);
     for (const auto& f : unit.functions)  fns.insert(fnSigKey(f.name, f.params));
-    for (const auto& e : unit.extensions) exts.insert(e.receiver.name + "." + e.name);
+    // P42 slice 6: an extension's identity before sema has lifted its receiver's type variables. A receiver whose
+    // type-argument leaves all name known types (builtin, or declared on either side) is a specialization, keyed by
+    // its spelling (`List<i32>.sum`); any other is generic and keyed by its name, so a user `List<U>.second` still
+    // shadows a lib `List<T>.second` (the same key sema computes once the variables are lifted).
+    std::unordered_set<std::string> known = types;
+    for (const auto& d : staging.records)    known.insert(d.name);
+    for (const auto& d : staging.classes)    known.insert(d.name);
+    for (const auto& d : staging.interfaces) known.insert(d.name);
+    for (const auto& d : staging.enums)      known.insert(d.name);
+    for (const auto& d : staging.unions)     known.insert(d.name);
+    static const std::set<std::string> builtin = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+                                                  "bool", "string", "char", "unit"};
+    auto concrete = [&](auto& self, const TypeRef& t) -> bool {
+        for (const auto& a : t.args) {
+            if (a.kind == TypeRef::Kind::Named && a.args.empty() && !builtin.count(a.name) && !known.count(a.name)) return false;
+            if (!self(self, a)) return false;
+        }
+        for (const auto& r : t.ret) if (!self(self, r)) return false;
+        return true;
+    };
+    auto extIdentity = [&](const ExtensionDecl& e) {
+        return !e.receiver.args.empty() && concrete(concrete, e.receiver) ? extensionKey(e.receiver, {}, e.name)
+                                                                          : e.receiver.name + "." + e.name;
+    };
+    for (const auto& e : unit.extensions) exts.insert(extIdentity(e));
 
-    for (auto& d : staging.records)    if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.records.push_back(std::move(d)); }
-    for (auto& d : staging.classes)    if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.classes.push_back(std::move(d)); }
-    for (auto& d : staging.interfaces) if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.interfaces.push_back(std::move(d)); }
-    for (auto& d : staging.enums)      if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.enums.push_back(std::move(d)); }
-    for (auto& d : staging.unions)     if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.unions.push_back(std::move(d)); }
-    for (auto& v : staging.values)     if (!values.count(v.name)) { v.originModule = kPreludeOrigin; unit.values.push_back(std::move(v)); }
-    for (auto& f : staging.functions)  if (!fns.count(fnSigKey(f.name, f.params))) { f.originModule = kPreludeOrigin; unit.functions.push_back(std::move(f)); }
-    for (auto& e : staging.extensions) if (!exts.count(e.receiver.name + "." + e.name)) { e.originModule = kPreludeOrigin; unit.extensions.push_back(std::move(e)); }
+    // The lib names that are gone: each lib type the user shadows, then (to a fixpoint) each lib declaration that
+    // mentions a gone name. Only a declaration that drops out because of a dependency is gone in turn; a lib value
+    // or function the user replaces keeps its callers, which bind to the user's (same name and signature).
+    // A std module the program imports itself is already in `unit` with the prelude origin: the same declarations,
+    // so a lib copy skipped as a duplicate of one is not a shadowing.
+    std::unordered_set<std::string> userTypes;
+    auto noteUser = [&](const std::string& n, const std::string& origin) { if (!ir::isPreludeOrigin(origin)) userTypes.insert(n); };
+    for (const auto& d : unit.records)    noteUser(d.name, d.originModule);
+    for (const auto& d : unit.classes)    noteUser(d.name, d.originModule);
+    for (const auto& d : unit.interfaces) noteUser(d.name, d.originModule);
+    for (const auto& d : unit.enums)      noteUser(d.name, d.originModule);
+    for (const auto& d : unit.unions)     noteUser(d.name, d.originModule);
+    std::set<std::string> gone;
+    auto shadowedType = [&](const std::string& n) { if (userTypes.count(n)) gone.insert(n); };
+    for (const auto& d : staging.records)    shadowedType(d.name);
+    for (const auto& d : staging.classes)    shadowedType(d.name);
+    for (const auto& d : staging.interfaces) shadowedType(d.name);
+    for (const auto& d : staging.enums)      shadowedType(d.name);
+    for (const auto& d : staging.unions)     shadowedType(d.name);
+    struct Dep { std::set<std::string> refs; std::string name; bool dropped = false; };
+    std::vector<Dep> recDeps, clsDeps, ifcDeps, uniDeps, valDeps, fnDeps, extDeps;
+    if (!gone.empty()) {
+        for (const auto& d : staging.records) {
+            DeclTypeNames s;
+            s.generics(d.generics);
+            s.params(d.fields);
+            for (const auto& b : d.bases) s.type(b);
+            s.members(d.members);
+            recDeps.push_back({std::move(s.names), d.name});
+        }
+        for (const auto& d : staging.classes) {
+            DeclTypeNames s;
+            s.generics(d.generics);
+            for (const auto& b : d.bases) s.type(b);
+            s.members(d.members);
+            clsDeps.push_back({std::move(s.names), d.name});
+        }
+        for (const auto& d : staging.interfaces) {
+            DeclTypeNames s;
+            s.generics(d.generics);
+            for (const auto& b : d.bases) s.type(b);
+            s.members(d.members);
+            ifcDeps.push_back({std::move(s.names), d.name});
+        }
+        for (const auto& d : staging.unions) {
+            DeclTypeNames s;
+            s.generics(d.generics);
+            for (const auto& c : d.cases) s.params(c.params);
+            uniDeps.push_back({std::move(s.names), d.name});
+        }
+        for (const auto& v : staging.values) {
+            DeclTypeNames s;
+            if (v.hasType) s.type(v.type);
+            s.expr(v.init.get());
+            valDeps.push_back({std::move(s.names), v.name});
+        }
+        for (const auto& f : staging.functions) {
+            DeclTypeNames s;
+            s.generics(f.generics);
+            s.params(f.params);
+            s.type(f.returnType);
+            s.stmts(f.body);
+            fnDeps.push_back({std::move(s.names), f.name});
+        }
+        for (const auto& e : staging.extensions) {
+            DeclTypeNames s;
+            s.generics(e.generics);
+            s.type(e.receiver);
+            s.params(e.params);
+            s.type(e.returnType);
+            s.stmts(e.body);
+            s.expr(e.exprBody.get());
+            extDeps.push_back({std::move(s.names), ""}); // called as a member, never by a bare name
+        }
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (auto* deps : {&recDeps, &clsDeps, &ifcDeps, &uniDeps, &valDeps, &fnDeps, &extDeps})
+                for (auto& dp : *deps) {
+                    if (dp.dropped || (!dp.name.empty() && gone.count(dp.name))) continue;
+                    for (const auto& r : dp.refs)
+                        if (gone.count(r)) {
+                            dp.dropped = true;
+                            if (!dp.name.empty()) gone.insert(dp.name);
+                            changed = true;
+                            break;
+                        }
+                }
+        }
+    }
+    auto dropped = [](const std::vector<Dep>& deps, std::size_t i) { return i < deps.size() && deps[i].dropped; };
+
+    for (std::size_t i = 0; i < staging.records.size(); ++i) {
+        auto& d = staging.records[i];
+        if (!types.count(d.name) && !dropped(recDeps, i)) { d.originModule = kPreludeOrigin; unit.records.push_back(std::move(d)); }
+    }
+    for (std::size_t i = 0; i < staging.classes.size(); ++i) {
+        auto& d = staging.classes[i];
+        if (!types.count(d.name) && !dropped(clsDeps, i)) { d.originModule = kPreludeOrigin; unit.classes.push_back(std::move(d)); }
+    }
+    for (std::size_t i = 0; i < staging.interfaces.size(); ++i) {
+        auto& d = staging.interfaces[i];
+        if (!types.count(d.name) && !dropped(ifcDeps, i)) { d.originModule = kPreludeOrigin; unit.interfaces.push_back(std::move(d)); }
+    }
+    for (auto& d : staging.enums) if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.enums.push_back(std::move(d)); }
+    for (std::size_t i = 0; i < staging.unions.size(); ++i) {
+        auto& d = staging.unions[i];
+        if (!types.count(d.name) && !dropped(uniDeps, i)) { d.originModule = kPreludeOrigin; unit.unions.push_back(std::move(d)); }
+    }
+    for (std::size_t i = 0; i < staging.values.size(); ++i) {
+        auto& v = staging.values[i];
+        if (!values.count(v.name) && !dropped(valDeps, i)) { v.originModule = kPreludeOrigin; unit.values.push_back(std::move(v)); }
+    }
+    for (std::size_t i = 0; i < staging.functions.size(); ++i) {
+        auto& f = staging.functions[i];
+        if (!fns.count(fnSigKey(f.name, f.params)) && !dropped(fnDeps, i)) {
+            f.originModule = kPreludeOrigin;
+            unit.functions.push_back(std::move(f));
+        }
+    }
+    for (std::size_t i = 0; i < staging.extensions.size(); ++i) {
+        auto& e = staging.extensions[i];
+        if (!exts.count(extIdentity(e)) && !dropped(extDeps, i)) { e.originModule = kPreludeOrigin; unit.extensions.push_back(std::move(e)); }
+    }
 }
+
+// P42 D8: link a std module the compiler itself needs (std.meta, for the `Meta.members` desugaring) when no module
+// imported it. Not ambient: user code still imports its names to spell them; only the desugared code reaches them.
+// Each module gets its own fileId (src), so D21 gives it its own output file when the emitted code reaches it.
+void linkImplicitStd(CompilationUnit& unit, const std::string& module, ModuleResolver* resolver, DiagnosticBag& diags,
+                     SourceMap* src) {
+    CompilationUnit staging;
+    ImportDecl d;
+    d.path = module;
+    staging.imports.push_back(std::move(d));
+    linkModules(staging, resolver, diags, src);
+    if (diags.hasErrors()) return;
+    mergeUnshadowed(unit, staging);
+}
+
+// Does any body in `unit` call `Meta.members` / `Meta.memberGroups`? An AST scan before sema (the desugaring needs
+// std.meta's declarations in the unit when it runs). A `Meta` the user declares is checked in sema; linking
+// std.meta for it anyway costs nothing, since nothing reaches it.
+struct MetaTableScan {
+    bool found = false;
+    void expr(const Expr* e) {
+        if (!e || found) return;
+        if (e->kind == ExprKind::Call && e->lhs && e->lhs->kind == ExprKind::Member && e->lhs->lhs &&
+            e->lhs->lhs->kind == ExprKind::Name && e->lhs->lhs->text == "Meta" &&
+            (e->lhs->text == "members" || e->lhs->text == "memberGroups")) {
+            found = true;
+            return;
+        }
+        expr(e->lhs.get());
+        expr(e->rhs.get());
+        expr(e->extra.get());
+        for (const auto& a : e->args) expr(a.get());
+        for (const auto& p : e->params) expr(p.defaultValue.get());
+        stmts(e->block);
+        for (const auto& f : e->fields) expr(f.value.get());
+        for (const auto& arm : e->arms) {
+            expr(arm.guard.get());
+            expr(arm.body.get());
+            stmts(arm.block);
+        }
+    }
+    void stmts(const std::vector<StmtPtr>& body) {
+        for (const auto& s : body) {
+            if (!s || found) continue;
+            expr(s->value.get());
+            expr(s->target.get());
+            stmts(s->thenBody);
+            stmts(s->elseBody);
+            for (const auto& c : s->catches) { expr(c.guard.get()); stmts(c.body); }
+            stmts(s->finallyBody);
+        }
+    }
+    void params(const std::vector<Param>& ps) { for (const auto& p : ps) expr(p.defaultValue.get()); }
+    void members(const std::vector<Member>& ms) {
+        for (const auto& m : ms) {
+            params(m.params);
+            expr(m.init.get());
+            expr(m.exprBody.get());
+            stmts(m.body);
+            stmts(m.setterBody);
+        }
+    }
+    bool run(const CompilationUnit& u) {
+        for (const auto& f : u.functions) { params(f.params); stmts(f.body); }
+        for (const auto& x : u.extensions) { params(x.params); stmts(x.body); expr(x.exprBody.get()); }
+        for (const auto& v : u.values) expr(v.init.get());
+        for (const auto& r : u.records) { params(r.fields); members(r.members); }
+        for (const auto& c : u.classes) members(c.members);
+        for (const auto& i : u.interfaces) members(i.members);
+        return found;
+    }
+};
 
 } // namespace
 
@@ -1167,7 +2932,7 @@ void linkLibModules(CompilationUnit& unit, const LibConfig& lib, ModuleResolver*
 // definitions as read-only virtual documents). Empty when the name isn't a known embedded module.
 std::string embeddedModuleSource(const std::string& name) {
     if (name == kCoreModuleName || name == "core") return STD_CORE;
-    for (const auto& m : STD_MODULES) if (name == m.path) return m.source;
+    if (const char* src = stdModuleSource(name)) return src;
     return std::string();
 }
 
@@ -1176,13 +2941,27 @@ std::string embeddedModuleSource(const std::string& name) {
 // AST for tooling). Bails between passes on the first error. `model`/`req` are forwarded to `check` so the
 // LSP path can request a semantic model; `compile` passes nullptr and pays nothing.
 bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfig& lib, DiagnosticBag& diags,
-                 SemanticModel* model, const SemanticRequest* req, SourceMap* src, ImportGraph* graph = nullptr) {
+                 SemanticModel* model, const SemanticRequest* req, SourceMap* src, ImportGraph* graph = nullptr,
+                 std::set<std::string>* importedStd = nullptr) {
     ScopeRec scope;
     scope.userModules.insert(""); // the entry
     std::set<std::string> ambient;
     const int coreFile = linkCoreModule(unit, diags, src); if (diags.hasErrors()) return false; // Error/Iterable (no import)
     linkModules(unit, resolver, diags, src, graph, &scope); if (diags.hasErrors()) return false; // imported std + user modules
     linkLibModules(unit, lib, resolver, diags, src, &ambient); if (diags.hasErrors()) return false; // ambient prelude (not recorded)
+    // P42 D8: the `Meta.members` desugaring constructs std.meta's classes, imported or not.
+    if (!scope.fileOf.count("std.meta") && MetaTableScan{}.run(unit)) {
+        linkImplicitStd(unit, "std.meta", resolver, diags, src);
+        if (diags.hasErrors()) return false;
+    }
+    if (importedStd) { // P42: what the USER side asks for — a module only another std module imports is not in it
+        for (const auto& [importer, imports] : scope.edges)
+            if (scope.userModules.count(importer))
+                for (const auto& imp : imports)
+                    if (imp.canon.rfind("std.", 0) == 0) importedStd->insert(imp.canon);
+        for (const auto& a : ambient)
+            if (a.rfind("std.", 0) == 0) importedStd->insert(a);
+    }
     // P40 review A8: sema resolves overloads against the calling module's D16 view (needs the file ids).
     ModuleVisibility vis;
     std::map<int, std::string> canonOf;
@@ -1245,12 +3024,12 @@ void injectStdOverlays(CompilationUnit& unit, const Backend& backend) {
         for (auto& mem : c.members) {
             const std::string key = c.name + "." + (mem.kind == MemberKind::Constructor ? "constructor" : mem.name);
             if (const StdBinding* t = find(key); t && !hasArm(mem.bindings))
-                mem.bindings.push_back({target, t->tmpl, mem.pos, t->preludeKeys});
+                mem.bindings.push_back({target, t->tmpl, mem.pos, t->preludeKeys, t->simpleTmpl});
         }
     }
     for (auto& e : unit.extensions)
         if (const StdBinding* t = find(e.receiver.name + "." + e.name); t && !hasArm(e.bindings))
-            e.bindings.push_back({target, t->tmpl, e.pos, t->preludeKeys});
+            e.bindings.push_back({target, t->tmpl, e.pos, t->preludeKeys, t->simpleTmpl});
     // Expect fns: synthesize the actual — the signature cloned, the body a single opaque extern (every
     // first-party actual was exactly that shape; richer bodies stay expressible as source arms).
     std::vector<FunctionDecl> synthesized;
@@ -1303,6 +3082,76 @@ static std::string moduleBasename(const std::string& canon) {
     std::string f = (slash == std::string::npos) ? canon : canon.substr(slash + 1);
     if (f.size() > 3 && f.compare(f.size() - 3, 3, ".pg") == 0) f.resize(f.size() - 3);
     return f;
+}
+
+// P42 D21: on a per-file-prelude target, give every non-core std module's LOWERED declarations their module's
+// logical name as origin instead of the prelude sentinel, so the partitioned emit writes the module once as its
+// own shared file (`__polyglot_std_<module>`) and the files using it import it, instead of each file carrying a
+// copy. Sema and lowering ran with these declarations still prelude (the `_pg_` guard naming depends on it);
+// only emission partitions differently. Every std module is lexed under its own fileId, so a declaration's
+// module is its source file. Returns the modules that now have declarations of their own.
+//
+// WHICH modules get a file (P42 slice 2): a module a user module (or the lib config) imports, and every module
+// whose declarations the emitted code reaches — user code, or the whole of a module that has a file. A module
+// linked only because another std module imports one of its types (std.io names std.binary's `Bytes`) and
+// reached by nothing stays prelude: its declarations are pruned like any unreached prelude, so a program that
+// reads text files carries no `BinaryReader`. Reach is computed on the whole closure, so a module's existence
+// depends on what the root uses or imports, never its bytes.
+static std::set<std::string> moveStdModulesOutOfPrelude(ir::Module& m, const SourceMap& sources,
+                                                        const std::set<std::string>& imported) {
+    auto moduleOf = [&](const auto& d) -> std::string {
+        if (!ir::isPreludeOrigin(d.originModule)) return std::string();
+        const std::string& file = sources.canon(d.pos.fileId);
+        return isStdModuleName(file) ? file : std::string(); // std.core, a third-party lib, no position: none
+    };
+    // Every name a reference can use for a std module's declaration -> the modules declaring it (a function name
+    // may repeat across modules; a name in two modules keeps both, which can only add a file, never drop one).
+    std::map<std::string, std::set<std::string>> owners;
+    auto own = [&](const auto& decls) {
+        for (const auto& d : decls)
+            if (const std::string mod = moduleOf(d); !mod.empty()) owners[d.name].insert(mod);
+    };
+    auto ownFns = [&](const std::vector<ir::Function>& decls) {
+        for (const auto& d : decls) {
+            const std::string mod = moduleOf(d);
+            if (mod.empty()) continue;
+            owners[d.name].insert(mod);
+            if (!d.mangledName.empty()) owners[d.mangledName].insert(mod);
+        }
+    };
+    own(m.enums); own(m.unions); own(m.records); own(m.classes); own(m.interfaces); own(m.globals);
+    ownFns(m.functions); ownFns(m.extensions);
+    std::set<std::string> filed;
+    for (const auto& mod : imported)
+        if (isStdModuleName(mod)) filed.insert(mod);
+    for (;;) { // fixpoint: a module that gets a file is emitted whole, so its declarations are roots too
+        std::set<std::string> forced;
+        for (const auto& [name, mods] : owners)
+            for (const auto& mod : mods)
+                if (filed.count(mod)) forced.insert(name);
+        const std::size_t before = filed.size();
+        for (const auto& name : preludeReach(m, &forced))
+            if (auto it = owners.find(name); it != owners.end()) filed.insert(it->second.begin(), it->second.end());
+        if (filed.size() == before) break;
+    }
+    std::set<std::string> moved;
+    auto rehome = [&](auto& decls) {
+        for (auto& d : decls) {
+            const std::string mod = moduleOf(d);
+            if (mod.empty() || !filed.count(mod)) continue;
+            d.originModule = mod;
+            moved.insert(mod);
+        }
+    };
+    rehome(m.enums);
+    rehome(m.unions);
+    rehome(m.records);
+    rehome(m.classes);
+    rehome(m.interfaces);
+    rehome(m.globals);
+    rehome(m.extensions);
+    rehome(m.functions);
+    return moved;
 }
 
 // P30 slice 8: the relative import specifier from one emitted file's directory to another's — pure
@@ -1485,18 +3334,23 @@ static void deriveAttrImports(ir::Module& m) {
 // destructor returns them — the whole module is intact again for the next file. List order is preserved both
 // ways, so emission order is unchanged. (`ir::Method::pairedSetter` points into its class's `methods` buffer,
 // which a move carries along, so the pointer stays valid across the borrow.)
+// P42 R8: the kept declarations are found through `slots` (every origin's slots, computed once per compile), not by
+// scanning every list per file — at 800 modules that scan was O(files × declarations). Ascending slots borrow in list
+// order, exactly as the scan did; the borrow returns every declaration to its slot, so `slots` stays valid.
 class ModuleSlice {
 public:
-    ModuleSlice(ir::Module& whole, const std::set<std::string>& keep) : whole_(whole) {
-        auto kept = [&](const auto& d) { return keep.count(d.originModule) != 0; };
-        borrow(whole_.enums, module.enums, enums_, kept);
-        borrow(whole_.unions, module.unions, unions_, kept);
-        borrow(whole_.records, module.records, records_, kept);
-        borrow(whole_.classes, module.classes, classes_, kept);
-        borrow(whole_.interfaces, module.interfaces, interfaces_, kept);
-        borrow(whole_.globals, module.globals, globals_, kept);
-        borrow(whole_.extensions, module.extensions, extensions_, kept);
-        borrow(whole_.functions, module.functions, functions_, kept);
+    ModuleSlice(ir::Module& whole, const SlotsByOrigin& slots, const std::set<std::string>& keep) : whole_(whole) {
+        std::vector<const OriginSlots*> kept;
+        for (const auto& origin : keep)
+            if (const auto it = slots.find(origin); it != slots.end()) kept.push_back(&it->second);
+        borrow(whole_.enums, module.enums, enums_, kept, &OriginSlots::enums);
+        borrow(whole_.unions, module.unions, unions_, kept, &OriginSlots::unions);
+        borrow(whole_.records, module.records, records_, kept, &OriginSlots::records);
+        borrow(whole_.classes, module.classes, classes_, kept, &OriginSlots::classes);
+        borrow(whole_.interfaces, module.interfaces, interfaces_, kept, &OriginSlots::interfaces);
+        borrow(whole_.globals, module.globals, globals_, kept, &OriginSlots::globals);
+        borrow(whole_.extensions, module.extensions, extensions_, kept, &OriginSlots::extensions);
+        borrow(whole_.functions, module.functions, functions_, kept, &OriginSlots::functions);
     }
     ModuleSlice(const ModuleSlice&) = delete;
     ModuleSlice& operator=(const ModuleSlice&) = delete;
@@ -1535,10 +3389,13 @@ public:
     ir::Module module; // the slice: this file's declarations; the per-file header fields are the caller's to fill
 
 private:
-    template <class T, class Pred>
-    static void borrow(std::vector<T>& from, std::vector<T>& to, std::vector<std::size_t>& at, Pred keep) {
-        for (std::size_t i = 0; i < from.size(); ++i)
-            if (keep(from[i])) { to.push_back(std::move(from[i])); at.push_back(i); }
+    template <class T>
+    static void borrow(std::vector<T>& from, std::vector<T>& to, std::vector<std::size_t>& at,
+                       const std::vector<const OriginSlots*>& kept, std::vector<std::size_t> OriginSlots::*list) {
+        for (const OriginSlots* s : kept) at.insert(at.end(), (s->*list).begin(), (s->*list).end());
+        std::sort(at.begin(), at.end()); // (several kept origins: back into list order)
+        to.reserve(at.size());
+        for (std::size_t i : at) to.push_back(std::move(from[i]));
     }
     // Return the entries of `to` that satisfy `back` to their recorded slots in `from`; the rest stay, compacted
     // in order (so `at` stays parallel to `to`).
@@ -1576,16 +3433,18 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // origin info was unavailable to the emitter, and every diagnostic was misattributed to the entry file.
     // The entry keeps id 1 (analyze() establishes that invariant and the LSP's `fileId != 1` filter relies
     // on it). The path is stored verbatim; canonicalization is the caller's job (the Core does no IO).
-    const int entryFileId = result.sources.add(entryPath.empty() ? "<entry>" : entryPath);
+    const std::string entryKey = entryPath.empty() ? "<entry>" : entryPath;
+    const int entryFileId = result.sources.add(entryKey);
 
-    std::vector<Token> tokens = lex(source, diags, entryFileId);
-    if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
-
-    CompilationUnit unit = parse(tokens, diags);
-    if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
+    CompilationUnit unit;
+    if (!parseCached(entryKey, source, entryFileId, diags, unit)) { result.diagnostics = diags.items(); return result; }
 
     ImportGraph importGraph; // §4.5: user cross-module import edges, keyed by importer ("" = entry)
-    if (!runFrontEnd(unit, resolver, lib, diags, nullptr, nullptr, &result.sources, &importGraph)) { result.diagnostics = diags.items(); return result; }
+    std::set<std::string> importedStd; // P42: the std modules a user module or the lib config imports
+    if (!runFrontEnd(unit, resolver, lib, diags, nullptr, nullptr, &result.sources, &importGraph, &importedStd)) {
+        result.diagnostics = diags.items();
+        return result;
+    }
 
     injectStdOverlays(unit, *target.backend()); // the plugin's std arms land on the skeletons (P19 s9b)
 
@@ -1670,14 +3529,26 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // instead of shipping the `__polyglot_unlowered_expr__` placeholder (a runtime-only failure on TS/Python/PHP).
     auto loweringFailed = [&](const ir::Module& m) {
         for (const auto& f : m.loweringFailures)
-            diags.error(f.pos, "internal compiler error: no lowering for " + f.kind +
-                                   " expression — this is a Polyglot bug, please report it");
+            if (!f.message.empty()) diags.error(f.pos, f.message); // P42 D21: the declarations' fault (a name clash)
+            else diags.error(f.pos, "internal compiler error: no lowering for " + f.kind +
+                                        " expression — this is a Polyglot bug, please report it");
         return !m.loweringFailures.empty();
     };
 
-    if (userOrigins.empty() && !splitPrelude && !sharedOnly) { // single-file
-        ir::Module module = lower(unit, target.name());
-        if (loweringFailed(module)) { result.diagnostics = diags.items(); return result; }
+    // The unit is lowered ONCE (P41 D13, issue #76): the Lowerer needs the full type universe, and the
+    // flat-namespace features (overload mangling, extension disambiguation, prelude reach) are unit-wide by design
+    // (P40 D16). A partitioned emit slices every output file out of this one module.
+    ir::Module whole = lower(unit, target.name());
+    if (loweringFailed(whole)) { result.diagnostics = diags.items(); return result; } // P40 A2: write nothing
+    // P42 D21: where every file carries its own prelude (manifest `preludePerFile`), each non-core std module with
+    // emitted declarations becomes a shared file of its own; C# keeps them in the entry or the shared prelude.
+    const std::set<std::string> stdOrigins = target.backend()->preludePerFile() && !sharedOnly
+                                                 ? moveStdModulesOutOfPrelude(whole, result.sources, importedStd)
+                                                 : std::set<std::string>();
+
+    // Empty user and std origins => a single-file program: take the exact historical path (byte-identical output).
+    if (userOrigins.empty() && stdOrigins.empty() && !splitPrelude && !sharedOnly) { // single-file
+        ir::Module& module = whole;
         pruneUnreachablePrelude(module); // P40 §0: only the prelude this program reaches
         deriveAttrImports(module);       // P41 D5: the import lines the kept declarations use
         module.options = optionsOf(""); // P40 B1: rules read `option.<name>` (defaults = byte-identical)
@@ -1699,23 +3570,37 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     }
 
     // Partitioned emit (P41 D13, issue #76): one file per user module + the entry (+ a shared prelude file for
-    // C# project builds). The unit is lowered ONCE — the Lowerer needs the full type universe, and the
-    // flat-namespace features (overload mangling, extension disambiguation, prelude reach) are unit-wide by
-    // design (P40 D16) — and every output file is a SLICE of that one lowered module (ModuleSlice): the
-    // declarations whose originModule it keeps, nothing re-lowered. Basenames must be unique across the
-    // closure (flat output).
-    ir::Module whole = lower(unit, target.name());
-    if (loweringFailed(whole)) { result.diagnostics = diags.items(); return result; } // P40 A2: write nothing
+    // C# project builds, + one file per std module on a per-file-prelude target, P42 D21). Every output file is a
+    // SLICE of the one lowered module (ModuleSlice): the declarations whose originModule it keeps, nothing
+    // re-lowered. Basenames must be unique across the closure (flat output), compared case-folded: the files share a
+    // directory, which may be case-insensitive.
     std::map<std::string, std::string> baseByCanon; // canon -> emitted basename
-    std::set<std::string> seenBase;
+    std::set<std::string> seenBase;                 // folded
+    for (const auto& canon : stdOrigins) {
+        const std::string base = stdModuleBasename(canon);
+        // `std.a_b` and `std.a.b` would both be `__polyglot_std_a_b`: the registry must never name two such modules.
+        if (!seenBase.insert(foldBasename(base)).second) {
+            diags.error({}, "internal compiler error: two std modules map to the file '" + base +
+                                "' — this is a Polyglot bug, please report it");
+            result.diagnostics = diags.items();
+            return result;
+        }
+        baseByCanon[canon] = base;
+    }
     for (const auto& canon : userOrigins) {
         std::string base = moduleBasename(canon);
-        if (base == kPreludeBasename) {
+        if (foldBasename(base) == kPreludeBasename) {
             diags.error({}, std::string("module '") + canon + "' uses the reserved basename '" + kPreludeBasename + "'");
             result.diagnostics = diags.items();
             return result;
         }
-        if (!seenBase.insert(base).second) {
+        if (isReservedStdBasename(base)) { // P42 D21: the std modules' shared files
+            diags.error({}, std::string("module '") + canon + "' uses the reserved basename prefix '" +
+                                kStdBasenamePrefix + "' (the std modules' shared files); rename the file");
+            result.diagnostics = diags.items();
+            return result;
+        }
+        if (!seenBase.insert(foldBasename(base)).second) {
             diags.error({}, "module linking: two imported modules share the basename '" + base +
                                 "' (v1 emits flat output; give them distinct file names)");
             result.diagnostics = diags.items();
@@ -1729,6 +3614,13 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // This is load-bearing for origins, not cosmetic: prelude prepending shifts every recorded origin
     // line, and Python — the only target declaring preludes — gains a source-map sink in this milestone.
     const bool preludeEverywhere = target.backend()->preludePerFile();
+    // P42 D21: a std file goes beside the entry, so where the host routes files (crossDirImports), it is routed
+    // as origin "" — the entry — exactly like the shared prelude file. The host never sees a std origin.
+    std::function<std::string(const std::string&)> outDirOf;
+    if (lib.moduleOutputDir)
+        outDirOf = [&lib](const std::string& origin) {
+            return lib.moduleOutputDir(ir::isStdOrigin(origin) ? std::string() : origin);
+        };
     // P38: the origin list produced by the most recent emitKeep() call, stashed onto the matching output
     // below. Each emitted file has its own line numbering, so origins cannot be accumulated across them.
     std::vector<OriginRecord> lastOrigins;
@@ -1803,6 +3695,11 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         if (!closureReach) closureReach = preludeReach(whole);
         return *closureReach;
     };
+    // P42 R8 (D16): every origin's declaration slots, once — `whole` is final here, and a slice returns what it
+    // borrows slot for slot. The closure-wide index the import completion reads is built once too, on first use
+    // (a target that links without imports never asks), instead of once per emitted file.
+    const SlotsByOrigin slots = slotsByOrigin(whole);
+    std::optional<ClosureIndex> closureIndex;
 
     // Emit one file: slice `whole` to the `keep`-origin decls, set link/access, resolve imports, emit.
     // P40 §0: `forcedReach` names prelude declarations reached ELSEWHERE (the shared prelude's union across
@@ -1812,26 +3709,47 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         const bool holdsPrelude = keep.count(kPreludeOrigin) != 0;
         const bool holdsForOthers = holdsPrelude && !preludeEverywhere;
         if (holdsForOthers && !forcedReach) forcedReach = &wholeReach();
-        // P40 review r6 #6: read off the WHOLE module — the other modules' declarations are what it resolves.
-        const auto spelledRefs = target.backend()->linksWithoutImports()
-                                     ? std::map<std::string, std::set<std::string>>()
-                                     : crossModuleReferences(whole, importOrigin);
-        ModuleSlice slice(whole, keep); // borrows this file's declarations; returns them when it goes out of scope
+        // P40 review r6 #6: read off the WHOLE module — the other modules' declarations are what it resolves (so
+        // before the slice borrows any of them).
+        std::map<std::string, std::set<std::string>> spelledRefs;
+        if (!target.backend()->linksWithoutImports()) {
+            if (!closureIndex) closureIndex.emplace(whole, slots);
+            spelledRefs = crossModuleReferences(*closureIndex, importOrigin, holdsPrelude);
+        }
+        ModuleSlice slice(whole, slots, keep); // borrows this file's declarations; returns them on scope exit
         ir::Module& m = slice.module;
         if (holdsPrelude) slice.pruneUnreachablePrelude(holdsForOthers ? forcedReach : nullptr);
+        // P42 R8: the closure-wide lists every file reads are LENT to the slice (swapped in, swapped back on scope
+        // exit — this guard is declared after the slice, so it runs first), not copied per file: O(closure) each.
+        struct Loan {
+            ir::Module& m;
+            std::vector<std::string>& interfaces;
+            std::vector<std::string>& files;
+            Loan(ir::Module& mod, std::vector<std::string>& i, std::vector<std::string>& f)
+                : m(mod), interfaces(i), files(f) {
+                m.linkedInterfaceNames.swap(interfaces);
+                m.sourceFiles.swap(files);
+            }
+            ~Loan() {
+                m.linkedInterfaceNames.swap(interfaces);
+                m.sourceFiles.swap(files);
+            }
+            Loan(const Loan&) = delete;
+            Loan& operator=(const Loan&) = delete;
+        } loan(m, allInterfaceNames, result.sources.files); // review r7 / P38
         m.externTypes = whole.externTypes;          // the target's extern spellings: every file consults them
-        m.linkedInterfaceNames = allInterfaceNames; // review r7
         deriveAttrImports(m);                       // P41 D5: exactly the lines this file's declarations use
         m.linked = true;
         m.options = optionsOf(importOrigin); // the prelude file (importOrigin = its basename) takes the entry's
         m.originInfo = lib.originInfo;      // P38: off => byte-identical
-        m.sourceFiles = result.sources.files;
-        // P40 B7: the entry and the prelude file (which follows the entry's directory) route as origin "".
+        // P40 B7: the entry and the prelude file (which follows the entry's directory) route as origin "" — and so
+        // does a std file (P42 D21).
         if (lib.originInfo && lib.originBaseDir)
-            m.originBaseDir = lib.originBaseDir(importOrigin == kPreludeBasename ? std::string() : importOrigin);
+            m.originBaseDir = lib.originBaseDir(importOrigin == kPreludeBasename || ir::isStdOrigin(importOrigin)
+                                                    ? std::string() : importOrigin);
         m.imports = buildImports(importGraph, importOrigin, baseByCanon,
                                  target.backend()->linksWithoutImports(),
-                                 target.backend()->crossDirImports(), lib.moduleOutputDir, allNamesByCanon,
+                                 target.backend()->crossDirImports(), outDirOf, allNamesByCanon,
                                  fnNamesByCanon, spelledRefs, unboundByCanon);
         if (!lib.originInfo) return target.backend()->emit(m);
         // P38: same as the single-file path, but each emitted FILE gets its own origin list — the caller
@@ -1862,8 +3780,23 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     result.code = emitFile(""); // the entry file (the CLI names it after the input)
     result.origins = lastOrigins; // P38
     for (const auto& canon : userOrigins) {
+        if (lib.moduleProduced && lib.moduleProduced(canon, baseByCanon[canon])) { // P42 R8: the host has it
+            ModuleFile mf{baseByCanon[canon], {}, canon, {}};
+            mf.produced = true;
+            result.modules.push_back(std::move(mf));
+            continue;
+        }
         std::string code = emitFile(canon);
         result.modules.push_back({baseByCanon[canon], std::move(code), canon, lastOrigins});
+    }
+    // P42 D21: each std module's shared file holds its WHOLE module (no per-root pruning: its bytes must not depend
+    // on the root that wrote it) plus the per-file core prelude its declarations reach. A linked module gets its
+    // file even when this root reaches none of it: another root, or host code, may load it.
+    for (const auto& canon : stdOrigins) {
+        std::string code = emitFile(canon);
+        ModuleFile sf{baseByCanon[canon], std::move(code), canon, lastOrigins};
+        sf.stdModule = true;
+        result.modules.push_back(std::move(sf));
     }
     if (splitPrelude) {
         // P40 §0 / S15: report what this root reaches, and which std modules it links, so a host compiling
@@ -1889,6 +3822,10 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     result.diagnostics = diags.items(); // warnings reach the host on success too (P40 A1)
     result.ok = true;
     return result;
+}
+
+bool isReservedStdBasename(const std::string& basename) {
+    return foldBasename(basename).rfind(kStdBasenamePrefix, 0) == 0;
 }
 
 EmitResult compile(const std::string& source, const BackendHandle& target, ModuleResolver* resolver, const LibConfig& lib,
@@ -1960,12 +3897,14 @@ AnalysisResult analyze(const std::string& source, ModuleResolver* resolver, cons
     AnalysisResult result;
     DiagnosticBag diags;
 
-    int entryFileId = result.sources.add(entryPath.empty() ? "<entry>" : entryPath); // fileId 1 = the entry
-    std::vector<Token> tokens = lex(source, diags, entryFileId);
-    if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
-
-    CompilationUnit unit = parse(tokens, diags);
-    if (diags.hasErrors()) { result.diagnostics = diags.items(); result.unit = std::move(unit); return result; }
+    const std::string entryKey = entryPath.empty() ? "<entry>" : entryPath;
+    int entryFileId = result.sources.add(entryKey); // fileId 1 = the entry
+    CompilationUnit unit; // a parse error leaves the partial unit here (a lex error leaves it empty)
+    if (!parseCached(entryKey, source, entryFileId, diags, unit)) {
+        result.diagnostics = diags.items();
+        result.unit = std::move(unit);
+        return result;
+    }
 
     // The entry file's own decls occupy indices [0, count) in each vector; the front end APPENDS merged
     // std/import/lib decls after them, so this boundary tells the semantic model which symbols are file-local.

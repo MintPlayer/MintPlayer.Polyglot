@@ -1,0 +1,9 @@
+cp932 dec=3189130587 pairs=2504355354 bf=137601012 strict=2687435376 can=532277635
+invalid pair=30FB
+lone lead=0041 30FB
+eudc=E000
+sample enc=93 FA 96 7B 8C EA B1 5C
+sample dec=65E5 672C 8A9E FF71 005C
+kana=FF71 FF9F
+yen bf=5C
+yen strict=3F

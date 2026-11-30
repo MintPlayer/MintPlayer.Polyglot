@@ -481,8 +481,16 @@ private:
             case ExprKind::NullAssert: return atom(*e.lhs) + "!";
             case ExprKind::ListLit:    return "[" + exprList(e.args) + "]";
             case ExprKind::TupleLit:   return "(" + exprList(e.args) + ")";
-            case ExprKind::Cast:
-                return "(" + typeStr(e.castType) + ")" + atom(*e.lhs);
+            case ExprKind::Cast: {
+                // The cast operand is a unary_expr, so a unary-level operand prints bare. Wrapping it
+                // would change the tree for a named type (P42 D22): `(Color)(~x)` re-parses as the call
+                // `Color(~x)`, which for a class with an explicit conversion means construction.
+                const Expr& o = *e.lhs;
+                bool unaryLevel = o.kind == ExprKind::Unary || o.kind == ExprKind::Await ||
+                                  o.kind == ExprKind::BoolLit || o.kind == ExprKind::NullLit ||
+                                  o.kind == ExprKind::InterpString;
+                return "(" + typeStr(e.castType) + ")" + (unaryLevel ? expr(o) : atom(o));
+            }
             case ExprKind::Is:
                 return atom(*e.lhs) + " is " + typeStr(e.castType) + (e.text.empty() ? "" : " " + e.text);
             case ExprKind::As:

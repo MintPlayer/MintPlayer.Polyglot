@@ -1,0 +1,15 @@
+// REFUSED (P42 slice 5): a getter-only override of a read-write property. On TS and Python it would hide the base
+// setter (assignment throws), so the override must keep it: `set(v) { super.p = v }`.
+open class A {
+  var s: i32 = 0
+  open var p: i32 {
+    get => this.s
+    set(v) { this.s = v }
+  }
+}
+
+class B : A {
+  override var p: i32 {
+    get => 1
+  }
+}

@@ -1,0 +1,10 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>S7 running</title></head>
+<body><pre id="out">running s7.js in a Worker...</pre>
+<script>
+  window.s7done = false;
+  const w = new Worker('s7.js');
+  w.onmessage = (e) => { document.getElementById('out').textContent = e.data; document.title = 'S7 done'; window.s7result = e.data; window.s7done = true; };
+  w.onerror = (e) => { document.getElementById('out').textContent = 'worker error: ' + e.message; document.title = 'S7 done'; window.s7result = 'error ' + e.message; window.s7done = true; };
+</script>
+</body></html>

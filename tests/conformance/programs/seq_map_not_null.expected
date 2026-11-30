@@ -1,0 +1,7 @@
+lines: 3
+total size: 15
+order: l1 l2 l3
+visited: [l1][a1][l2][a2][l3]
+arcs: 2 a1 a2
+from empty: 0
+from an array: 1

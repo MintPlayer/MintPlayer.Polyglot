@@ -1,0 +1,7 @@
+B.p(A.p=30)
+C.m>B.m>A.m
+B.m>A.m
+static closure: Error: Non-static method B::m() cannot be called statically
+A.p=5
+A.m
+PHP 8.5.8 (cli) (built: Jul  1 2026 04:02:00) (ZTS Visual C++ 2022 x64)

@@ -1,0 +1,56 @@
+i53.parse '9007199254740991' = 9007199254740991
+i53.tryParse '9007199254740991' = 9007199254740991
+i53.parse '-9007199254740991' = -9007199254740991
+i53.tryParse '-9007199254740991' = -9007199254740991
+i53.parse '9007199254740992' threw: i53.parse: '9007199254740992' is not a valid i53
+i53.tryParse '9007199254740992' = absent
+i53.parse '-9007199254740992' threw: i53.parse: '-9007199254740992' is not a valid i53
+i53.tryParse '-9007199254740992' = absent
+i53.parse '0' = 0
+i53.tryParse '0' = 0
+i53.parse '-0' = 0
+i53.tryParse '-0' = 0
+i53.parse '+7' = 7
+i53.tryParse '+7' = 7
+i53.parse '007' = 7
+i53.tryParse '007' = 7
+i53.parse '00000000000000000009007199254740991' = 9007199254740991
+i53.tryParse '00000000000000000009007199254740991' = 9007199254740991
+i53.parse '' threw: i53.parse: '' is not a valid i53
+i53.tryParse '' = absent
+i53.parse '12a' threw: i53.parse: '12a' is not a valid i53
+i53.tryParse '12a' = absent
+i53.parse '1e3' threw: i53.parse: '1e3' is not a valid i53
+i53.tryParse '1e3' = absent
+i53.parse '99999999999999999999' threw: i53.parse: '99999999999999999999' is not a valid i53
+i53.tryParse '99999999999999999999' = absent
+i53.parseHex '1FFFFFFFFFFFFF' = 9007199254740991
+i53.tryParseHex '1FFFFFFFFFFFFF' = 9007199254740991
+i53.parseHex '1fffffffffffff' = 9007199254740991
+i53.tryParseHex '1fffffffffffff' = 9007199254740991
+i53.parseHex '20000000000000' threw: i53.parseHex: '20000000000000' is not a valid i53 hex number
+i53.tryParseHex '20000000000000' = absent
+i53.parseHex 'FFFFFFFFFFFFFFFF' = -1
+i53.tryParseHex 'FFFFFFFFFFFFFFFF' = -1
+i53.parseHex 'FFE0000000000001' = -9007199254740991
+i53.tryParseHex 'FFE0000000000001' = -9007199254740991
+i53.parseHex 'FFE0000000000000' threw: i53.parseHex: 'FFE0000000000000' is not a valid i53 hex number
+i53.tryParseHex 'FFE0000000000000' = absent
+i53.parseHex '0' = 0
+i53.tryParseHex '0' = 0
+i53.parseHex '00000000000000FF' = 255
+i53.tryParseHex '00000000000000FF' = 255
+i53.parseHex '10000000000000000' threw: i53.parseHex: '10000000000000000' is not a valid i53 hex number
+i53.tryParseHex '10000000000000000' = absent
+i53.parseHex 'zz' threw: i53.parseHex: 'zz' is not a valid i53 hex number
+i53.tryParseHex 'zz' = absent
+1FFFFFFFFFFFFF
+FFE0000000000001
+00FF
+0
+FFFFFFFFFFFFFFFF
+9007199254740991
+-9007199254740991
+9007199254740991 -9007199254740991 0
+true
+true

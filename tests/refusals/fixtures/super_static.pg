@@ -1,0 +1,8 @@
+// REFUSED (P42 R4): `super.m()` in a static member — a static member has no base instance to call it on.
+open class A {
+  open fn m(): i32 => 1
+}
+
+class B : A {
+  static fn s(): i32 => super.m()
+}

@@ -1,0 +1,18 @@
+get 2 = 0
+get 3 threw: Index was outside the bounds of the array.
+get -1 threw: Index was outside the bounds of the array.
+set 2 = stored
+set 3 threw: Index was outside the bounds of the array.
+set -1 threw: Index was outside the bounds of the array.
+new -1 threw: Arithmetic operation resulted in an overflow.
+new 0 = 0
+copy ok = copied
+copy count threw: copyTo: 4 byte(s) from offset 0 of 3 to offset 0 of 4 is out of range
+copy src threw: copyTo: 3 byte(s) from offset 1 of 3 to offset 0 of 4 is out of range
+copy dst threw: copyTo: 3 byte(s) from offset 0 of 3 to offset 2 of 4 is out of range
+copy neg threw: copyTo: -1 byte(s) from offset 0 of 3 to offset 0 of 4 is out of range
+copy negsrc threw: copyTo: 1 byte(s) from offset -1 of 3 to offset 0 of 4 is out of range
+slice ok = 3
+slice end threw: slice: range [1, 4) is out of range for length 3
+slice start threw: slice: range [-1, 2) is out of range for length 3
+slice inverted threw: slice: range [2, 1) is out of range for length 3

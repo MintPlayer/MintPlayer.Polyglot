@@ -1,0 +1,40 @@
+// P42 slice 6: an extension on a concrete receiver (`List<i32>.describe`) beside the generic one (`List<T>.describe`).
+// A call takes the specialization for its receiver's exact type arguments first, then the generic one, the way
+// C# overload resolution prefers `this List<int>` over `this List<T>`. Each declaration is its own function on
+// TS, Python and PHP (`describe$List_i32` beside `describe$List`), so neither shadows the other.
+import { List } from "std.collections"
+
+extension fn List<T>.describe(): string => "generic of ${this.count}"
+
+extension fn List<i32>.describe(): string {
+  var s = 0
+  for x in this {
+    s += x
+  }
+  return "i32 summing to ${s}"
+}
+
+extension fn List<string>.describe(): string => "strings: ${this.count}"
+
+extension fn i32[].describe(): string => "an i32 array of ${this.count}"
+
+class P {
+  var v: i32 = 1
+}
+
+fn viaGeneric<T>(xs: List<T>): string => xs.describe()
+
+fn main() {
+  let ints: List<i32> = [1, 2, 3]
+  let strs: List<string> = ["a"]
+  let ps: List<P> = [P(), P()]
+  let longs: List<i64> = [1i64]
+  let arr: i32[] = [4, 5]
+  print(ints.describe())
+  print(strs.describe())
+  print(ps.describe())
+  print(longs.describe())
+  print(arr.describe())
+  // Inside a generic body the receiver is `List<T>`: the generic extension, whatever T is at the call.
+  print(viaGeneric(ints))
+}

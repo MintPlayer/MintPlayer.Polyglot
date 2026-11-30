@@ -76,6 +76,13 @@ bool has(const std::string& haystack, const std::string& needle);
 // bare `compile` (no lib) instead.
 EmitResult compileStd(const std::string& src, const BackendHandle& target);
 
+// P42 D21: on a per-file-prelude target (TS/Python/PHP) a std module's declarations live in their own shared file
+// (`__polyglot_std_io`, `__polyglot_std_strings`), not in the entry. `moduleCode` is the code of one emitted module
+// file by basename ("" when there is none); `allCode` is the entry and every module file joined, for a check on
+// what a program emits anywhere.
+std::string moduleCode(const EmitResult& r, const std::string& basename);
+std::string allCode(const EmitResult& r);
+
 // Cross-area assertion helpers (were lambdas at the top of main(); the areas that use them now live in
 // different units, so they are plain functions with the same names and argument shapes).
 void rejects(const std::string& src, const std::string& name);       // bare compile fails with diagnostics
@@ -148,13 +155,24 @@ public:
     MapModuleResolver(std::initializer_list<std::pair<std::string, std::string>> modules) {
         for (const auto& [spec, src] : modules) modules_.emplace(spec, src);
     }
-    std::optional<ResolvedModule> resolve(const std::string& spec, const std::string&) override {
-        auto it = modules_.find(spec);
-        if (it == modules_.end()) return std::nullopt;
-        return ResolvedModule{spec, it->second};
+    // The specifier is the canonical path (the map is flat: "./a" from any importer is the same module).
+    std::optional<std::string> locate(const std::string& spec, const std::string&) override {
+        if (!modules_.count(spec)) return std::nullopt;
+        return spec;
     }
+    std::optional<std::string> read(const std::string& canonicalPath) override {
+        ++reads_[canonicalPath];
+        auto it = modules_.find(canonicalPath);
+        if (it == modules_.end()) return std::nullopt;
+        return it->second;
+    }
+    // P42 R8 (T8.4): how many times the Core read each module.
+    const std::map<std::string, int>& reads() const { return reads_; }
+    // P42 R8 (T8.5): replace one module's text (an edit between two compiles).
+    void set(const std::string& spec, std::string source) { modules_[spec] = std::move(source); }
 private:
     std::map<std::string, std::string> modules_;
+    std::map<std::string, int> reads_;
 };
 
 // A small program exercising the whole MVP subset.
@@ -174,3 +192,13 @@ void run_routing_origin();    // P30 slices 7-8, P38 s3/s8, issues #29 #33-#36
 void run_wave2_coverage();    // wave 2 (G42-G48), P39
 void run_p40_outputs();       // P40 slices 10-12
 void run_p41_determinism();   // P41 (issue #76) D5/D8: per-body temps, byte-identical modules across roots
+void run_p42_ctor();          // P42 (issue #83) slice 1, D12: one constructor per class
+void run_p42_enums();         // P42 (issue #83) slice 1, D22: enums are i32 underneath
+void run_p42_stdfiles();      // P42 (issue #83) slice 1b, D21: std modules as shared output files
+void run_p42_binary();        // P42 (issue #83) slice 2: std.binary spellings, per-use refusal, reachability
+void run_p42_encoding();      // P42 (issue #83) slice 3: std.encoding's page modules and the generated tables
+void run_p42_meta();          // P42 (issue #83) slice 4: Meta.members / memberGroups desugaring
+void run_p42_super();         // P42 (issue #83) slice 5: super.m() / super.p / super.p = v, property overrides
+void run_p42_sequences();     // P42 (issue #83) slice 6: std.sequences, Set/Queue, extension specialization
+void run_p42_i53();           // P42 (issue #83) slice 7: i53, the checked integer type; u64 constants above 2^63
+void run_p42_scale();         // P42 (issue #83) slice 8: one read per module, the parse cache, the emit-skip

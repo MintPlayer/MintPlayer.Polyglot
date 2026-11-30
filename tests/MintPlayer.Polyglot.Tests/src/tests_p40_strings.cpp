@@ -81,29 +81,36 @@ void run_p40_strings() {
             bool sameMsg = true;
             for (const char* t : {"csharp", "typescript", "python", "php"}) {
                 EmitResult r = compileStd(at, findTarget(t));
-                sameMsg = sameMsg && r.ok && has(r.code, "charAt: index ") && has(r.code, " is out of range for length ") &&
-                          has(r.code, "_pg_charAt") && has(r.code, "substring: range [");
+                const std::string all = allCode(r); // P42 D21: on TS/Python/PHP the guards are in std.strings' file
+                sameMsg = sameMsg && r.ok && has(all, "charAt: index ") && has(all, " is out of range for length ") &&
+                          has(r.code, "_pg_string__charAt") && has(all, "substring: range [");
             }
             check(sameMsg, "P40 s8: the charAt/substring guards (and their messages) come from the one .pg source on all 4");
             EmitResult tsAt = compileStd(at, findTarget("typescript"));
-            check(tsAt.ok && has(tsAt.code, "function _pg_charAt(self: string, index: number): string") &&
-                      !has(tsAt.code, "export function _pg_charAt") && has(tsAt.code, "self.charAt(index)"),
-                  "P40 s8: TS emits the guard as a module-local function over the unchecked primitive");
+            const std::string tsStrings = moduleCode(tsAt, "__polyglot_std_strings");
+            check(tsAt.ok && has(tsStrings, "export function _pg_string__charAt(self: string, index: number): string") &&
+                      has(tsStrings, "self.charAt(index)") && !has(tsAt.code, "function _pg_string__charAt") &&
+                      has(tsAt.code, "import { _pg_string__charAt, _pg_string__substring } from \"./__polyglot_std_strings\""),
+                  "P40 s8 / P42 D21: TS emits the guard over the unchecked primitive in std.strings' own file, which the "
+                  "entry imports");
             EmitResult csAt = compileStd(at, findTarget("csharp"));
-            check(csAt.ok && has(csAt.code, "internal static string _pg_charAt(string self, int index)") &&
-                      has(csAt.code, "PolyglotProgram._pg_charAt(s, 1)") && !has(csAt.code, "this string") &&
+            check(csAt.ok && has(csAt.code, "internal static string _pg_string__charAt(string self, int index)") &&
+                      has(csAt.code, "PolyglotProgram._pg_string__charAt(s, 1)") && !has(csAt.code, "this string") &&
                       !has(csAt.code, "PolyglotExtensions"),
                   "P40 review B10: C# emits the guard as a plain internal static method, not a `this string` "
                   "extension an InternalsVisibleTo assembly would see on every string");
             EmitResult lenOnly = compileStd("import \"std.strings\"\nfn f(s: string): i32 => s.len()\n", findTarget("typescript"));
-            check(lenOnly.ok && !has(lenOnly.code, "_pg_charAt") && !has(lenOnly.code, "_pg_split"),
-                  "P40 s8: unused guards are pruned (reachability)");
+            // P42 D21: std.strings' own file holds the whole module; a file that calls no guard neither holds nor imports it.
+            check(lenOnly.ok && !has(lenOnly.code, "_pg_string__charAt") && !has(lenOnly.code, "_pg_string__split") &&
+                      !has(lenOnly.code, "__polyglot_std_strings"),
+                  "P40 s8: a file that calls no guard carries none and imports none");
             // A user function sharing a guard's plain name cannot collide with it on a free-function target.
             EmitResult col = compileStd("import \"std.strings\"\nfn charAt(n: i32): i32 => n\nfn f(s: string): string => s.charAt(charAt(0))\n",
                                         findTarget("python"));
-            check(col.ok && has(col.code, "def charAt(n):") && has(col.code, "def _pg_charAt(self, index):") &&
-                      has(col.code, "_pg_charAt(s, charAt(0))"),
-                  "P40 s8: a user `fn charAt` and the std guard coexist on Python (the guard is `_pg_charAt`)");
+            check(col.ok && has(col.code, "def charAt(n):") &&
+                      has(moduleCode(col, "__polyglot_std_strings"), "def _pg_string__charAt(self, index):") &&
+                      has(col.code, "from __polyglot_std_strings import _pg_string__charAt") && has(col.code, "_pg_string__charAt(s, charAt(0))"),
+                  "P40 s8: a user `fn charAt` and the std guard coexist on Python (the guard is `_pg_string__charAt`)");
             // The std-reserved prefixes are refused in user code (declarations and references).
             check(has(typeErr("import \"std.strings\"\nfn f(s: string): string => s.__pgCharAt(0)\n"),
                       "'__pgCharAt' uses a prefix reserved for the Polyglot std library"),
@@ -112,8 +119,9 @@ void run_p40_strings() {
                   "P40 s8: a user `__pg`-prefixed declaration is refused");
             // Index units: Python and PHP go through UTF-16 helpers; C#/TS are native.
             EmitResult py = compileStd("import \"std.strings\"\nfn f(s: string): i32 => s.len() + s.indexOf(\"b\")\n", findTarget("python"));
-            check(py.ok && has(py.code, "_pg_len16(s)") && has(py.code, "def _pg_u16v(s):") && has(py.code, "s.isascii()") &&
-                      has(py.code, "_pg_u16_find(self, needle, from_)"),
+            const std::string pyAll = allCode(py); // P42 D21: the indexOf guard lives in std.strings' file
+            check(py.ok && has(py.code, "_pg_len16(s)") && has(pyAll, "def _pg_u16v(s):") && has(pyAll, "s.isascii()") &&
+                      has(moduleCode(py, "__polyglot_std_strings"), "_pg_u16_find(self, needle, from_)"),
                   "P40 s8: Python len/indexOf count UTF-16 units (isascii fast path, cached surrogate-expanded view)");
             check(warnsOn(py, "emulates utf16Strings:index"), "P40 s8: Python declares utf16Strings:index emulated (faithful via helpers)");
             EmitResult php = compileStd("import \"std.strings\"\nfn f(s: string): i32 => s.len()\n", findTarget("php"));
@@ -123,24 +131,28 @@ void run_p40_strings() {
             EmitResult csLen = compileStd("import \"std.strings\"\nfn f(s: string): i32 => s.len()\n", findTarget("csharp"));
             check(csLen.ok && has(csLen.code, "s.Length") && !warnsOn(csLen, "utf16Strings"), "P40 s8: C# len is native (no warning)");
             EmitResult noIdx = compileStd("fn main() { print(1) }\n", findTarget("python"));
-            check(noIdx.ok && !has(noIdx.code, "_pg_u16v") && has(noIdx.code, "def _pg_out16(s):"),
+            check(noIdx.ok && !has(allCode(noIdx), "_pg_u16v") &&
+                      has(moduleCode(noIdx, "__polyglot_std_io"), "def _pg_out16(s):"), // P42 D21: print is in std.io's file
                   "P40 s8: no index op -> no UTF-16 helper; Python print maps lone surrogates (U+FFFD)");
             // The rest of the surface, per target.
             const std::string rest = "import \"std.strings\"\nfn f(s: string): string => s.replaceAll(\"$\", \"$$\") + s.trimAscii()\n"
                                      "fn g(s: string): i32 => s.split(\",\").count\nfn h(): string => string.fromCodePoint(233)\n"
                                      "fn k(a: string): i32 => compareOrdinal(a, \"1e1\")\n";
+            // P42 D21: the guards and compareOrdinal are in std.strings' own file; the bound templates stay at the call.
             EmitResult rts = compileStd(rest, findTarget("typescript"));
-            check(rts.ok && has(rts.code, "self.split(needle).join(replacement)") && has(rts.code, "String.fromCodePoint(cp)") &&
+            const std::string tsStr = moduleCode(rts, "__polyglot_std_strings");
+            check(rts.ok && has(tsStr, "self.split(needle).join(replacement)") && has(tsStr, "String.fromCodePoint(cp)") &&
                       has(rts.code, "s.replace(/^[\\t\\n\\v\\f\\r ]+|[\\t\\n\\v\\f\\r ]+$/g, \"\")"),
                   "P40 s8: TS replaceAll is split/join (no `$$` replacement patterns); trimAscii is exactly TAB..CR + space");
             EmitResult rphp = compileStd(rest, findTarget("php"));
-            check(rphp.ok && has(rphp.code, "function __pg_chr8($c)") && has(rphp.code, "__pg_chr8($cp)") &&
-                      has(rphp.code, "strcmp($a, $b)") && !has(rphp.code, "<=>") && has(rphp.code, "__pg_u16_split($self_, $separator)") &&
-                      has(rphp.code, "explode($sep, $s)"),
+            const std::string phpStr = moduleCode(rphp, "__polyglot_std_strings");
+            check(rphp.ok && has(phpStr, "function __pg_chr8($c)") && has(phpStr, "__pg_chr8($cp)") &&
+                      has(phpStr, "strcmp($a, $b)") && !has(allCode(rphp), "<=>") &&
+                      has(phpStr, "__pg_u16_split($self_, $separator)") && has(phpStr, "explode($sep, $s)"),
                   "P40 s8: PHP fromCodePoint via the UTF-8 encoder helper (requires), compareOrdinal via strcmp (never <=>); "
                   "split is explode unless a lone surrogate needs the UTF-16 view (review B2)");
             EmitResult rcs = compileStd(rest, findTarget("csharp"));
-            check(rcs.ok && has(rcs.code, "internal static string _pg_string_fromCodePoint(int cp)") &&
+            check(rcs.ok && has(rcs.code, "internal static string _pg_string__fromCodePoint(int cp)") &&
                       has(rcs.code, "is not a Unicode scalar value") && has(rcs.code, "char.ConvertFromUtf32(cp)"),
                   "P40 s8: string.fromCodePoint is a .pg guard emitted as a prelude function over the primitive");
             EmitResult rpy = compileStd(rest, findTarget("python"));

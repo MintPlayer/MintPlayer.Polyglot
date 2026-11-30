@@ -144,7 +144,7 @@ interface_member =
 enum_decl =
       visibility , "enum" , IDENT ,
       "{" , enum_case , { "," , enum_case } , [ "," ] , "}" ;
-enum_case = IDENT , [ "=" , INT_LIT ] ;
+enum_case = IDENT , [ "=" , [ "-" ] , INT_LIT ] ;   (* P42 D22: an i32 value, negative allowed *)
 
 
 (* 2.6 Unions (discriminated unions / ADTs — data-carrying, exhaustive match) *)
@@ -315,9 +315,15 @@ shift_expr      = additive_expr , { ( "<<" | ">>" | ">>>" ) , additive_expr } ;
 additive_expr   = multiplicative_expr , { ( "+" | "-" ) , multiplicative_expr } ;
 multiplicative_expr = unary_expr , { ( "*" | "/" | "%" ) , unary_expr } ;
 
-(* `(T)expr` is a numeric cast. v0.1 restricts T to a primitive type name, which is reserved (never a
-   variable), so it is unambiguous against a parenthesized expression. *)
-cast_expr       = "(" , primitive_type , ")" , unary_expr ;
+(* `(T)expr` is a cast. A primitive type name is reserved (never a variable), so `(i32)` followed by
+   anything that starts an expression is a cast. P42 D22: `(Name)` is a cast only when the NEXT token sits
+   on the same line and starts an operand that cannot continue a parenthesized expression — an
+   identifier, a literal, `this`, `super`, `~` or `await` (C#'s rule, minus `(`/`!`). So `(Color)4` and
+   `(Color)raw` are casts, while `(f)(x)` stays a call and `(x)!` a null assertion. `(Color)(n)` and
+   `Color(n)` are both a call to an enum's name, which sema reads as the cast, like `i32(x)`. A cast's
+   target must be a scalar or an enum; `(Class)x` is an error that points at `as`. *)
+cast_expr       = "(" , primitive_type , ")" , unary_expr
+                | "(" , IDENT , ")" , cast_operand ;     (* cast_operand: as above, same line *)
 unary_expr      = cast_expr | ( "!" | "-" | "~" ) , unary_expr | postfix_expr ;
 
 postfix_expr    = primary_expr , { postfix_op } ;
@@ -360,6 +366,7 @@ field_init          = IDENT , "=" , expression ;
 pattern =
       "_"                                          (* wildcard               *)
     | literal                                      (* literal match          *)
+    | "-" , ( INT_LIT | FLOAT_LIT )                (* negative number (P42)  *)
     | IDENT                                        (* binding (or enum case) *)
     | named_type , "(" , [ pattern_list ] , ")"    (* union-case / ctor       *)
     | tuple_pattern

@@ -1,0 +1,9 @@
+// Makes the std objects; b.pg and entry.pg test their class identity (T9.1).
+import { Bytes, BinaryReader } from "std.binary"
+import { Encoding } from "std.encoding"
+import { cp1252 } from "std.encoding.cp1252"
+
+fn makeReader(n: i32): BinaryReader? => BinaryReader(Bytes(n))
+
+// A generated code-page module's Encoding: the class still comes from the one `__polyglot_std_encoding` file.
+fn makeEncoding(): Encoding? => cp1252()

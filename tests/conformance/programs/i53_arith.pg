@@ -1,0 +1,122 @@
+// P42 slice 7 (T7.1): i53 is a CHECKED integer, held to ±(2^53 − 1), the range a JS number holds exactly. Every
+// in-range result is exact on all four targets; a result past the edge throws the std Error with .NET's own text
+// (C#: a checked long; TS/Python/PHP: a range check). `/` truncates toward zero and `%` takes the dividend's sign.
+// C#'s product is computed checked, so 2^32 · 2^32 (0 when a long wraps) throws instead of passing the check. TS
+// turns the -0 of `-4 % 2` and `-0` into 0, as a long has no -0: dividing 1.0 by it gives Infinity everywhere.
+// The language has no `++`/`--`; `+= 1`/`-= 1`/`*= 2` at the edge are the compound forms, which check too.
+// (Division by zero is left out: its error text is each runtime's own.)
+// PR #84 review: a compound on a FIELD and on a LIST SLOT checks too (C# never expanded a compound before i53), and
+// the slot's index is evaluated once. The std.sequences specializations on List<i53>: max/min/contains hold the
+// edge value, and `sum` is checked — past the edge it throws, where the other integers' `sum` wraps (§3.C).
+
+import "std.io"
+import { List } from "std.collections"
+import "std.sequences"
+
+class Writer {
+  var seed: i53
+  constructor(seed: i53) { this.seed = seed }
+}
+
+class Counter {
+  var n: i32
+  constructor(n: i32) { this.n = n }
+  fn next(): i32 {
+    this.n += 1
+    return 1
+  }
+}
+
+fn bumpSeed(w: Writer): i53 {
+  w.seed += 1
+  return w.seed
+}
+
+fn bumpSlot(slots: List<i53>, c: Counter): i53 {
+  slots[c.next()] += 1
+  return slots[1]
+}
+
+fn attempt(label: string, f: () => i53) {
+  try {
+    print("${label} = ${f()}")
+  } catch (e: Error) {
+    print("${label} threw: ${e.message}")
+  }
+}
+
+fn add(a: i53, b: i53): i53 => a + b
+fn sub(a: i53, b: i53): i53 => a - b
+fn mul(a: i53, b: i53): i53 => a * b
+fn div(a: i53, b: i53): i53 => a / b
+fn rem(a: i53, b: i53): i53 => a % b
+fn neg(a: i53): i53 => -a
+
+fn stepUp(a: i53): i53 {
+  var x = a
+  x += 1
+  return x
+}
+
+fn stepDown(a: i53): i53 {
+  var x = a
+  x -= 1
+  return x
+}
+
+fn twice(a: i53): i53 {
+  var x = a
+  x *= 2
+  return x
+}
+
+fn main() {
+  let max: i53 = 9007199254740991
+  let min: i53 = -9007199254740991
+  let two32: i53 = 4294967296
+  let root: i53 = 94906265
+  let p51: i53 = 2251799813685248
+  let p52: i53 = 4503599627370496
+  let k: i32 = 5
+
+  attempt("max - 1 + 1", () => add(sub(max, 1), 1))
+  attempt("max + 1", () => add(max, 1))
+  attempt("min - 1", () => sub(min, 1))
+  attempt("min + max", () => add(min, max))
+  attempt("max - k", () => max - k)
+  attempt("max * 1", () => mul(max, 1))
+  attempt("max * 2", () => mul(max, 2))
+  attempt("2^32 * 2^32", () => mul(two32, two32))
+  attempt("root * root", () => mul(root, root))
+  attempt("(root + 1) * (root + 1)", () => mul(root + 1, root + 1))
+  attempt("-root * root", () => mul(-root, root))
+  attempt("-7 / 2", () => div(-7, 2))
+  attempt("-7 % 2", () => rem(-7, 2))
+  attempt("7 % -2", () => rem(7, -2))
+  attempt("max / -1", () => div(max, -1))
+  attempt("min / 2", () => div(min, 2))
+  attempt("-max", () => neg(max))
+  attempt("max - 1 += 1", () => stepUp(sub(max, 1)))
+  attempt("max += 1", () => stepUp(max))
+  attempt("min -= 1", () => stepDown(min))
+  attempt("2^51 *= 2", () => twice(p51))
+  attempt("2^52 *= 2", () => twice(p52))
+  print("1 / (f64)(-4 % 2) = ${1.0 / (f64)rem(-4, 2)}")
+  print("1 / (f64)-0 = ${1.0 / (f64)neg(0)}")
+
+  let w = Writer(max - 1)
+  attempt("w.seed += 1", () => bumpSeed(w))
+  attempt("w.seed += 1 again", () => bumpSeed(w))
+  let slots: List<i53> = [0, max - 1]
+  let c = Counter(0)
+  attempt("slots[next()] += 1", () => bumpSlot(slots, c))
+  attempt("slots[next()] += 1 again", () => bumpSlot(slots, c))
+  print("next() calls: ${c.n}")
+
+  let hs: List<i53> = [7, max, min]
+  print("max(): ${hs.max()}")
+  print("min(): ${hs.min()}")
+  print("contains(max): ${hs.contains(max)}")
+  print("contains(max - 1): ${hs.contains(max - 1)}")
+  attempt("sum() past the edge", () => hs.sum())
+}

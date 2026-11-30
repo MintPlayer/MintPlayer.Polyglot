@@ -7,11 +7,7 @@
 
 namespace {
 
-// The emitted text of the imported module named `basename` ("" when it was not emitted as its own file).
-std::string moduleCode(const EmitResult& r, const std::string& basename) {
-    for (const auto& m : r.modules) if (m.basename == basename) return m.code;
-    return "";
-}
+// (moduleCode — the emitted text of the module named `basename` — lives in test_support.)
 
 std::size_t countOf(const std::string& hay, const std::string& needle) {
     std::size_t n = 0;

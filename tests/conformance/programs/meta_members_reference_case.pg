@@ -1,0 +1,81 @@
+// P42 R3 (T3.13): reference members through base-class cases. A `Layer?` member travels in `Obj(CadObject?)`:
+// `get` wraps it, `set` takes a Layer and a null, and a wrong subtype (a LineType) or a wrong case throws one Error
+// text. A non-null `LineType` member travels in the non-null `Ref(CadObject)` the same way, and a `CadObject?`
+// member takes `Obj` exactly.
+import "std.io"
+
+attribute Code(n: i32)
+
+abstract class CadObject {
+  var handle: i32 = 0
+}
+
+class Layer : CadObject {
+  var name: string = "0"
+}
+
+class LineType : CadObject {
+  var pattern: string = "CONTINUOUS"
+}
+
+union DxfValue {
+  Int(n: i32),
+  Obj(o: CadObject?),
+  Ref(r: CadObject)
+}
+
+class Line : CadObject {
+  [Code(8)] var layer: Layer? = null
+  [Code(6)] var style: LineType = LineType()
+  [Code(330)] var owner: CadObject? = null
+}
+
+fn show(v: DxfValue): string => match v {
+  Int(n) => "Int ${n}",
+  Obj(o) => if o == null { "Obj null" } else { "Obj ${o!.handle}" },
+  Ref(r) => "Ref ${r.handle}"
+}
+
+fn main() {
+  var line = Line()
+  var walls = Layer()
+  walls.handle = 16
+  var dashed = LineType()
+  dashed.handle = 24
+  let table = Meta.members<Line, Code, DxfValue>()
+  for m in table {
+    print(m.name + " " + show(m.get(line)))
+  }
+  let setLayer = table[0].set
+  if setLayer != null {
+    setLayer(line, Obj(walls))
+    print(show(table[0].get(line)))
+    setLayer(line, Obj(null))
+    print(line.layer == null)
+    try {
+      setLayer(line, Obj(dashed))
+    } catch (e: Error) {
+      print(e.message)
+    }
+    try {
+      setLayer(line, Int(3))
+    } catch (e: Error) {
+      print(e.message)
+    }
+  }
+  let setStyle = table[1].set
+  if setStyle != null {
+    setStyle(line, Ref(dashed))
+    print(line.style.handle)
+    try {
+      setStyle(line, Ref(walls))
+    } catch (e: Error) {
+      print(e.message)
+    }
+  }
+  let setOwner = table[2].set
+  if setOwner != null {
+    setOwner(line, Obj(walls))
+    print(show(table[2].get(line)))
+  }
+}

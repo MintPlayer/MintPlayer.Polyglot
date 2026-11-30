@@ -1,0 +1,12 @@
+// REFUSED (P42 slice 5): an override changes the property's type — an override keeps it (C# CS1715).
+open class A {
+  open var p: i32 {
+    get => 1
+  }
+}
+
+class B : A {
+  override var p: i64 {
+    get => 2
+  }
+}

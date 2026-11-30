@@ -12,14 +12,28 @@ using namespace mintplayer::polyglot::ir;
 // block as its use — preserving per-iteration/scope semantics.
 class Hoister {
 public:
+    // Every body node that can hold an expression (ir.hpp BODY NODES) is visited — a block lambda the walk missed
+    // reached the emitter with no def behind it and printed an empty Python lambda (P42 slice 4: a module-level
+    // `let t = Meta.members<…>()`, whose setter lowers to a block lambda). Parameter defaults are literals (sema).
     void run(Module& m) {
-        for (auto& f : m.functions)  if (!f.exprBodied) hoistBody(f.body);
-        for (auto& f : m.extensions) if (!f.exprBodied) hoistBody(f.body);
-        for (auto& r : m.records) for (auto& mm : r.methods) if (!mm.exprBodied) hoistBody(mm.body);
+        for (auto& f : m.functions)  hoistCallable(f);
+        for (auto& f : m.extensions) hoistCallable(f);
+        for (auto& r : m.records) for (auto& mm : r.methods) hoistCallable(mm);
         for (auto& c : m.classes) {
-            for (auto& mm : c.methods) if (!mm.exprBodied) hoistBody(mm.body);
-            if (c.hasInit) hoistBody(c.initBody);
+            for (auto& mm : c.methods) hoistCallable(mm);
+            // ONE scope on the target: the constructor holds the base-call arguments, the instance-field
+            // initializers and the init body, so they share one counter (a restart would reuse a def name in the
+            // same function, and a late-bound reference from an expression lambda would then call the wrong def).
+            begin();
+            for (auto& a : c.superArgs) hoistExpr(a, c.superHoisted);
+            for (auto& fld : c.fields) if (fld.init && !fld.isStatic) hoistExpr(fld.init, fld.hoisted);
+            if (c.hasInit) hoistStmts(c.initBody);
+            // A static-field initializer runs at module scope (after its class). Its defs do not join module
+            // scope: the target wraps an initializer that hoisted any in a function called on the spot (Python
+            // `def __pg_init(): …; return e`), so they are that function's locals and numbering restarts here.
+            for (auto& fld : c.fields) if (fld.init && fld.isStatic) { begin(); hoistExpr(fld.init, fld.hoisted); }
         }
+        for (auto& g : m.globals) if (g.init) { begin(); hoistExpr(g.init, g.hoisted); } // same wrapper as above
     }
 
 private:
@@ -27,12 +41,32 @@ private:
     // The `__`-prefix matches the existing lowering gensym convention (`__opt`/`__w`) the codebase reserves.
     std::string fresh() { return "__pg_lam" + std::to_string(counter_++); }
 
-    // P41 D3 (issue #76): `__pg_lam<N>` restarts per body. A hoisted def lands in the block of its use, so
-    // sibling bodies reusing N never meet; a body's text then depends on its own source only (same scope as the
-    // lowering temps — ir.hpp BODY NODES).
-    void hoistBody(std::vector<StmtPtr>& body) {
-        counter_ = 0;
-        hoistStmts(body);
+    // P41 D3 (issue #76): `__pg_lam<N>` restarts per target scope. A hoisted def lands in the block of its use, so
+    // sibling functions reusing N never meet; a function's text then depends on its own source only.
+    void begin() { counter_ = 0; }
+
+    // A function or method. An expression body holding a block lambda becomes a block body (`return e`, or `e`
+    // for a unit function) so the def has a statement to land before; an accessor-block setter is part of the
+    // same body node (its own def on the target, so sharing the counter is only tidier).
+    template <typename F> void hoistCallable(F& f) {
+        begin();
+        if (f.exprBodied && f.exprBody) {
+            std::vector<StmtPtr> defs;
+            hoistExpr(f.exprBody, defs);
+            if (!defs.empty()) {
+                const auto pos = f.exprBody->pos;
+                const bool unit = f.returnType.kind == mintplayer::polyglot::TypeRef::Kind::Named &&
+                                  (f.returnType.name == "unit" || f.returnType.name.empty());
+                f.body = std::move(defs);
+                if (unit) f.body.push_back(std::make_unique<ExprStmt>(pos, std::move(f.exprBody)));
+                else      f.body.push_back(std::make_unique<Return>(pos, std::move(f.exprBody)));
+                f.exprBody.reset();
+                f.exprBodied = false;
+            }
+        } else {
+            hoistStmts(f.body);
+        }
+        if constexpr (requires(F& g) { g.setterBody; }) hoistStmts(f.setterBody);
     }
 
     void hoistStmts(std::vector<StmtPtr>& stmts) {

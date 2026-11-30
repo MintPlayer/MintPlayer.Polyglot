@@ -1,0 +1,5 @@
+TextDecoder supports 26 of 41
+missing: 437 720 737 775 850 852 855 857 860 861 863 864 865 869 1361
+aliased to another encoding: 28591:iso-8859-1->windows-1252, 28599:iso-8859-9->windows-1254
+iso-8859-1 decode of 0x80 = U+20AC (.NET 28591 gives U+0080)
+TextEncoder.encoding = utf-8 (the constructor takes no label: UTF-8 only)

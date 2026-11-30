@@ -1,0 +1,52 @@
+// P42 D22: a flags enum. `| & ^ ~` on values of one enum yield that enum, and every target spells them as
+// its native integer operators (TS used to route `|` to a `Access.bor` operator method that does not exist);
+// `|=`, `&=`, `^=` compound the same way; `hasFlag` is `(e & f) == f`; `<` compares the underlying values; a
+// flag combination is a constant attribute argument, read back through `Meta.get`.
+import "std.io"
+
+enum Access { None = 0, Read = 1, Write = 2, Exec = 4, All = 7 }
+
+attribute Needs(a: Access)
+
+[Needs(Access.Read | Access.Write)]
+class Doc {
+  var v: i32
+  constructor() {
+    this.v = 0
+  }
+}
+
+class Holder {
+  var mask: Access
+  constructor(m: Access) {
+    this.mask = m
+  }
+}
+
+fn main() {
+  let rw = Access.Read | Access.Write
+  print((i32)rw)                                  // 3
+  print((i32)(rw & Access.Write))                 // 2
+  print((i32)(rw ^ Access.All))                   // 4
+  print((i32)(~Access.Read & Access.All))         // 6
+  var m = Access.None
+  m |= Access.Exec
+  m |= Access.Read
+  print((i32)m)                                   // 5
+  m &= ~Access.Read
+  print((i32)m)                                   // 4
+  m ^= Access.All
+  print((i32)m)                                   // 3
+  print(rw.hasFlag(Access.Write))                 // true
+  print(rw.hasFlag(Access.Exec))                  // false
+  print(rw.hasFlag(Access.Read | Access.Write))   // true
+  let h = Holder(Access.Exec)
+  h.mask |= Access.Write
+  print((i32)h.mask)                              // 6
+  print(h.mask.hasFlag(Access.Write))             // true
+  print(rw < Access.Exec)                         // true
+  print(m == rw)                                  // true
+  print(m != Access.All)                          // true
+  let need = Meta.get<Doc, Needs>()
+  print((i32)(need?.a ?? Access.None))            // 3
+}

@@ -1,0 +1,35 @@
+// P42 slice 3 (T2.9): `codePage(cp)` from std.encoding.codepages returns every generated page under its own
+// number (each round-trips an ASCII probe), and null for anything else — including 65001 and 1200: UTF-8 and
+// UTF-16LE are `Encoding.utf8()`/`utf16le()`, not table pages. The .expected golden is written by
+// scripts/gen-encoding-tables.ps1.
+
+import "std.io"
+import { List } from "std.collections"
+import { Encoding } from "std.encoding"
+import { codePage } from "std.encoding.codepages"
+
+fn lookup(cp: i32) {
+  if codePage(cp) is Encoding e {
+    let probe = "Polyglot AZaz"
+    var verdict = "bad"
+    if e.decode(e.encode(probe)) == probe {
+      verdict = "ok"
+    }
+    print("${cp} ${e.codePage} ${verdict}")
+  } else {
+    print("${cp} null")
+  }
+}
+
+fn main() {
+  let pages: List<i32> = [437, 720, 737, 775, 850, 852, 855, 857, 860, 861, 863, 864, 865, 866, 869, 874, 932, 936,
+                          949, 950, 1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 1361, 10000, 28591, 28592,
+                          28593, 28594, 28595, 28596, 28597, 28598, 28599, 28603, 28605]
+  for cp in pages {
+    lookup(cp)
+  }
+  let others: List<i32> = [28600, 0, 65001, -1, 1200]
+  for cp in others {
+    lookup(cp)
+  }
+}

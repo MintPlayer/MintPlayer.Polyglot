@@ -1,0 +1,60 @@
+// P42 slice 2 (T1.1): the std.binary `Bytes` surface — construct (zero-filled), length, index get/set, fill,
+// the List round-trip (both directions copy), copyTo (incl. both overlapping same-buffer directions, which
+// must behave as memmove on every target) and slice (a copy, not a view).
+
+import "std.io"
+import { List } from "std.collections"
+import { Bytes } from "std.binary"
+
+fn dump(b: Bytes): string {
+  var s = ""
+  for i in 0..b.length {
+    if i > 0 {
+      s = s + " "
+    }
+    s = s + b[i].toHex(2)
+  }
+  return "[" + s + "]"
+}
+
+fn main() {
+  let b = Bytes(4)
+  print(b.length)              // 4
+  print(dump(b))               // [00 00 00 00]
+  b[0] = 65u8
+  b[3] = 255u8
+  print(b[0])                  // 65
+  print(b[3])                  // 255
+  print(dump(b))               // [41 00 00 FF]
+  b.fill(7u8)
+  print(dump(b))               // [07 07 07 07]
+
+  let xs: List<u8> = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+  let c = Bytes.fromList(xs)
+  print(c.length)              // 6
+  print(dump(c))               // [01 02 03 04 05 06]
+  c[0] = 9u8
+  print(xs[0])                 // 1   (fromList copied)
+  let back = c.toList()
+  print(back.count)            // 6
+  print(back[0])               // 9
+  c[5] = 66u8
+  print(back[5])               // 6   (toList copied)
+
+  let d = Bytes(6)
+  c.copyTo(d, 1, 2, 3)
+  print(dump(d))               // [00 03 04 05 00 00]
+  c.copyTo(c, 2, 0, 4)         // overlapping, target after source
+  print(dump(c))               // [09 02 09 02 03 04]
+  c.copyTo(c, 0, 1, 5)         // overlapping, target before source
+  print(dump(c))               // [02 09 02 03 04 04]
+  c.copyTo(d, 6, 0, 0)         // an empty copy at the very end is in range
+  print(dump(d))               // [00 03 04 05 00 00]
+
+  let s = c.slice(1, 4)
+  print(dump(s))               // [09 02 03]
+  s[0] = 0u8
+  print(c[1])                  // 9   (slice copied)
+  print(c.slice(6, 6).length)  // 0
+  print(Bytes(0).length)       // 0
+}

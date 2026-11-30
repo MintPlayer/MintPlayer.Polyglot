@@ -1,0 +1,49 @@
+// P42 R3 (T3.2, the read-write half): a property with a setter in a member table. `set` runs the property's own
+// setter, and a wrong case throws before the setter runs. PHP refuses property setters (< 8.4), so this program
+// is a pinned PHP refuser (run-conformance.ps1), like prop_accessors.
+import "std.io"
+
+attribute Dxf(code: i32)
+
+union DxfValue {
+  Real(f: f64),
+  Text(s: string)
+}
+
+class Circle {
+  var r: f64 = 1.0
+  var writes: i32 = 0
+  [Dxf(40)] var radius: f64 {
+    get => this.r
+    set(v) {
+      this.writes = this.writes + 1
+      this.r = v
+    }
+  }
+}
+
+fn show(v: DxfValue): string => match v {
+  Real(f) => "Real ${f}",
+  Text(s) => "Text " + s
+}
+
+fn main() {
+  var c = Circle()
+  let table = Meta.members<Circle, Dxf, DxfValue>()
+  let m = table[0]
+  var access = "get/set"
+  if m.set == null {
+    access = "get"
+  }
+  print(m.name + " " + access)
+  let s = m.set
+  if s != null {
+    s(c, Real(2.5))
+    try {
+      s(c, Text("x"))
+    } catch (e: Error) {
+      print(e.message)
+    }
+  }
+  print(show(m.get(c)) + " after ${c.writes} write")
+}

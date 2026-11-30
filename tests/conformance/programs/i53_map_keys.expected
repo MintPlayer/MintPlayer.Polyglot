@@ -1,0 +1,21 @@
+9007199254740991,-1,-9007199254740991,1099511627776,0
+5
+true
+false
+minus one again
+absent
+min
+9007199254740991 -> max
+-1 -> minus one again
+-9007199254740991 -> min
+1099511627776 -> 2^40
+0 -> zero again
+add max: true
+add min: true
+add t40: true
+add max again: false
+has max: true, has 0: false
+remove min: true
+add min back: true
+count: 3
+9007199254740991,1099511627776,-9007199254740991

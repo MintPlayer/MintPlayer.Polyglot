@@ -1,0 +1,57 @@
+// P42 slice 7 (T7.3): i53's scalar text. `parse`/`tryParse` take the strict integer grammar `[+-]?[0-9]+` within
+// ±(2^53 − 1): one past either edge is refused (`parse` throws the std Error, `tryParse` is absent). `toHex` is
+// .NET's long.ToString("X") (i53 is a long on C#), so a negative value prints its 64-bit two's complement, and
+// `parseHex` reads up to 16 hex digits as those 64 bits and refuses a value outside the i53 range. A value's text
+// (interpolation, print) is its plain decimal integer; "-0" reads as 0.
+
+import "std.io"
+import "std.collections"
+
+fn txt<T>(v: T): string => "${v}"
+
+fn show(label: string, f: () => string) {
+  try {
+    print(label + " = " + f())
+  } catch (e: Error) {
+    print(label + " threw: " + e.message)
+  }
+}
+
+fn opt(v: i53?): string {
+  if v == null {
+    return "absent"
+  }
+  return "${v}"
+}
+
+fn main() {
+  let dec: List<string> = ["9007199254740991", "-9007199254740991", "9007199254740992", "-9007199254740992",
+                           "0", "-0", "+7", "007", "00000000000000000009007199254740991", "", "12a", "1e3",
+                           "99999999999999999999"]
+  for s in dec {
+    show("i53.parse '" + s + "'", () => txt(i53.parse(s)))
+    print("i53.tryParse '" + s + "' = " + opt(i53.tryParse(s)))
+  }
+
+  let hex: List<string> = ["1FFFFFFFFFFFFF", "1fffffffffffff", "20000000000000", "FFFFFFFFFFFFFFFF",
+                           "FFE0000000000001", "FFE0000000000000", "0", "00000000000000FF", "10000000000000000", "zz"]
+  for s in hex {
+    show("i53.parseHex '" + s + "'", () => txt(i53.parseHex(s)))
+    print("i53.tryParseHex '" + s + "' = " + opt(i53.tryParseHex(s)))
+  }
+
+  let max: i53 = 9007199254740991
+  let min: i53 = -9007199254740991
+  let small: i53 = 255
+  let zero: i53 = 0
+  print(max.toHex())                 // 1FFFFFFFFFFFFF
+  print(min.toHex())                 // FFE0000000000001
+  print(small.toHex(4))              // 00FF
+  print(zero.toHex())                // 0
+  print((min + max - 1).toHex())     // FFFFFFFFFFFFFFFF
+  print(max)
+  print(min)
+  print("${max} ${min} ${zero}")
+  print(i53.parseHex(max.toHex()) == max)
+  print(i53.parseHex(min.toHex()) == min)
+}

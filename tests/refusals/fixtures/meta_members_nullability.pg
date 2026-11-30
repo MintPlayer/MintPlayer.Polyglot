@@ -1,0 +1,25 @@
+// REFUSED (P42 R3, T3.14): a `Layer?` member when the value union only has a non-null `Obj(CadObject)` case.
+// Nullability must match: a null has no case to travel in.
+import "std.io"
+
+attribute Code(n: i32)
+
+abstract class CadObject {
+  var handle: i32 = 0
+}
+
+class Layer : CadObject {
+}
+
+union DxfValue {
+  Int(n: i32),
+  Obj(o: CadObject)
+}
+
+class Line : CadObject {
+  [Code(8)] var layer: Layer? = null
+}
+
+fn main() {
+  print(Meta.members<Line, Code, DxfValue>().count)
+}

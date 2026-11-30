@@ -1,0 +1,88 @@
+// P42 slice 2 (T1.8): hex text on every integer scalar — `toHex(minWidth)` is .NET's ToString("X<n>")
+// (uppercase, two's complement at the type's width, padded but never truncated) and `parseHex` /
+// `tryParseHex` are .NET's NumberStyles.HexNumber without the whitespace: `[0-9A-Fa-f]+`, leading zeros
+// free, at most width/4 significant digits, the bits reinterpreted at the width (so "FF" is -1 as an i8).
+
+import "std.io"
+import "std.collections"
+
+fn txt<T>(v: T): string => "${v}"
+
+fn attempt(label: string, f: () => string) {
+  try {
+    print(label + " = " + f())
+  } catch (e: Error) {
+    print(label + " threw: " + e.message)
+  }
+}
+
+fn optU32(v: u32?): string {
+  if v == null {
+    return "absent"
+  }
+  return "${v}"
+}
+
+fn optI8(v: i8?): string {
+  if v == null {
+    return "absent"
+  }
+  return "${v}"
+}
+
+fn main() {
+  let a: u8 = 10u8
+  print(a.toHex())             // A
+  print(a.toHex(2))            // 0A
+  print(a.toHex(4))            // 000A
+  let z = 0
+  print(z.toHex())             // 0
+  print(z.toHex(3))            // 000
+  let m8: i8 = (i8)(-1)
+  print(m8.toHex())            // FF
+  let m16: i16 = (i16)(-2)
+  print(m16.toHex())           // FFFE
+  let m32 = -1
+  print(m32.toHex())           // FFFFFFFF
+  print(m32.toHex(10))         // 00FFFFFFFF
+  print(m32.toHex(2))          // FFFFFFFF
+  let m64 = -1i64
+  print(m64.toHex())           // FFFFFFFFFFFFFFFF
+  let big = 81985529216486895i64
+  print(big.toHex())           // 123456789ABCDEF
+  print(big.toHex(16))         // 0123456789ABCDEF
+  let u = 4294967280u32
+  print(u.toHex())             // FFFFFFF0
+  let w = 4660u16
+  print(w.toHex())             // 1234
+  let zero64 = 0u64
+  print(zero64.toHex(20))      // 00000000000000000000
+  print(u64.parseHex("FEDCBA9876543210").toHex())   // FEDCBA9876543210
+
+  print(i32.parseHex("FF"))                // 255
+  print(i32.parseHex("ff"))                // 255
+  print(i32.parseHex("7fffFFFF"))          // 2147483647
+  print(i32.parseHex("FFFFFFFF"))          // -1
+  print(i32.parseHex("0000000012"))        // 18
+  print(u8.parseHex("80"))                 // 128
+  print(i8.parseHex("80"))                 // -128
+  print(i16.parseHex("8000"))              // -32768
+  print(u16.parseHex("FFFF"))              // 65535
+  print(u32.parseHex("DEADBEEF"))          // 3735928559
+  print(i64.parseHex("8000000000000000"))  // -9223372036854775808
+  print(i64.parseHex("0"))                 // 0
+  print(u64.parseHex("FFFFFFFFFFFFFFFF").toHex())   // FFFFFFFFFFFFFFFF
+
+  let bad: List<string> = ["", "0x1F", "-1", "+1", " 1", "1 ", "G", "100000000", "1_0"]
+  for s in bad {
+    attempt("i32 '${s}'", () => txt(i32.parseHex(s)))
+  }
+  attempt("u8 '100'", () => txt(u8.parseHex("100")))
+  attempt("u8 '00FF'", () => txt(u8.parseHex("00FF")))
+  attempt("i64 17 digits", () => txt(i64.parseHex("10000000000000000")))
+
+  print(optU32(u32.tryParseHex("DEADBEEF")))   // 3735928559
+  print(optU32(u32.tryParseHex("xyz")))        // absent
+  print(optI8(i8.tryParseHex("fe")))           // -2
+  print(optI8(i8.tryParseHex("")))             // absent
+}

@@ -1,0 +1,62 @@
+// P42 slice 3 (T2.8): `decodeRange(data, offset, count)` decodes exactly that window, so a multi-byte sequence
+// cut by the window's end decodes as it would at the end of the data (UTF-8: one U+FFFD; 932: a lone lead),
+// and a window may start on a trail byte. An out-of-range window throws the std Error with one text on every
+// target. The .expected golden is written from native .NET 10 (and the guard's text) by
+// scripts/gen-encoding-tables.ps1.
+
+import "std.io"
+import { List } from "std.collections"
+import { Bytes } from "std.binary"
+import { Encoding } from "std.encoding"
+import { cp932 } from "std.encoding.cp932"
+
+fn bytesOf(xs: List<i32>): Bytes {
+  let b = Bytes(xs.count)
+  for i in 0..xs.count {
+    b[i] = (u8)xs[i]
+  }
+  return b
+}
+
+// A string's UTF-16 code units in hex, through the UTF-16LE encoder (a decoded string holds no lone surrogate).
+fn hexText(text: string): string {
+  let b = Encoding.utf16le().encode(text)
+  var s = ""
+  var i = 0
+  while i + 1 < b.length {
+    if i > 0 {
+      s = s + " "
+    }
+    let u = (i32)b[i] | ((i32)b[i + 1] << 8)
+    s = s + u.toHex(4)
+    i += 2
+  }
+  return s
+}
+
+fn attempt(e: Encoding, data: Bytes, offset: i32, count: i32) {
+  try {
+    print("no error: " + hexText(e.decodeRange(data, offset, count)))
+  } catch (err: Error) {
+    print(err.message)
+  }
+}
+
+fn main() {
+  let u = Encoding.utf8()
+  let k = cp932()
+  let abcd = bytesOf([0x41, 0x42, 0x43, 0x44])
+  let j = bytesOf([0x41, 0x82, 0xA0, 0x42])
+  print("mid=" + hexText(u.decodeRange(abcd, 1, 2)))
+  print("empty=" + hexText(u.decodeRange(abcd, 4, 0)))
+  print("all=" + hexText(u.decodeRange(abcd, 0, 4)))
+  print("utf8 split=" + hexText(u.decodeRange(bytesOf([0x41, 0xE2, 0x82, 0xAC]), 0, 3)))
+  print("932 split=" + hexText(k.decodeRange(j, 0, 2)))
+  print("932 pair=" + hexText(k.decodeRange(j, 1, 2)))
+  print("932 tail=" + hexText(k.decodeRange(j, 2, 2)))
+  attempt(u, abcd, -1, 1)
+  attempt(u, abcd, 0, 5)
+  attempt(u, abcd, 3, 2)
+  attempt(u, abcd, 0, -1)
+  attempt(u, abcd, 5, 0)
+}

@@ -35,6 +35,9 @@
       "i32": "(((($x) & 0xffffffff) ^ 0x80000000) - 0x80000000)",
       "i64": "(((($x) & 0xffffffffffffffff) ^ 0x8000000000000000) - 0x8000000000000000)"
     },
+    "checkInt": {
+      "i53": { "template": "_pg_ck53($x)", "requires": ["pgCk53"] }
+    },
     "wrapAtom": {
       "recvPrimary": [
         "var",
@@ -57,6 +60,8 @@
     },
     "rethrow": "raise",
     "preludes": {
+      "pgCk53": "def _pg_ck53(x):\n    # i53 (P42 R7): a checked integer held to +-(2**53 - 1), the range a JS number holds exactly; out of range\n    # throws .NET's own text, as C#'s checked long does\n    if -9007199254740991 <= x <= 9007199254740991:\n        return x\n    raise builtins.Exception(\"Arithmetic operation resulted in an overflow.\")\ndef _pg_ck53f(x):\n    # a float to i53, truncated toward zero; NaN, an infinity and anything at or past 2**53 throw\n    if -9007199254740992.0 < x < 9007199254740992.0:\n        return builtins.int(x)\n    raise builtins.Exception(\"Arithmetic operation resulted in an overflow.\")\n",
+      "pgCodec": "def _pg_units(s):\n    # std.encoding (P42 R2): a str's UTF-16 code units (an astral code point is its surrogate pair)\n    return [builtins.ord(c) for c in (s if s.isascii() else _pg_u16v(s))]\ndef _pg_from_cps(cps):\n    # a str from scalar values\n    return \"\".join(builtins.map(builtins.chr, cps))\n",
       "pgU16": "_PG_ASTRAL = __import__('re').compile('[\\U00010000-\\U0010FFFF]')\n_PG_SURR = __import__('re').compile('[\\ud800-\\udfff]')\n_PG_U16_CACHE = {}\n_PG_U16_LAST = [None, None]\ndef _pg_u16_pair(m):\n    c = builtins.ord(m.group(0)) - 0x10000\n    return builtins.chr(0xD800 + (c >> 10)) + builtins.chr(0xDC00 + (c & 0x3FF))\ndef _pg_u16v(s):\n    # the UTF-16 view of a non-ASCII str: each astral code point expanded to its surrogate pair. A short\n    # string is just recomputed; a long one is cached (the last one, plus a small LRU), so indexing a long\n    # string in a loop is O(1) per call even when short strings are indexed in between.\n    last = _PG_U16_LAST\n    if last[0] is s:\n        return last[1]\n    if builtins.len(s) < 256:\n        return _PG_ASTRAL.sub(_pg_u16_pair, s)\n    cache = _PG_U16_CACHE\n    e = cache.pop(builtins.id(s), None)\n    if e is not None and e[0] is s:\n        v = e[1]\n    else:\n        v = _PG_ASTRAL.sub(_pg_u16_pair, s)\n        if builtins.len(cache) >= 8:\n            cache.pop(builtins.next(builtins.iter(cache)))\n    cache[builtins.id(s)] = (s, v)\n    last[0] = s\n    last[1] = v\n    return v\ndef _pg_len16(s):\n    return builtins.len(s) if s.isascii() else builtins.len(_pg_u16v(s))\ndef _pg_u16_char(s, i):\n    return s[i] if s.isascii() else _pg_u16v(s)[i]\ndef _pg_u16_cp(s, i):\n    if s.isascii():\n        return builtins.ord(s[i])\n    v = _pg_u16v(s)\n    c = builtins.ord(v[i])\n    if 0xD800 <= c <= 0xDBFF and i + 1 < builtins.len(v):\n        d = builtins.ord(v[i + 1])\n        if 0xDC00 <= d <= 0xDFFF:\n            return 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00)\n    return c\ndef _pg_u16_sub(s, a, b):\n    if s.isascii():\n        return s[a:b]\n    return _pg_u16_fix(_pg_u16v(s)[a:b])\ndef _pg_u16_find(s, n, f):\n    if s.isascii():\n        return s.find(n, f) if n.isascii() else -1\n    return _pg_u16v(s).find(n if n.isascii() else _pg_u16v(n), f)\ndef _pg_cmp16(a, b):\n    if not (a.isascii() and b.isascii()):\n        a = a.encode('utf-16-be', 'surrogatepass')\n        b = b.encode('utf-16-be', 'surrogatepass')\n    return -1 if a < b else (1 if a > b else 0)\ndef _pg_u16_fix(r):\n    # re-pair the surrogate halves of a UTF-16 view slice into the str's astral code points\n    return r.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'surrogatepass') if _PG_SURR.search(r) else r\ndef _pg_u16_lone(*xs):\n    # a str holding a surrogate code point (a lone half a substring split off, or halves joined by +) only\n    # matches like C#/TS in the UTF-16 view; without one, the code-point answer is the UTF-16 answer\n    for x in xs:\n        if not x.isascii() and _PG_SURR.search(x):\n            return True\n    return False\ndef _pg_u16_has(s, n):\n    return _pg_u16v(s).find(_pg_u16v(n)) >= 0 if _pg_u16_lone(s, n) else n in s\ndef _pg_u16_starts(s, p):\n    return _pg_u16v(s).startswith(_pg_u16v(p)) if _pg_u16_lone(s, p) else s.startswith(p)\ndef _pg_u16_ends(s, p):\n    return _pg_u16v(s).endswith(_pg_u16v(p)) if _pg_u16_lone(s, p) else s.endswith(p)\ndef _pg_u16_replace(s, n, r):\n    if _pg_u16_lone(s, n, r):\n        return _pg_u16_fix(_pg_u16v(s).replace(_pg_u16v(n), _pg_u16v(r)))\n    return s.replace(n, r)\ndef _pg_u16_split(s, sep):\n    if _pg_u16_lone(s, sep):\n        return [_pg_u16_fix(p) for p in _pg_u16v(s).split(_pg_u16v(sep))]\n    return s.split(sep)\n",
       "pgOut16": "def _pg_out16(s):\n    # stdout: re-pair adjacent surrogate halves, and print a lone one as U+FFFD (as C# and Node do)\n    return s if s.isascii() else s.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace')\n",
       "asyncEntry": "import asyncio as _PG_asyncio\n",
@@ -66,15 +71,24 @@
       "pgF32": "def _pg_f32(x):\n    # round a double to the nearest f32 (an out-of-range value becomes an infinity, as C# float.Parse does)\n    import ctypes\n    return ctypes.c_float(x).value\n",
       "idiv": "def _pg_idiv(a, b):\n    q = a // b\n    return q + 1 if (q < 0 and q * b != a) else q\ndef _pg_irem(a, b):\n    return a - _pg_idiv(a, b) * b\n",
       "pgFail": "def _pg_fail(at):\n    raise builtins.TypeError(\"null-assert failed (\" + at + \")\")\n",
+      "pgNoMatch": "def _pg_no_match():\n    # a match no arm fits (an undeclared enum value): the std Error, as on every target (P42 D22)\n    raise builtins.Exception(\"non-exhaustive match\")\n",
       "fstr": "def _pg_str(x):\n    if x is None:\n        return \"null\"\n    if builtins.isinstance(x, builtins.bool):\n        return \"true\" if x else \"false\"\n    if not builtins.isinstance(x, builtins.float):\n        return builtins.str(x)\n    if x != x:\n        return \"NaN\"\n    if x in (builtins.float(\"inf\"), builtins.float(\"-inf\")):\n        return \"Infinity\" if x > 0 else \"-Infinity\"\n    if x == 0:\n        return \"0\"\n    s = builtins.repr(x)\n    neg = s[0] == \"-\"\n    if neg:\n        s = s[1:]\n    m, _, e = s.partition(\"e\")\n    i, _, f = m.partition(\".\")\n    d = (i + f).lstrip(\"0\")\n    n = builtins.len(i) + (builtins.int(e) if e else 0) - (builtins.len(i) + builtins.len(f) - builtins.len(d))\n    d = d.rstrip(\"0\")\n    k = builtins.len(d)\n    if k <= n <= 21:\n        r = d + \"0\" * (n - k)\n    elif 0 < n <= 21:\n        r = d[:n] + \".\" + d[n:]\n    elif -6 < n <= 0:\n        r = \"0.\" + \"0\" * -n + d\n    else:\n        r = d[0] + (\".\" + d[1:] if k > 1 else \"\") + \"e\" + (\"+\" if n >= 1 else \"-\") + builtins.str(builtins.abs(n - 1))\n    return \"-\" + r if neg else r\n",
       "pgAbsent": "_PG_ABSENT = builtins.object()  # Map.remove's pop sentinel: never a stored value\n",
-      "pgAscii": "_PG_UPPER = builtins.str.maketrans(\"abcdefghijklmnopqrstuvwxyz\", \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\")\n_PG_LOWER = builtins.str.maketrans(\"ABCDEFGHIJKLMNOPQRSTUVWXYZ\", \"abcdefghijklmnopqrstuvwxyz\")\n"
+      "pgAscii": "_PG_UPPER = builtins.str.maketrans(\"abcdefghijklmnopqrstuvwxyz\", \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\")\n_PG_LOWER = builtins.str.maketrans(\"ABCDEFGHIJKLMNOPQRSTUVWXYZ\", \"abcdefghijklmnopqrstuvwxyz\")\n",
+      "pgBytes": "def _pg_bytes_new(n):\n    # std.binary Bytes (P42 R1): checked like C#'s byte[], with .NET's own texts (a bytearray would wrap -1)\n    if n < 0:\n        raise builtins.Exception(\"Arithmetic operation resulted in an overflow.\")\n    return builtins.bytearray(n)\ndef _pg_byte_at(b, i):\n    if 0 <= i < builtins.len(b):\n        return b[i]\n    raise builtins.Exception(\"Index was outside the bounds of the array.\")\ndef _pg_byte_set(b, i, v):\n    if 0 <= i < builtins.len(b):\n        b[i] = v\n        return\n    raise builtins.Exception(\"Index was outside the bounds of the array.\")\ndef _pg_bytes_fill(b, v):\n    b[:] = builtins.bytes((v,)) * builtins.len(b)\ndef _pg_bytes_copy(s, t, to, so, n):\n    # the source slice is a copy, so an overlapping copy within one buffer moves like memmove\n    t[to:to + n] = s[so:so + n]\n",
+      "pgStruct": "_PG_STRUCT = __import__('struct')\n",
+      "pgBinRead": "def _pg_bin_get(b, p, le, f):\n    # std.binary multi-byte reads (P42 R1): one struct read per value; the reader proved the range\n    return _PG_STRUCT.unpack_from(('<' if le else '>') + f, b, p)[0]\n"
     },
     "preludeRequires": {
+      "pgCk53": ["pyBuiltins"],
+      "pgCodec": ["pgU16", "pyBuiltins"],
+      "pgBytes": ["pyBuiltins"],
+      "pgBinRead": ["pgStruct"],
       "pgU16": ["pyBuiltins"],
       "fdiv": ["pyBuiltins"],
       "pgInt": ["pyBuiltins"],
       "pgFail": ["pyBuiltins"],
+      "pgNoMatch": ["pyBuiltins"],
       "fstr": ["pyBuiltins"],
       "pgAbsent": ["pyBuiltins"],
       "pgAscii": ["pyBuiltins"]
@@ -1473,36 +1487,59 @@
             "class": { "rule": "ClassDecl" },
             "global": {
               "each": {
-                "line": {
-                  "tmpl": [
-                    {
-                      "fn": "ident",
-                      "args": [
-                        {
-                          "get": "item.name"
-                        }
-                      ]
-                    },
-                    " = ",
-                    {
-                      "case": {
-                        "when": [
-                          [
-                            {
-                              "eq": [
-                                "item.hasInit",
-                                "true"
+                "case": {
+                  "when": [
+                    [
+                      { "not": { "eq": [ "item.hoisted.count", "0" ] } },
+                      {
+                        "seq": [
+                          {
+                            "block": {
+                              "head": "def __pg_init()",
+                              "body": [
+                                { "stmts": "item.hoisted" },
+                                { "line": { "tmpl": [ "return ", { "emit": "item.init" } ] } }
                               ]
-                            },
+                            }
+                          },
+                          { "line": { "tmpl": [ { "fn": "ident", "args": [ { "get": "item.name" } ] }, " = __pg_init()" ] } }
+                        ]
+                      }
+                    ]
+                  ],
+                  "else": {
+                    "line": {
+                      "tmpl": [
+                        {
+                          "fn": "ident",
+                          "args": [
                             {
-                              "emit": "item.init"
+                              "get": "item.name"
                             }
                           ]
-                        ],
-                        "else": "None"
-                      }
+                        },
+                        " = ",
+                        {
+                          "case": {
+                            "when": [
+                              [
+                                {
+                                  "eq": [
+                                    "item.hasInit",
+                                    "true"
+                                  ]
+                                },
+                                {
+                                  "emit": "item.init"
+                                }
+                              ]
+                            ],
+                            "else": "None"
+                          }
+                        }
+                      ]
                     }
-                  ]
+                  }
                 }
               }
             }
@@ -1927,6 +1964,7 @@
                         ]
                       },
                       "body": [
+                        { "stmts": "decl.superHoisted" },
                         {
                           "case": {
                             "when": [
@@ -1959,6 +1997,9 @@
                         {
                           "mapDecl": "decl.instanceInitFields",
                           "each": {
+                            "seq": [
+                              { "stmts": "item.hoisted" },
+                              {
                             "line": {
                               "tmpl": [
                                 "self.",
@@ -1976,6 +2017,8 @@
                                 }
                               ]
                             }
+                              }
+                            ]
                           }
                         },
                         {
@@ -2066,6 +2109,24 @@
         "each": {
           "case": {
             "when": [
+              [
+                { "and": [ { "eq": ["item.initIsLiteral", "false"] }, { "not": { "eq": [ "item.hoisted.count", "0" ] } } ] },
+                { "seq": [
+                  { "block": {
+                    "head": "def __pg_init()",
+                    "body": [
+                      { "stmts": "item.hoisted" },
+                      { "line": { "tmpl": [ "return ", { "emit": "item.init" } ] } }
+                    ]
+                  } },
+                  { "line": { "tmpl": [
+                    { "fn": "ident", "args": [ { "get": "decl.name" } ] },
+                    ".",
+                    { "fn": "ident", "args": [ { "get": "item.name" } ] },
+                    " = __pg_init()"
+                  ] } }
+                ] }
+              ],
               [
                 { "eq": ["item.initIsLiteral", "false"] },
                 { "line": { "tmpl": [
@@ -2675,6 +2736,10 @@
       "case": {
         "when": [
           [
+            { "eq": [ "node.type", "i53" ] },
+            { "tmpl": [ { "get": "node.op" }, { "emitChild": "node.operand", "side": "unary" } ] }
+          ],
+          [
             {
               "and": [
                 {
@@ -2723,6 +2788,16 @@
                   "emitChild": "node.operand",
                   "side": "unary"
                 }
+              ]
+            }
+          ],
+          [
+            { "and": [ { "eq": [ "node.typeIsUnsigned", "true" ] }, { "eq": [ "node.op", "~" ] } ] },
+            {
+              "fn": "wrap",
+              "args": [
+                { "get": "node.type" },
+                { "tmpl": [ "~", { "emitChild": "node.operand", "side": "unary" } ] }
               ]
             }
           ]
@@ -2798,6 +2873,18 @@
             {
               "emit": "node.operand"
             }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.fromIsFloat", "true" ] } ] },
+            { "tmpl": [ { "fn": "require", "args": [ "pgCk53" ] }, "_pg_ck53f(", { "emit": "node.operand" }, ")" ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.fromIsInt64", "true" ] } ] },
+            { "fn": "wrap", "args": [ { "get": "node.type" }, { "emit": "node.operand" } ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "u64" ] }, { "eq": [ "node.fromIsInt", "true" ] }, { "not": { "eq": [ "node.castSame", "true" ] } } ] },
+            { "fn": "wrap", "args": [ { "get": "node.type" }, { "emit": "node.operand" } ] }
           ],
           [
             {
@@ -3070,6 +3157,94 @@
         }
       }
     },
+    "SuperCall": {
+      "tmpl": [
+        "super(",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.superClass"
+            }
+          ]
+        },
+        ", self).",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.method"
+            }
+          ]
+        },
+        "(",
+        {
+          "map": "node.args",
+          "sep": ", "
+        },
+        ")"
+      ]
+    },
+    "SuperMember": {
+      "tmpl": [
+        "super(",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.superClass"
+            }
+          ]
+        },
+        ", self).",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.field"
+            }
+          ]
+        }
+      ]
+    },
+    "SuperMemberSet": {
+      "line": {
+        "tmpl": [
+          "super(",
+          {
+            "fn": "ident",
+            "args": [
+              {
+                "get": "stmt.superClass"
+              }
+            ]
+          },
+          ", ",
+          {
+            "fn": "ident",
+            "args": [
+              {
+                "get": "stmt.superClass"
+              }
+            ]
+          },
+          ").",
+          {
+            "fn": "ident",
+            "args": [
+              {
+                "get": "stmt.field"
+              }
+            ]
+          },
+          ".fset(self, ",
+          {
+            "emit": "stmt.value"
+          },
+          ")"
+        ]
+      }
+    },
     "Match": {
       "tmpl": [
         "(lambda _m: ",
@@ -3077,7 +3252,24 @@
           "fold": {
             "list": "node.arms",
             "seed": {
-              "call": "pyArmValue"
+              "case": {
+                "when": [
+                  [
+                    { "eq": ["node.hasCatchAll", "true"] },
+                    { "call": "pyArmValue" }
+                  ]
+                ],
+                "else": {
+                  "tmpl": [
+                    { "call": "pyArmValue" },
+                    " if ",
+                    { "call": "pyArmCond" },
+                    " else ",
+                    { "fn": "require", "args": ["pgNoMatch"] },
+                    "_pg_no_match()"
+                  ]
+                }
+              }
             },
             "each": {
               "tmpl": [
@@ -3769,11 +3961,13 @@
                           "tmpl": [
                             "(",
                             {
-                              "emit": "node.lhs"
+                              "emitChild": "node.lhs",
+                              "side": "l"
                             },
                             " << (",
                             {
-                              "emit": "node.rhs"
+                              "emitChild": "node.rhs",
+                              "side": "r"
                             },
                             " & ",
                             {
@@ -3807,11 +4001,13 @@
                           "tmpl": [
                             "(",
                             {
-                              "emit": "node.lhs"
+                              "emitChild": "node.lhs",
+                              "side": "l"
                             },
                             " >> (",
                             {
-                              "emit": "node.rhs"
+                              "emitChild": "node.rhs",
+                              "side": "r"
                             },
                             " & ",
                             {
@@ -3965,13 +4161,40 @@
       "Map.keys": { "template": "builtins.list($this.keys())", "requires": ["pyBuiltins"] },
       "Map.values": { "template": "builtins.list($this.values())", "requires": ["pyBuiltins"] }
     },
+    "std.sequences": {
+      "List.toArray": "$this.copy()",
+      "Array.toArray": "$this.copy()"
+    },
     "std.io": {
       "print": { "template": "__import__('builtins').print(_pg_out16(_pg_str(x)))", "requires": ["fstr", "pgOut16"] },
-      "readText": "__import__('pathlib').Path(path).read_text()",
-      "writeText": "__import__('pathlib').Path(path).write_text(content)",
-      "appendText": { "template": "builtins.open(path, 'a').write(content)", "requires": ["pyBuiltins"] },
+      "readText": "__import__('pathlib').Path(path).read_bytes().decode('utf-8', 'replace')",
+      "writeText": { "template": "__import__('pathlib').Path(path).write_bytes(_pg_out16(content).encode('utf-8'))", "requires": ["pgOut16"] },
+      "appendText": { "template": "builtins.open(path, 'ab').write(_pg_out16(content).encode('utf-8'))", "requires": ["pyBuiltins", "pgOut16"] },
       "fileExists": "__import__('os').path.exists(path)",
-      "deleteFile": "__import__('os').remove(path)"
+      "deleteFile": "__import__('os').remove(path)",
+      "readBytes": { "template": "builtins.bytearray(__import__('pathlib').Path(path).read_bytes())", "requires": ["pyBuiltins"] },
+      "writeBytes": "__import__('pathlib').Path(path).write_bytes(data)"
+    },
+    "std.binary": {
+      "Bytes.type": "bytearray",
+      "Bytes.constructor": { "template": "_pg_bytes_new($0)", "requires": ["pgBytes"] },
+      "Bytes.length": { "template": "builtins.len($this)", "requires": ["pyBuiltins"] },
+      "Bytes.get": { "template": "_pg_byte_at($this, $0)", "requires": ["pgBytes"] },
+      "Bytes.set": { "template": "_pg_byte_set($this, $0, $1)", "requires": ["pgBytes"] },
+      "Bytes.fill": { "template": "_pg_bytes_fill($this, $0)", "requires": ["pgBytes"] },
+      "Bytes.toList": { "template": "builtins.list($this)", "requires": ["pyBuiltins"] },
+      "Bytes.fromList": { "template": "builtins.bytearray($0)", "requires": ["pyBuiltins"] },
+      "Bytes.__pgCopyTo": { "template": "_pg_bytes_copy($this, $0, $1, $2, $3)", "requires": ["pgBytes"] },
+      "Bytes.__pgSlice": "$this[$0:$1]",
+      "Bytes.__pgU16": { "template": "_pg_bin_get($this, $0, $1, 'H')", "requires": ["pgBinRead"] },
+      "Bytes.__pgU32": { "template": "_pg_bin_get($this, $0, $1, 'I')", "requires": ["pgBinRead"] },
+      "Bytes.__pgU64": { "template": "_pg_bin_get($this, $0, $1, 'Q')", "requires": ["pgBinRead"] },
+      "Bytes.__pgF32": { "template": "_pg_bin_get($this, $0, $1, 'f')", "requires": ["pgBinRead"] },
+      "Bytes.__pgF64": { "template": "_pg_bin_get($this, $0, $1, 'd')", "requires": ["pgBinRead"] }
+    },
+    "std.encoding": {
+      "__pgCodec.fromCodePoints": { "template": "_pg_from_cps($0)", "requires": ["pgCodec", "pgU16", "pyBuiltins"] },
+      "__pgCodec.units": { "template": "_pg_units($0)", "requires": ["pgCodec", "pgU16", "pyBuiltins"] }
     },
     "std.math": {
       "Math.PI": "__import__('math').pi",
@@ -4042,12 +4265,17 @@
       "i16.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
       "i32.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
       "i64.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
+      "i53.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
       "u8.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
       "u16.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
       "u32.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
       "u64.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
       "f32.__pgParse": { "template": "_pg_f32(builtins.float($0))", "requires": ["pgF32", "pyBuiltins"] },
-      "f64.__pgParse": { "template": "builtins.float($0)", "requires": ["pyBuiltins"] }
+      "f64.__pgParse": { "template": "builtins.float($0)", "requires": ["pyBuiltins"] },
+      "f32.toBits": { "template": "_PG_STRUCT.unpack('<i', _PG_STRUCT.pack('<f', $0))[0]", "requires": ["pgStruct"] },
+      "f32.fromBits": { "template": "_PG_STRUCT.unpack('<f', _PG_STRUCT.pack('<i', $0))[0]", "requires": ["pgStruct"] },
+      "f64.toBits": { "template": "_PG_STRUCT.unpack('<q', _PG_STRUCT.pack('<d', $0))[0]", "requires": ["pgStruct"] },
+      "f64.fromBits": { "template": "_PG_STRUCT.unpack('<d', _PG_STRUCT.pack('<q', $0))[0]", "requires": ["pgStruct"] }
     }
   },
   "fileExtension": ".py",

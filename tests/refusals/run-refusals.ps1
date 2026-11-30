@@ -96,8 +96,7 @@ $cases = [ordered]@{
     "range_operand.pg"          = @("a range ('a..b') is only valid as a for-loop iterable")
     "range_let.pg"              = @("a range ('a..b') is only valid as a for-loop iterable")
     "float_range.pg"            = @("range bounds must be integers (got f64)")
-    "super_method.pg"           = @("'super' is only supported as a base-constructor call", "'super.m()'")
-    "super_value.pg"            = @("'super' is only supported as a base-constructor call")
+    "super_value.pg"            = @("'super' is not a value")
     "throw_match_arm.pg"        = @("'throw' is a statement, not an expression")
     "nullable_concat.pg"        = @("'+' operand of type 'string?' may be null", "supply a fallback with '??' or assert with '!'")
     "nullable_hole.pg"          = @("interpolation hole of type 'i32?' may be null")
@@ -216,6 +215,41 @@ $cases = [ordered]@{
     "self_compare.pg"           = @("compares a value with itself", "Math.isNaN")
     "eq_without_hash.pg"        = @("'Money' declares a custom", "equal values must hash equally")
     "unknown_operator.pg"       = @("'frob' is not an operator")
+    # --- P42 (issue #83) slice 1 ---
+    "ctor_two_ctors.pg"         = @("a class has at most one constructor (line 8)", "use default parameters, or a named")
+    "ctor_two_ctors_record.pg"  = @("a class has at most one constructor (line 6)")
+    "meta_member_inherited.pg"  = @("is exact-type; 'layer' is declared on 'Entity': query 'Entity', or use", "Meta.memberGroups")
+    "cast_to_class.pg"          = @("cannot cast to class 'Line'; use 'as'")
+    "type_name_as_value.pg"     = @("'Color' is an enum type, not a value", "cast an integer ('(Color)n')")
+    "enum_bitwise_mixed.pg"     = @("found 'Color' and 'Size'", "found 'Color' and 'i32'")
+    "extension_member_collision.pg" = @("extension 'List.count' collides with the member 'count' of 'List<T>'",
+                                        "extension 'Box.size' collides with the member 'size' of 'Box'")
+    "map_index.pg"              = @("has no indexer (``operator fn get``), so it cannot be indexed", "call its 'get' method instead")
+    # --- P42 slice 4 (R3: Meta.members / Meta.memberGroups) ---
+    "meta_members_unmatched_case.pg" = @("Meta.members: 'Line.flags' (i32) matches no case of 'DxfValue'")
+    "meta_members_ambiguous_case.pg" = @("'Line.next' (Line?) fits several base-class cases of 'DxfValue'",
+                                         "'Obj' (CadObject?) and 'Ent' (Entity?)")
+    "meta_members_type_param.pg"     = @("Meta's subject type <T> cannot be a type parameter ('T')")
+    "meta_members_not_attribute.pg"  = @('''Code'' is not an `attribute` declaration', '''Marker'' is not an `attribute` declaration')
+    "meta_members_bad_union.pg"      = @("'Point' is not a union", "'Pair.Two' carries 2", "'Maybe.Empty' carries 0")
+    "meta_member_groups_generic_base.pg" = @("Meta.memberGroups: 'Derived' extends the generic base 'Base<i32>'")
+    "meta_members_nullability.pg"    = @("'Line.layer' (Layer?) would fit 'Obj' (CadObject) of 'DxfValue', but nullability must match")
+    # --- P42 slice 5 (R4: super.m() / super.p, and the property overrides they need) ---
+    "super_static.pg"                = @("'super.m' in a static member of 'B'")
+    "super_abstract.pg"              = @("'Shape.area' is abstract", "the base has no body to run")
+    "super_no_member.pg"             = @("no member 'q' in the base chain of 'B'")
+    "super_field.pg"                 = @("'super.x': 'A.x' is a stored field")
+    "super_private.pg"               = @("'A.secret' is private to 'A'")
+    "super_null_conditional.pg"      = @('`super` is never null')
+    "property_override_setter.pg"    = @("the override of property 'p' declares no setter, but 'A.p' has one")
+    "property_override_type.pg"      = @("the override of property 'p' has type 'i64', but 'A.p' has type 'i32'")
+    "property_override_not_open.pg"  = @("'p' overrides a base-class member that is not 'open'/'abstract'")
+    "set_key_f64.pg"                 = @("type argument 'f64' of 'Set' does not satisfy the bound 'T: IMapKey'", "floating-point keys are refused")
+    "typeparam_arithmetic.pg"        = @("'+' on the type parameter 'T' has no form that is faithful on every target")
+    "typeparam_negate.pg"            = @("unary '-' on the type parameter 'T' has no form that is faithful on every target")
+    "typeparam_complement.pg"        = @("unary '~' on the type parameter 'T' has no form that is faithful on every target")
+    "typeparam_compound.pg"          = @("'+=' on the type parameter 'T' has no form that is faithful on every target")
+    "i53_bitwise.pg"                 = @("'&' is not supported on 'i53', a checked integer type", "cast to 'i64' or 'u64' for bit operations")
 }
 
 foreach ($fx in $cases.Keys) {

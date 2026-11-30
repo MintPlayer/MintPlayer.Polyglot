@@ -1,0 +1,4 @@
+in range, value bumps pos: stored, pos 4, data 0 0 0 7
+out of range, value wraps pos threw: Index was outside the bounds of the array. (pos 0, data 0 0 0 0)
+local in range: stored, i 9, data 0 0 0 5
+local out of range threw: Index was outside the bounds of the array. (j 0, data 0 0 0 5)

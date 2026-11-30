@@ -39,6 +39,16 @@ int main() {
     run_wave2_coverage();
     run_p40_outputs();
     run_p41_determinism();
+    run_p42_ctor();
+    run_p42_enums();
+    run_p42_stdfiles();
+    run_p42_binary();
+    run_p42_encoding();
+    run_p42_meta();
+    run_p42_super();
+    run_p42_sequences();
+    run_p42_i53();
+    run_p42_scale();
 
     if (g_failures == 0) {
         std::cout << "\nAll tests passed.\n";

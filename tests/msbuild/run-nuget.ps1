@@ -910,16 +910,25 @@ if ($Sequential) {
     $upgradeRes = @(& $upgradeFixture $work $pkgVer)
     $r3Res = @(& $r3Fixture $work $pkgVer)
 } else {
-    $sharedRes = @(Receive-Job -Job $jobs[0] -Wait -AutoRemoveJob)
-    $multiRes  = @(Receive-Job -Job $jobs[1] -Wait -AutoRemoveJob)
-    $twinRes   = @(Receive-Job -Job $jobs[2] -Wait -AutoRemoveJob)
-    $noCfgRes  = @(Receive-Job -Job $jobs[3] -Wait -AutoRemoveJob)
-    $twoLibsRes = @(Receive-Job -Job $jobs[4] -Wait -AutoRemoveJob)
-    $staleRes  = @(Receive-Job -Job $jobs[5] -Wait -AutoRemoveJob)
-    $sparkRes  = @(Receive-Job -Job $jobs[6] -Wait -AutoRemoveJob)
-    $internalRes = @(Receive-Job -Job $jobs[7] -Wait -AutoRemoveJob)
-    $upgradeRes = @(Receive-Job -Job $jobs[8] -Wait -AutoRemoveJob)
-    $r3Res = @(Receive-Job -Job $jobs[9] -Wait -AutoRemoveJob)
+    # A thread job records a native command's stderr as an error record: `dotnet add package` restores, and
+    # the .NET SDK prints "MSBuild server unavailable ... Falling back to an in-process build." there.
+    # Receiving that record under $ErrorActionPreference = 'Stop' made it terminating, so the gate exited 1
+    # before printing a single result. The record is shown, not fatal; a fixture that died is a failed check.
+    function Receive-Fixture($job, [string]$name) {
+        Receive-Job -Job $job -Wait -ErrorAction Continue
+        if ($job.State -eq 'Failed') { [pscustomobject]@{ Name = "the $name fixture runs to completion"; Passed = $false } }
+        Remove-Job -Job $job -Force
+    }
+    $sharedRes = @(Receive-Fixture $jobs[0] "shared-library")
+    $multiRes  = @(Receive-Fixture $jobs[1] "multi-file")
+    $twinRes   = @(Receive-Fixture $jobs[2] "twin")
+    $noCfgRes  = @(Receive-Fixture $jobs[3] "no-config")
+    $twoLibsRes = @(Receive-Fixture $jobs[4] "two-libraries")
+    $staleRes  = @(Receive-Fixture $jobs[5] "stale-output")
+    $sparkRes  = @(Receive-Fixture $jobs[6] "Spark-layout")
+    $internalRes = @(Receive-Fixture $jobs[7] "internal-libraries")
+    $upgradeRes = @(Receive-Fixture $jobs[8] "upgrade")
+    $r3Res = @(Receive-Fixture $jobs[9] "review-r3")
 }
 
 # ---- Deterministic output: fixed fixture order (identical to the serial run), never interleaved. ----

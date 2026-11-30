@@ -1,0 +1,96 @@
+// P42 slice 6 (T6.1): every std.sequences operation on an empty and a non-empty List<i32>, then on `T[]`
+// receivers (S2: the same operations, declared for `T[]` too). Each result is a new List.
+import { List } from "std.collections"
+import "std.sequences"
+import "std.strings"
+
+fn show(xs: List<i32>): string {
+  var s = "["
+  var first = true
+  for x in xs {
+    if !first {
+      s += ","
+    }
+    s += "${x}"
+    first = false
+  }
+  return s + "]"
+}
+
+fn joinS(xs: List<string>): string {
+  var s = "["
+  var first = true
+  for x in xs {
+    if !first {
+      s += ","
+    }
+    s += x
+    first = false
+  }
+  return s + "]"
+}
+
+fn halfIfEven(x: i32): i32? {
+  if x % 2 == 0 {
+    return x / 2
+  }
+  return null
+}
+
+fn report(xs: List<i32>) {
+  print("map: " + show(xs.map((x) => x * 10)))
+  print("map to string: " + joinS(xs.map((x) => "<${x}>")))
+  print("mapNotNull: " + show(xs.mapNotNull((x) => halfIfEven(x))))
+  print("filter: " + show(xs.filter((x) => x % 2 == 1)))
+  print("any: ${xs.any((x) => x > 7)}")
+  print("all: ${xs.all((x) => x > 0)}")
+  print("firstOrNull: ${xs.firstOrNull((x) => x > 4) ?? -1}")
+  print("lastOrNull: ${xs.lastOrNull((x) => x > 4) ?? -1}")
+  print("countWhere: ${xs.countWhere((x) => x > 2)}")
+  print("contains 8: ${xs.contains(8)}")
+  print("contains 4: ${xs.contains(4)}")
+  print("fold: ${xs.fold(100, (acc, x) => acc - x)}")
+  print("fold to string: [" + xs.fold("", (acc, x) => acc + "${x}") + "]")
+  print("sortWith: " + show(xs.sortWith((a, b) => a - b)))
+  print("toList: " + show(xs.toList()))
+  print("toArray: ${xs.toArray().count}")
+  print("sum: ${xs.sum()}")
+  print("minOrNull: ${xs.minOrNull() ?? -1}")
+  print("maxOrNull: ${xs.maxOrNull() ?? -1}")
+  if xs.count > 0 {
+    print("min: ${xs.min()}")
+    print("max: ${xs.max()}")
+  }
+}
+
+fn main() {
+  print("-- non-empty")
+  let full: List<i32> = [5, 3, 8, 1, 9, 2]
+  report(full)
+  print("-- empty")
+  let none: List<i32> = []
+  report(none)
+
+  print("-- arrays")
+  let arr: i32[] = [4, 7, 1]
+  print("map: " + show(arr.map((x) => x + 1)))
+  print("filter: " + show(arr.filter((x) => x > 2)))
+  print("sortWith: " + show(arr.sortWith((a, b) => b - a)))
+  print("sum: ${arr.sum()}")
+  print("max: ${arr.max()}")
+  print("contains 7: ${arr.contains(7)}")
+  let copy = arr.toArray()
+  copy[0] = 99
+  print("toArray copies: ${arr[0]} ${copy[0]} ${copy.count}")
+  let words: string[] = ["b", "c", "a"]
+  let hasA = words.contains("a")
+  print("contains a: ${hasA}")
+  print("sorted words: " + joinS(words.sortWith((a, b) => compareOrdinal(a, b))))
+  print("toList: " + joinS(words.toList()))
+
+  print("-- toArray of a List copies")
+  let xs: List<i32> = [5, 6]
+  let xa = xs.toArray()
+  xa[0] = 0
+  print("${xs[0]} ${xa[0]}")
+}

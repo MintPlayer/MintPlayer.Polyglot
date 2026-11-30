@@ -1,0 +1,14 @@
+cp=1200
+enc text=41 00 E9 00 AC 20
+enc astral=3D D8 00 DE
+enc lone high=41 00 FD FF
+enc lone low=FD FF 42 00
+dec astral=D83D DE00
+dec lone high=FFFD 0041
+dec lone low=FFFD 0041
+dec high end=0041 FFFD
+dec odd=0041 FFFD
+dec bom=FEFF 0041
+skip bom=2
+skip none=0
+skip utf8 bom=0

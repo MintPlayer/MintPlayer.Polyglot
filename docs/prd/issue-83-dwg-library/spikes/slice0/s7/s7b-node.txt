@@ -1,0 +1,14 @@
+env: node v24.15.0 v8 13.6.233.17-node.48
+buffer: 16777216 bytes
+raw loop, plain b[i]                              16.6 ms median  (min 14.7, max 27.9, x18)
+raw loop, emitted simple (inline compare)         47.8 ms median  (min 39.0, max 49.4, x7)
+raw loop, emitted helper __pgByteAt               55.2 ms median  (min 47.1, max 64.3, x7)
+reader.readU8, plain                              27.2 ms median  (min 26.3, max 39.5, x11)
+reader.readU8, emitted simple                     49.4 ms median  (min 44.0, max 55.6, x7)
+reader.readU8, emitted helper                     60.3 ms median  (min 50.7, max 67.7, x7)
+write loop, plain w[i] = v                        14.8 ms median  (min 13.0, max 23.5, x20)
+write loop, emitted simple (store, compare)       70.1 ms median  (min 56.6, max 86.3, x7)
+write loop, statement inline compare              69.7 ms median  (min 49.8, max 72.7, x7)
+write loop, emitted helper __pgByteSet            78.8 ms median  (min 75.8, max 85.4, x7)
+simple get b[L] throws "Index was outside the bounds of the array."; simple get b[-1] throws "Index was outside the bounds of the array."; simple set w[L] throws "Index was outside the bounds of the array."; simple set w[-1] throws "Index was outside the bounds of the array."; after the OOB sets: w[-1] = undefined, own "-1" key: false
+sink 78823

@@ -1,0 +1,23 @@
+// P42 T5.1 (D12): one constructor per class. ACadSharp's prefix-chained overloads (`Line()`,
+// `Line(start)`, `Line(start, end)`) become one constructor with nullable defaults and `??` in the body,
+// called with 0, 1 and 2 arguments.
+import "std.io"
+
+record XYZ(x: f64, y: f64, z: f64)
+
+class Line {
+  var start: XYZ
+  var end: XYZ
+  constructor(a: XYZ? = null, b: XYZ? = null) {
+    this.start = a ?? XYZ(0.0, 0.0, 0.0)
+    this.end = b ?? XYZ(1.0, 1.0, 1.0)
+  }
+  fn describe(): string => "${this.start.x},${this.start.y},${this.start.z} -> ${this.end.x},${this.end.y},${this.end.z}"
+}
+
+fn main() {
+  print(Line().describe())
+  print(Line(XYZ(2.0, 3.0, 4.0)).describe())
+  print(Line(XYZ(2.0, 3.0, 4.0), XYZ(5.0, 6.0, 7.0)).describe())
+  print(Line(null, XYZ(9.0, 9.0, 9.0)).describe())
+}

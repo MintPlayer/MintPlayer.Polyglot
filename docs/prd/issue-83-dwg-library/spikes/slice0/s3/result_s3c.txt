@@ -1,0 +1,3 @@
+polyglot build s3c.pg
+s3c.pg:10:15: error: method 'size' expects 0 argument(s), got 2
+s3c.pg:11:12: error: method 'n' expects 0 argument(s), got 1

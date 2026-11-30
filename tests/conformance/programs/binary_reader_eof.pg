@@ -1,0 +1,55 @@
+// P42 slice 2 (T1.5): a BinaryReader read that does not fit throws the std `Error` with one text everywhere,
+// and a failed read leaves `position` where it was. `position` is a plain field (PHP has no property
+// setters), so an out-of-range value is accepted when set and refused by the next read; `remaining` can then
+// go negative.
+
+import "std.io"
+import { List } from "std.collections"
+import { Bytes, BinaryReader } from "std.binary"
+
+fn bytesOf(xs: List<i32>): Bytes {
+  let b = Bytes(xs.count)
+  for i in 0..xs.count {
+    b[i] = (u8)xs[i]
+  }
+  return b
+}
+
+fn attempt(label: string, f: () => string) {
+  try {
+    print(label + " = " + f())
+  } catch (e: Error) {
+    print(label + " threw: " + e.message)
+  }
+}
+
+fn main() {
+  let r = BinaryReader(bytesOf([1, 2, 3]))
+  attempt("u16", () => "${r.readU16()}")
+  attempt("u16 short", () => "${r.readU16()}")
+  print(r.position)            // 2
+  print(r.remaining)           // 1
+  attempt("u8", () => "${r.readU8()}")
+  attempt("u8 eof", () => "${r.readU8()}")
+  attempt("bytes 0 at eof", () => "${r.readBytes(0).length}")
+  attempt("bytes -1", () => "${r.readBytes(-1).length}")
+
+  r.position = -1
+  attempt("u8 at -1", () => "${r.readU8()}")
+  r.position = 5
+  print(r.remaining)           // -2
+  attempt("u8 past end", () => "${r.readU8()}")
+  r.position = 0
+  attempt("bytes 4", () => "${r.readBytes(4).length}")
+  attempt("bytes 3", () => "${r.readBytes(3).length}")
+
+  let seven = BinaryReader(Bytes(7))
+  attempt("u64 on 7", () => "${seven.readU64()}")
+  attempt("f64 on 7", () => "${seven.readF64BE()}")
+  attempt("u32 on 7", () => "${seven.readU32()}")
+  attempt("i32 on 3 left", () => "${seven.readI32BE()}")
+  print(seven.position)        // 4
+
+  let empty = BinaryReader(Bytes(0))
+  attempt("empty i8", () => "${empty.readI8()}")
+}

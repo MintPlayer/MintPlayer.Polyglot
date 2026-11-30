@@ -1,0 +1,12 @@
+// REFUSED (P42 slice 5): `override` on a computed property the base did not mark `open`.
+open class A {
+  var p: i32 {
+    get => 1
+  }
+}
+
+class B : A {
+  override var p: i32 {
+    get => 2
+  }
+}

@@ -1,0 +1,61 @@
+// P42 slice 6 (T6.13): `mapNotNull((e) => e as Line)` stands in for LINQ's OfType<Line>() (which cannot be generic on
+// TS: there is no runtime `T`). Over a mixed List<Entity>, the non-Line items are dropped, the order is kept, and the
+// lambda runs once per item, in order.
+import { List } from "std.collections"
+import "std.sequences"
+
+open class Entity {
+  var name: string
+
+  constructor(name: string) {
+    this.name = name
+  }
+}
+
+class Line : Entity {
+  var size: i32
+
+  constructor(name: string, size: i32) {
+    super(name)
+    this.size = size
+  }
+}
+
+class Arc : Entity {
+  constructor(name: string) {
+    super(name)
+  }
+}
+
+class Log {
+  var text: string = ""
+
+  fn note(s: string) {
+    this.text += "[" + s + "]"
+  }
+}
+
+fn visit(log: Log, e: Entity): Entity {
+  log.note(e.name)
+  return e
+}
+
+fn main() {
+  let items: List<Entity> = [Line("l1", 3), Arc("a1"), Line("l2", 5), Arc("a2"), Line("l3", 7)]
+  let log = Log()
+  let lines = items.mapNotNull((e) => visit(log, e) as Line)
+  print("lines: ${lines.count}")
+  var total = 0
+  for l in lines {
+    total += l.size
+  }
+  print("total size: ${total}")
+  print("order: " + lines[0].name + " " + lines[1].name + " " + lines[2].name)
+  print("visited: " + log.text)
+  let arcs = items.mapNotNull((e) => e as Arc)
+  print("arcs: ${arcs.count} " + arcs[0].name + " " + arcs[1].name)
+  let none: List<Entity> = []
+  print("from empty: ${none.mapNotNull((e) => e as Line).count}")
+  let arr: Entity[] = [Arc("x"), Line("y", 1)]
+  print("from an array: ${arr.mapNotNull((e) => e as Line).count}")
+}

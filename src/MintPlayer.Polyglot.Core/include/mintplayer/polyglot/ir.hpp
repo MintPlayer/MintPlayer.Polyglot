@@ -28,6 +28,13 @@ using Type = TypeRef; // the IR reuses the resolved semantic type
 inline constexpr const char kPreludeOrigin[] = "<prelude>";
 inline bool isPreludeOrigin(const std::string& origin) { return origin == kPreludeOrigin; }
 
+// P42 D21: on a per-file-prelude target (manifest `preludePerFile`), a non-core std module's declarations leave
+// the prelude for a shared output file of their own, and carry the module's logical name (`std.io`,
+// `std.encoding.cp932`) as their origin. A user module's origin is a canonical path, so it never matches.
+inline bool isStdOrigin(const std::string& origin) {
+    return origin.rfind("std.", 0) == 0 && origin.find_first_of("/\\") == std::string::npos;
+}
+
 // ---- expressions ----
 enum class ExprKind { Int, Float, Bool, Str, Char, Null, Var, This, Unary, Await, Binary, Cast, Call, MethodCall, Member, New, MakeCase, Match, Lambda, Extern, Index, ListLit, Tuple, Bound, Interp, Cond, With, IsTest, AsCast, NullAssert };
 
@@ -93,6 +100,14 @@ struct This : Expr {
     // P37 C5: inside a user `eq` operator body. C# ignores it (eq emits as instance `override Equals`,
     // `this` stays); TS consumes it (eq emits as the static null-tolerant `T.eq(lhs, rhs)` -> `lhs`).
     bool insideEqOperator = false;
+    // P42 D11 (slice 5): `super` as the receiver of a member call or read (`super.m(…)`, `super.p`) or of a
+    // property write (`super.p = v`). Lowered as a `this` so every IR walker treats it as the receiver it is
+    // (captures, purity); the emitter never prints it bare — a Member/MethodCall over it, or an Assign to such a
+    // Member, routes to the SuperMember/SuperCall/SuperMemberSet rule, so a plugin without those rules is
+    // refused at load instead of silently emitting `this.m()`. `enclosingClass` is the class whose body holds
+    // the `super` (Python's two-argument `super(C, self)`, which also works inside a hoisted lambda).
+    bool isSuper = false;
+    std::string enclosingClass;
     explicit This(SourcePos p, Type t) : Expr(ExprKind::This, p, std::move(t)) {}
 };
 struct Unary : Expr {
@@ -668,6 +683,9 @@ struct ClassField {
     // where only a compile-time constant is allowed. P40 follow-up: PHP's class `const` (and a static property's
     // inline default) requires one — `const Y = f();` was a fatal error at load.
     bool initIsLiteral = false;
+    // P42: the defs a block lambda in `init` hoisted to (expressionOnlyLambdas targets only; hoist_block_lambdas):
+    // emitted, through `{"stmts": "item.hoisted"}`, in the scope the initializer runs in, just before it.
+    std::vector<StmtPtr> hoisted;
 };
 struct Class { // a mutable reference type
     SourcePos pos;            // the declaration in the .pg (review r4 #7: the emission order follows source order)
@@ -695,6 +713,7 @@ struct Class { // a mutable reference type
     // plugin's `baseRootMembers` table names that root's members, so a field shadowing one gets `override`.
     std::string baseRoot;
     std::vector<ExprPtr> superArgs;    // the base-constructor arguments (hoisted out of initBody)
+    std::vector<StmtPtr> superHoisted; // P42: block-lambda defs of superArgs (see ClassField::hoisted), before the base call
     std::vector<StmtPtr> initBody;
     std::vector<Method> methods;
     std::string originModule; // module linking (§4.5): see ir::Function.originModule
@@ -718,6 +737,7 @@ struct Global { // a top-level `const`/`let` value
     int tempsUsed = 0; // P41 D1/D2: the initializer's lowering-temp count (see the BODY NODES comment above Module)
     std::string originModule; // module linking (§4.5): see ir::Function.originModule
     std::vector<std::string> needsClasses; // review r5 #4: classes the initializer reaches — emitted before it
+    std::vector<StmtPtr> hoisted; // P42: block-lambda defs of `init` (see ClassField::hoisted), at module scope
 };
 // A native-backed `extern class`: how its name spells on THE ACTIVE TARGET (`$0,$1,…` = the rendered type
 // args) — lowering picks the target's arm (P19 slice 9). Construction (`Type(args)` with `$T`/`$0…` ctor
@@ -745,6 +765,9 @@ struct ModuleImport {
 struct LoweringFailure {
     SourcePos pos;
     std::string kind; // the surface expression kind, e.g. "range"
+    // P42 D21: set when the failure is the declarations' fault, not Polyglot's (two declarations lowering to one
+    // emitted name). compile() reports it verbatim as an error instead of an internal compiler error.
+    std::string message;
 };
 
 // BODY NODES (P41 D1/D2/D3, issue #76). ONE temp-name allocator PER BODY: lowering numbers its desugaring temps

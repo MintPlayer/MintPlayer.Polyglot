@@ -1,0 +1,20 @@
+// REFUSED (P42 D12): lowering concatenated every constructor's parameters and body into one `init`, a silent
+// miscompile. One constructor per class; default parameters or a named `static fn` factory cover the overloads.
+import "std.io"
+
+class Point {
+  var x: f64
+  var y: f64
+  constructor() {
+    this.x = 0.0
+    this.y = 0.0
+  }
+  constructor(x: f64, y: f64) {
+    this.x = x
+    this.y = y
+  }
+}
+
+fn main() {
+  print(Point().x)
+}

@@ -61,6 +61,7 @@ the output.
 |---|---|---|---|
 | `i8 i16 i32 i64` | `sbyte short int long` | `number` / `bigint` | `i64` → **`bigint`** in TS (§9); `i32` masked (§9) |
 | `u8 u16 u32 u64` | `byte ushort uint ulong` | `number` / `bigint` | `u64` → `bigint` in TS |
+| `i53` | `long` | `number` | **checked**, ±(2⁵³−1): a result outside the range throws (P42 R7, below); Python/PHP `int` |
 | `f32` | `float` | `number` | strict single-precision is opt-in (§9); see §3.D of the PRD |
 | `f64` | `double` | `number` | the default float |
 | `bool` | `bool` | `boolean` | |
@@ -74,7 +75,8 @@ default is `i32`; float-literal default is `f64`.
 **Numeric conversions use a cast `(T)value`** — there are no `toI64()`/`toU32()`/… conversion methods
 (they would be a combinatorial swamp). **Lossless widenings are implicit**: a narrower value flowing into
 a wider slot (assignment, call argument, return, mixed-width arithmetic) is converted automatically —
-`i8→i16→i32→i64`, `u8→u16→u32→u64`, `i32→f64`, `f32→f64` — into a nullable wider slot too (`let x: i64? = a`
+`i8→i16→i32→i64`, `u8→u16→u32→u64`, `i32→f64`, `f32→f64`, and for the checked `i53` `i8`…`i32`/`u8`…`u32` → `i53`
+→ `i64` and `i53→f64` — into a nullable wider slot too (`let x: i64? = a`
 with an `i32 a`; P40 review r6: TS held a number where a bigint was declared), where a narrowing value equally
 needs its cast (`i64` into `i32?`). **Everything else needs an explicit cast**:
 narrowing (`(i32)big`), lossy widening (`(f64)someI64` — loses precision past 2⁵³), and sign changes
@@ -94,6 +96,36 @@ Nothing else is a number: no surrounding whitespace, no `_` separators, no `0x`/
 `Infinity`, no empty string, no non-ASCII digits. `"12a"`, `"1e3"` and `"2147483648"` all make
 `i32.parse` throw `Error("i32.parse: '12a' is not a valid i32")` and `i32.tryParse` return `null`, identically
 on C#, TS, Python and PHP (std.strings' `s.toI32()` is `i32.parse(s)`). Parsing is culture-free (§8).
+
+**Hex text and bit casts (P42 R1).** Every integer scalar also has `x.toHex(minWidth = 0)` and the static
+`parseHex(s)` / `tryParseHex(s)`, written in std.core's `.pg`, so the four targets agree:
+- `toHex` is .NET's `ToString("X<n>")`: uppercase, the two's complement at the type's width (`(i8)(-1)` is
+  `FF`, `-1` is `FFFFFFFF`), padded with zeros to `minWidth` and never truncated;
+- `parseHex` is .NET's `NumberStyles.HexNumber` without its whitespace: `[0-9A-Fa-f]+`, any number of leading
+  zeros, at most width/4 significant digits, the bits read at the width (`i8.parseHex("80")` is `-128`).
+  Anything else, including a `0x` prefix or a sign, throws `Error("i32.parseHex: '0x1F' is not a valid i32
+  hex number")`, and `tryParseHex` returns `null`.
+- `i53` text is at 64 bits, like .NET's `long`: `(-1).toHex()` on an `i53` is `FFFFFFFFFFFFFFFF`, and `parseHex`
+  reads 64 bits and refuses a value outside ±(2⁵³−1).
+
+**The checked `i53` (P42 R7).** An integer of ±(2⁵³−1) that is a plain `number` on TS, so it is exact there without
+`bigint` and fast as a `Map` key. It is the one checked integer type: instead of wrapping (§9), every result
+outside the range, and every cast into `i53` from a value outside it, throws an `Error` whose text is .NET's
+`"Arithmetic operation resulted in an overflow."` on all four targets.
+- Operators: `+ - * / %`, unary `-`, comparisons, and the compound forms (`h += d` is checked like `h = h + d`).
+  `/` truncates toward zero and `%` takes the dividend's sign, as for the other integers.
+- Casts: `i53` widens implicitly from `i8`…`i32`/`u8`…`u32` and into `i64` and `f64` (all exact). Into `i53`, a cast
+  from `i64` or `u64` is range-checked, and a cast from `f64` throws for a NaN, an infinity or a value at or past
+  ±2⁵³ and truncates toward zero otherwise. Out of `i53`, a narrowing cast wraps as the other narrowings do
+  (`(i32)x`), and `(u64)` of a negative value is its 64-bit two's complement.
+- **Bitwise operators and shifts are refused on `i53`** (*"'&' is not supported on 'i53', a checked integer type
+  (…); cast to 'i64' or 'u64' for bit operations"*): on JS numbers they act on 32 bits.
+- `i53` is an `IMapKey`, so it keys a `Map` or a `Set`.
+- A plugin declares the check in `spec.checkInt` (`docs/plugin-authoring.md`); one without it is refused at load.
+
+`f32.toBits(x): i32`, `f32.fromBits(b)`, `f64.toBits(x): i64` and `f64.fromBits(b)` reinterpret the IEEE-754
+bits (.NET's `BitConverter.SingleToInt32Bits` and friends). They are exact for every non-NaN value, ±0 and
+the infinities included; a NaN stays a NaN, but its payload is target-defined (§9).
 
 Converting `char`→number is **not** a cast either — a char is a native char only on C# but a
 one-character string on TS/Python/PHP, so `(i32)c` cannot be honored uniformly (it printed 65 on C#, 0 on
@@ -189,6 +221,39 @@ extern class Map<K: IMapKey, V> {
   `keys()`/`values()` copy, O(n). The PHP target keeps string keys prefixed so `"10"` never becomes the
   integer `10` (a bare PHP array coerces numeric strings), and decodes them in `keys()`.
 
+**Sets and queues.** `std.collections` also declares two `.pg` classes (P42 R6, D14), written once and emitted
+from the std collections file on TS, Python and PHP (§11):
+
+```pg
+class Set<T: IMapKey> {          // over Map<T, bool>: Map's key rule and insertion order
+  let count: i32
+  fn add(item: T): bool          // false when already present (its position is kept)
+  fn has(item: T): bool
+  fn remove(item: T): bool       // true when it was present; a later add puts it last
+  fn clear()
+  fn toList(): List<T>           // a SNAPSHOT, in insertion order
+}
+class Queue<T> {                 // over List<T> with a head index, compacted when the head passes half the list
+  let count: i32
+  fn isEmpty(): bool
+  fn enqueue(item: T)
+  fn dequeue(): T?               // null when empty
+  fn peek(): T?                  // null when empty
+  fn clear()
+  fn toList(): List<T>           // a SNAPSHOT, front first
+}
+```
+
+- `Set` equality is the key's own `==`, and `IMapKey` admits only `string` and the integer scalars, so it agrees
+  on every target (PHP `==` is emitted as `===`). A `Queue<T>` element is any type; it is never compared.
+- `dequeue`/`peek` return `null` on an empty queue, so a `Queue<T?>` cannot tell a stored null from empty; test
+  `isEmpty()` first.
+- The names `Set` and `Queue` belong to the std library. A program that imports `std.collections` (directly,
+  or through `std.strings` or `std.sequences`, which import it) and also declares a type `Set` or `Queue` gets
+  the shared-namespace duplicate diagnostic (§11). A `--lib`-linked std.collections yields to a user declaration
+  of the same name, and so does every lib declaration that mentions the yielded type: a user `record List`
+  drops the lib `Set` and `Queue` too, since they are built over `List`.
+
 ### 4.2 The two aggregate kinds — `class` and `record`
 
 v0.1 deliberately offers exactly two ways to group data, split by **mutability**, because that split is
@@ -230,6 +295,24 @@ let same = (a == Vec2(1.0, 2.0))    // true: structural equality
 ```
 
 `record` copies use a `with { field = … }` expression (C# `with`; TS a generated `with()` method).
+
+**One constructor per class or record** (P42 D12). A second `constructor` is refused at its declaration, naming
+the first one's line (*a class has at most one constructor (line N); use default parameters, or a named
+`static fn` factory*). Overloads become default parameters (an object default is `T? = null` plus `??` in the
+body) or a named factory:
+
+```pg
+class Line : Entity {
+  var start: XYZ
+  var end: XYZ
+  constructor(start: XYZ? = null, end: XYZ? = null) {
+    super()
+    this.start = start ?? XYZ.zero
+    this.end = end ?? XYZ.zero
+  }
+  static fn fromPoints(a: XY, b: XY): Line => Line(XYZ(a.x, a.y, 0.0), XYZ(b.x, b.y, 0.0))
+}
+```
 
 A record's body holds **methods, operators and computed properties only** (and `static fn`s). Its state is
 its positional fields — they alone take part in equality, hashing and `with` on every target — so a body
@@ -402,6 +485,54 @@ class. `abstract` on anything but a method, an abstract method with a body or in
 constructing an abstract class are refused. A **static** member is never `open`, `override` or `abstract`
 (statics are not dispatched virtually; C# CS0112).
 
+**Base-member access through `super`** (P42 D11). Inside an instance member of a class that extends a base,
+`super.m(…)` calls the base's body of `m`, `super.p` reads a base computed property, and `super.p = v` runs its
+setter. The base's body runs, never an override: the dispatch is static. The member is looked up from the
+base up the chain, so it may be declared two levels up.
+
+```pg
+open class Entity {
+  var stored: i32 = 0
+  open fn describe(): string => "entity"
+  open var flags: i32 {
+    get => this.stored
+    set(v) { this.stored = v }
+  }
+}
+class Line : Entity {
+  override fn describe(): string => "line/" + super.describe()
+  override var flags: i32 {
+    get => super.flags | 4
+    set(v) { super.flags = v & 255 }
+  }
+}
+```
+
+| | C# | TS | Python | PHP |
+|---|---|---|---|---|
+| `super.m(a)` | `base.m(a)` | `super.m(a)` | `super(C, self).m(a)` | `parent::m($a)` |
+| `super.p` | `base.p` | `super.p` | `super(C, self).p` | `parent::p()` |
+| `super.p = v` | `base.p = v` | `super.p = v` | `super(C, C).p.fset(self, v)` | refused (no property setters) |
+
+`C` is the class whose body holds the `super`. Python always spells the two-argument form, because the
+zero-argument `super()` raises `RuntimeError` inside a lambda. A compound write (`super.p += 1`) is native on
+C#; the other targets expand it into a base read and a base write. `super` works inside a lambda in the
+member, and in a 3-level chain.
+
+Refused, each with a diagnostic naming the member:
+- a bare `super` value (`let s = super`);
+- `super` in a static member, in an operator (C# operators are static), or in a class with no base;
+- `super?.m()` (`super` is never null);
+- a member found nowhere in the base chain, one declared by an `extern class`, and a static or operator member;
+- a stored field (`super.x`): an inherited field reads through `this`, and TS `super.x` would read `undefined`;
+- a `private` base member (C# CS0122, TS2341);
+- an `abstract` member, which has no body to run (C# CS0205);
+- calling a property, reading a method, writing a property with no setter, and `super.p ??= v`.
+
+`super(…)` as the first statement of a constructor is still the base-constructor call (§4.2). A `super`
+access counts as a use of the object under construction, like `this`: before every field is assigned it is
+refused, and the base body it reaches is checked by the construction rule above.
+
 An **interface body holds bodiless, non-static method signatures only** — no fields, properties,
 initializers, operators, or default method bodies (express field-like needs as a getter method). The
 checker **enforces conformance**: a class or record declaring `: I` must implement every method `I` (and
@@ -473,6 +604,29 @@ union Shape {
 `match` over a `union` is **exhaustiveness-checked at compile time** (P3) — a missing case is an error, not
 a fall-through.
 
+**An enum is `i32` underneath** (P42 D22, C#'s model; every target stores it as a plain integer):
+
+- Values must fit `i32`; a negative value is allowed (`ByLayer = -1`), and an implicit one is the previous + 1.
+  Two names may share a value (an alias); a `match` arm for the second name is refused, and an arm for either
+  name covers the other.
+- `(i32)e` and `(E)n` are casts, also spelled `E(n)` / `(E)(n)`. `(E)n` is **unchecked**: an undeclared value is
+  kept and round-trips through `(i32)`. An enum casts only to and from integer types (enum → enum goes through
+  an integer: `(B)((i32)a)`). `E.isDefined(n)` tests whether `n` is a declared value.
+- `| & ^ ~` combine values of the **same** enum and yield it (a flags enum needs no keyword); `|=`, `&=`, `^=`
+  compound. `e.hasFlag(f)` is `(e & f) == f`. Two values of one enum compare with `==`/`!=`/`<`/…; arithmetic
+  needs `(i32)` first. Flag combinations are constants, valid as attribute arguments.
+- An undeclared value reaching a `match` with no `_` arm throws the std `Error` `non-exhaustive match` on every
+  target; a `_` arm on a match that names every case stays legal, for code that guards against unknown values.
+
+```pg
+enum Access { None = 0, Read = 1, Write = 2, Exec = 4 }
+let rw = Access.Read | Access.Write
+let ok = rw.hasFlag(Access.Write)            // true
+let raw = (i32)rw                            // 3
+let back = (Access)(raw & 0xFF)              // unchecked: any i32 is kept
+let known = Access.isDefined(raw)            // false: 3 is a combination, not a declared value
+```
+
 Union values compare **structurally** with `==`/`!=`, as C# compares the case records: the same case with equal
 payloads, a record payload by its own equality, a nested union recursively, and anything else — a class
 instance, a list — by reference (P40 review r5: TS and PHP compare through a prelude helper; TS compared with
@@ -537,7 +691,9 @@ extern attribute JsonProp(name: string) {
   attached-but-unqueried attribute emits **zero** runtime output. No capability is involved (the compiler
   both writes and reads the data), so it works on every target unconditionally. Queries are exact-type,
   definition-site lookups yielding a fresh value per evaluation — no inherited-attribute walk. Attribute
-  types cannot be constructed directly.
+  types cannot be constructed directly. `Meta.member<T, A>("m")` on a member that `T` **inherits** (declared by a
+  base class) is a compile error naming the declaring class (P42): it used to return `null` silently. Query the
+  declaring class, or walk the chain with `Meta.memberGroups`.
 - **Tier 1 is outside the faithfulness guarantee** (H2): Polyglot guarantees the spelling + attachment
   land per the binding, never identical cross-target runtime behavior (C#/PHP attributes are inert
   metadata; TS/Python decorators execute at definition time — bind only semantically-passive
@@ -550,6 +706,50 @@ extern attribute JsonProp(name: string) {
   annotations. Values: bool/int/float/string literals, enum members, and non-empty arrays of those —
   each spelled from plugin-spec data (`trueLit`/`falseLit`, `enumMemberOp`, `constArrayOpen/Close`).
   Recorded deferrals: enum-case and `return:` targets, `AllowMultiple`, variable argument values.
+
+**Member tables (P42 R3).** `Meta.members<T, A, V>()` is a `List<MetaMember<T, A, V>>`, with one entry per
+member declared by `T` itself that carries `A`, in declaration order. It is an exact-type query like the rest of
+this section, unlike .NET's `GetProperties()`: for the inherited members use `memberGroups`. Each entry has
+`name`, `attr` (the whole `A` value), a `get: (T) => V` and a `set: ((T, V) => unit)?`. `V` is a union the library
+declares once:
+
+```pg
+attribute Code(n: i32)
+union DxfValue { Real(f: f64), Int(n: i32), Obj(o: CadObject?) }
+
+for m in Meta.members<Line, Code, DxfValue>() {
+  let v = m.get(line)              // Real(0.25)
+  let set = m.set                  // null for a `let` field or a getter-only property
+  if set != null { set(line, Real(1.0)) }   // a setter given another case throws an Error naming the member
+}
+```
+
+`Meta.memberGroups<T, A, V, C>()` is a `List<MetaGroup<T, A, V, C>>` with one group per class level of `T`, root
+base first. Every level is listed, including empty ones. Each group holds `typeName`, `classAttr: C?` (the whole
+`C` value of that level, or `null`) and the `members` declared at that level. `MetaMember` and `MetaGroup` live
+in `std.meta`. A table links it without an import; import it only to spell the type.
+
+Each evaluation builds a new list of constructions and lambdas. A caller that visits many objects, such as a
+writer walking every entity, builds the table once in a module-level `let` and reuses it: a getter or setter
+reads or writes the object it is handed. The conformance program `meta_members_module_let` pins this on all
+four targets.
+
+Each member is matched to one case of `V`, by these rules:
+- A case whose payload type equals the member's type wins.
+- Otherwise the member takes the single case whose payload is a class or interface the member's type extends.
+  The setter downcasts with a checked `as`, and a wrong subtype throws.
+- An enum member takes the `i32` case, unchecked: an undeclared value round-trips.
+- Nullability must match exactly. Scalars and generic types match exactly only.
+- A member that fits no case, or fits several, is an error naming the member and the cases.
+- `T` must be a concrete, non-generic class or record. `A` and `C` must be `attribute`s. `V` must be a non-generic
+  union whose cases each carry exactly one value.
+- A static, private or method member that carries `A` is refused, and so is a generic base under
+  `memberGroups`.
+- A settable interface-typed member that fits by subtype needs `interfaces:runtimeIdentity`, so TS refuses it.
+  A read-only one needs no test and is accepted.
+
+The table is built at transpile time, as an ordinary list literal of constructions and lambdas. There is no
+reflection, and the result depends only on `T`'s declarations.
 
 ---
 
@@ -857,10 +1057,28 @@ method calls (TS index signatures can't take multiple keys, so the call form is 
 parameter of an indexer `set` (or a property setter) may be named `value`, as above: on C# it is then the
 accessor's own implicit `value` (P40 review r7 — it was re-declared, CS0136).
 
+An `extern class` may declare `operator fn get`/`set` too (P42 slice 1; `std.binary`'s `Bytes` does). Then `b[i]`,
+`b[i] = v` and a compound `b[i] += v` use the class's **bound** templates (the plugin's `Bytes.get`/`Bytes.set`), so each
+target spells the subscript natively: `b[i]` on a C# `byte[]`, a bounds-checked `b[i]` read on a TS `Uint8Array`. An
+unbound extern subscript never falls back to the user-class `.get()`/`.set()` call form: on TS that reached
+`Uint8Array.prototype.set`, so `b[0] = 2` did nothing.
+
+Only a `List`, an array, an `Iterable`, or a type that declares (or inherits) an `operator fn get` can be subscripted. `m[k]`
+on any other type is an error, a `Map` included: call its `get` and `set` methods (P42). A method that happens
+to be named `get` is not an indexer.
+
 A computed property may be **static** (`static let level: i32 => Cfg.base * 2`, P40 review r6): C# and TS emit
 a static property / static getter; Python and PHP emit a static method that every read calls (`Cfg.level()` /
 `Cfg::level()`). A static property **setter** is native on C#/TS and refused on Python (capability
 `propertySetters:static` — a class-level assignment would bypass any descriptor) and on PHP (no setters).
+
+An instance computed property may be **`open`**, and a subclass may **`override`** it (P42 slice 5), so an
+override can extend the base's accessors through `super.p` (§4.4). The override keeps the base property's
+exact type (C# CS1715) and declares the same accessors: a setter only when the base has one (C# CS0546), and
+always when the base has one. A getter-only override would hide the inherited setter on TS and Python, so it is
+refused, and the message shows the forwarding setter `set(v) { super.p = v }`. An override of a non-`open`
+property, or of a stored field, is refused. C# emits `virtual` / `override` on the property; TS marks both
+accessors `override`; Python and PHP override by name.
 
 ### 6.3 Extension functions
 
@@ -883,6 +1101,37 @@ free function in the module scope (TS, Python, PHP), one whose name is also anot
 (P40 review r6). C# keeps the extension method's own name; a lone extension keeps its plain name everywhere. A
 named import of such a name from another module (`import { twice } from "./m"`) brings in **every** declaration
 of it — the plain one and each renamed extension (P40 review r7).
+
+**Specialization** (P42 slice 6). An extension may name a receiver with concrete type arguments beside the generic
+one:
+
+```pg
+extension fn List<T>.describe(): string => "generic of ${this.count}"
+extension fn List<i32>.describe(): string => "i32s"
+let a: List<i32> = [1]
+let b: List<string> = ["x"]
+a.describe()   // "i32s": the specialization for the exact type arguments
+b.describe()   // "generic of 1"
+```
+
+The extension's key is the receiver's spelling when it has concrete type arguments (`List<i32>`, `i32[]`), and
+the type's name when it is generic (`List`, `Array`). A call tries the spelling of its receiver's type first,
+then the name, the way C# overload resolution prefers `this List<int>` over `this List<T>`. Inside a generic body
+the receiver is `List<T>`, so the call takes the generic extension whatever `T` is at the call site; there is no
+runtime dispatch on the element type. Two declarations with one key are a duplicate. On TS, Python and PHP,
+where the extensions are free functions, two declarations of one name are emitted apart with the spelling as an
+identifier (`describe$List_i32` beside `describe$List`; Python and PHP `describe__List_i32`); C# keeps the plain
+name, since its extension methods overload.
+
+**Operators on a type parameter are refused** (P42 slice 6): `a + b`, `a < b`, `a & b` and the other arithmetic,
+bitwise and ordering operators on a value of type `T`, bounded or not, unless `T`'s bound declares the operator.
+C# has no such operator on a type parameter, and one generic body cannot choose each numeric type's §3.C wrap
+on TS, Python and PHP. Write one specialization per type (`List<i32>.sum`, `List<f64>.sum`), or take the
+operation as a function argument.
+
+**Known gap: `==` on a type parameter.** It is accepted, but the targets disagree when `T` is a record (TS
+compares by reference; the others structurally) and C# rejects `==` on an unconstrained `T` (CS0019). Compare
+at a concrete type, or pass the comparison in as a function.
 
 ### 6.4 Lambdas & closures
 
@@ -941,6 +1190,34 @@ for v in countUp(3) { log(v) }     // 0 1 2
 A function whose body uses `yield` is an iterator; its return type is `Iterable<T>`. Lowers to C#
 `IEnumerable<T>` + `yield return` and TS `function*` + `yield`. `for x in seq` consumes any `Iterable<T>`
 (C# `foreach` / TS `for…of`).
+
+### 7.1 `std.sequences` (P42 R6, D13)
+
+`import "std.sequences"` adds eager operations to `List<T>` and `T[]` (not to `Iterable<T>`). They are written
+once in `.pg`, not bound to LINQ or `Array.prototype`, so the order and number of lambda calls and every edge
+case are the same on all four targets. Every result that is a sequence is a **new** `List`; the receiver is never
+changed.
+
+| Operation | Result |
+|---|---|
+| `map<U>(f: (T) => U)` | `List<U>`, `f` once per element, in order |
+| `mapNotNull<U>(f: (T) => U?)` | `List<U>` without the nulls; `items.mapNotNull((x) => x as Line)` tests and casts in one pass |
+| `filter(pred)` | `List<T>` of the accepted elements |
+| `any(pred)` / `all(pred)` | stop at the first `true` / the first `false` |
+| `firstOrNull(pred)` / `lastOrNull(pred)` | `T?`; `lastOrNull` tests from the end and stops at the first match from there |
+| `countWhere(pred)` | `i32` (not `count(pred)`: `count` is the property) |
+| `fold<A>(initial: A, f: (A, T) => A)` | `A`, left to right |
+| `sortWith(cmp: (T, T) => i32)` | a stable top-down merge sort into a new `List`; on a tie the earlier element goes first; the comparer calls are the same on every target, even for an inconsistent comparer |
+| `toList()` / `toArray()` | a copy |
+| `sum()` | numeric element types only: adds left to right and wraps like the element type's `+` (§3.C), unlike LINQ's checked `Sum`; an `f64` sum is not compensated (unlike Python 3.12's `sum()`). On `i53` it is checked like every `i53` result: a total past ±(2^53 − 1) throws instead of wrapping |
+| `min()` / `max()` | numeric only; on an empty sequence they throw `Error("min: the sequence is empty")` / `Error("max: the sequence is empty")` |
+| `minOrNull()` / `maxOrNull()` | numeric only; `null` on an empty sequence |
+| `contains(item)` | numeric, `string`, `bool` and `char` element types, whose `==` agrees on every target; for another element type write `xs.any((y) => y == x)` at a concrete type |
+
+On `f32`/`f64`, `min`, `max` and their `OrNull` forms return the **first NaN they meet** (NaN propagates, as JS
+`Math.min` does). The numeric operations are specializations (§6.3), one per element type, so calling them on
+a `List<T>` inside a generic body is a compile error (no extension applies), not a miscompile. A module that imports
+`std.sequences` but calls nothing from it emits nothing on C# and imports nothing on TS, Python and PHP.
 
 ---
 
@@ -1013,6 +1290,108 @@ well-formed operands — and switch to the same UTF-16 view as `indexOf` when an
 (P40 review B2), so a lone half never matches differently from one search to the next or from C#/TS.
 Printing a lone surrogate writes U+FFFD on every target.
 
+**Binary data (`import { Bytes, BinaryReader, BinaryWriter } from "std.binary"`, P42 R1).** `Bytes` is a
+fixed-length, zero-filled byte buffer: C# `byte[]`, TS `Uint8Array`, Python `bytearray`, PHP an `\ArrayObject`
+of ints. Every operation is checked on every target, and a failure throws an `Error` with the same text
+everywhere:
+
+| Operation | Result | Throws `Error` when |
+|---|---|---|
+| `Bytes(n)`, `b.length` | `n` zero bytes; the length | `n < 0` (`Arithmetic operation resulted in an overflow.`) |
+| `b[i]`, `b[i] = v` | the `u8` at `i`; store one | `i < 0` or `i >= length` (`Index was outside the bounds of the array.`) — Python never wraps `b[-1]` |
+| `b.fill(v)` | every byte set to `v` | — |
+| `b.toList()`, `Bytes.fromList(xs)` | a copy as `List<u8>` / from one | — |
+| `b.copyTo(target, targetOffset, sourceOffset, count)` | `count` bytes copied; an overlapping copy within one buffer behaves as `memmove` | any offset or `count` negative, or either range past its buffer's end |
+| `b.slice(start, end)` | a **copy** of `[start, end)` (never a view) | `start < 0`, `end > length` or `start > end` |
+
+The index and length texts are .NET's own: C# keeps the native `byte[]`, whose exceptions are the std `Error`,
+and the other three targets' checked helpers throw those texts. `copyTo` and `slice` are guarded in
+std.binary's `.pg`, so their message names the whole range.
+
+`BinaryReader(data)` reads `u8`/`i8` and, for 16, 32 and 64 bits, `readU16`/`readI16`/… (little-endian) and
+`readU16BE`/… (big-endian), `readF32`/`readF64` (+`BE`) and `readBytes(n)` (a copy). It has `length`,
+`remaining` and a plain `position` field: setting it is never refused (PHP has no property setters), and the
+next read throws `Error("BinaryReader: cannot read 4 byte(s) at position 2 of 3")` when the value does not fit,
+leaving `position` unchanged. `remaining` is `length - position`, so it can be negative.
+
+`BinaryWriter(capacity = 256)` writes the same widths and orders plus `writeBytes(b)`, and `toBytes()` returns
+a copy of the `length` bytes written. The buffer doubles as it fills (at least 16 bytes), up to 2³⁰ bytes.
+Moving `position` back overwrites in place; moving it past the end and writing zero-fills the gap. A capacity
+outside `[0, 2³⁰]` or a write at a negative position throws.
+
+`std.io`'s `readBytes(path): Bytes` / `writeBytes(path, data)` move whole files with no text mode. Because they
+take `Bytes`, std.io links std.binary, so `Bytes`, `BinaryReader` and `BinaryWriter` share the namespace of every
+program that imports std.io (§11). std.binary gets no output file unless something reaches it.
+
+**Text encodings (`import { Encoding } from "std.encoding"`, P42 R2).** An `Encoding` turns `Bytes` into a
+`string` and back with **.NET's exact behaviour on every target**. No target's native codec is used: Node's
+`TextDecoder`, Python's and PHP's codecs all differ from .NET and from each other, and a browser has no legacy
+encoder at all. All four targets run one `.pg` algorithm over tables generated from .NET 10.
+
+| Member | Result |
+|---|---|
+| `Encoding.utf8()`, `Encoding.utf16le()`, `Encoding.ascii()` | the built-in encodings (`codePage` 65001, 1200, 20127) |
+| `e.codePage` | the code page number |
+| `e.decode(data)` | the text of all of `data` |
+| `e.decodeRange(data, offset, count)` | the text of `count` bytes from `offset`; a negative argument or a range past the end throws `Error("decodeRange: 3 byte(s) from offset 2 is out of range for length 4")` |
+| `e.encode(s)` | the bytes of `s` |
+| `e.canEncode(codePoint)` | whether the code point has an **exact** encoding; a best-fit substitute does not count |
+| `e.skipBom(data)` | the length of a leading byte-order mark this encoding recognizes (3 for UTF-8 `EF BB BF`, 2 for UTF-16LE `FF FE`), else 0 |
+| `e.withReplacementFallback()` | a copy whose encoder writes `?` where the original writes a best-fit substitute |
+
+**Code pages.** Each of 42 pages is its own module with one accessor: `import { cp1252 } from
+"std.encoding.cp1252"`, then `cp1252()`. They are Windows 874, 932, 936, 949, 950 and 1250–1258; DOS 437, 720,
+737, 775, 850, 852, 855, 857, 860, 861, 863, 864, 865, 866 and 869; ISO-8859-1 to -9, -13 and -15 (28591–28599,
+28603, 28605); Mac Roman (10000); and Johab (1361). A page module imports `std.encoding` and nothing else.
+`import { codePage } from "std.encoding.codepages"` gives `codePage(cp: i32): Encoding?` over the 42 pages. It returns `null` for any other
+number, 65001, 1200 and 20127 included (use the factories for those). The dispatcher imports every page, so a
+program that wants one page should import that page instead.
+
+**Decoding**:
+
+- **UTF-8** replaces each maximal ill-formed subpart with one U+FFFD.
+- **UTF-16LE** replaces a lone surrogate and an odd trailing byte with U+FFFD.
+- **ASCII** decodes a byte at or above 0x80 as `?`.
+- **A single-byte page** decodes all 256 bytes as .NET does, C1 controls and private-use code points included.
+- **A DBCS page** reads a lead byte and the byte after it as one pair, valid or not. An invalid pair yields the
+  page's substitute: U+30FB on 932, `?` on the other pages. A lead byte with nothing after it decodes alone, as
+  .NET decodes it. "Nothing after it" means the end of the data, or the end of `decodeRange`'s range, so a range
+  that splits a pair decodes like a buffer that ends there.
+- **`decode` never strips a byte-order mark.** Call `skipBom` and decode from its result.
+
+**Encoding**:
+
+- **A page** encodes **best-fit** by default, as .NET does: `Ā` becomes `A` on 1252, and `¥` becomes `5C` on 932.
+- **A character with no mapping at all** becomes `?`.
+- **An astral character** becomes `??` (one `?` per UTF-16 unit, which is .NET's output on every page today). A
+  lone surrogate becomes `?`.
+- **`withReplacementFallback()`** writes `?` where best-fit would substitute. It changes encoding only.
+  Decoding stays .NET's default decoder: .NET's replacement-fallback *decoder* differs from it on some cp932
+  and cp950 pairs, and that decoder is not reproduced.
+- **UTF-8 and UTF-16LE** encode a lone surrogate as U+FFFD.
+- **ASCII** writes `?` for every UTF-16 unit at or above 0x80.
+
+**`canEncode`** is false for:
+
+- an astral code point, on every code page;
+- a surrogate, on every encoding;
+- anything outside 0–0x10FFFF.
+
+It is true for every scalar value on UTF-8 and UTF-16LE, and below 128 on ASCII. A page's tables are unpacked
+the first time they are used: the decode table on the first `decode`, and the encode inverse on the first
+`encode` or `canEncode`. They are generated by `scripts/gen-encoding-tables.ps1` from .NET 10, and the CI job
+`encoding tables (-Verify)` fails on any difference between the committed tables and a fresh dump.
+
+**Loading a page on demand.** On TS, Python and PHP each page module is its own file,
+`__polyglot_std_encoding_cp932` (§11). A browser build can therefore keep the CJK tables out of a 1252 drawing:
+
+1. The `.pg` reader takes an `Encoding` parameter and imports no page.
+2. The host loads the drawing's page with `import("./__polyglot_std_encoding_cp932")` and passes `cp932()` to it.
+3. To get the page files written, the build adds a second root that imports `std.encoding.codepages`.
+
+Each page file is then written once, and it imports the same `__polyglot_std_encoding` file as the reader. Its
+`Encoding` is therefore the class the reader sees.
+
 ---
 
 ## 9. Faithful-by-default & the published relaxation list (PRD §3.C)
@@ -1022,8 +1401,9 @@ relaxation is **opt-in and named**, never silent:
 
 | Concern | Default (faithful) | Relaxation (opt-in / documented) |
 |---|---|---|
-| `i32`/`u32`/sub-32 overflow | masked at op boundaries in TS (`\| 0`, `>>> 0`, `Math.imul`) so JS wraps like .NET | intermediate values below 2⁵³ that .NET would wrap are *not* re-masked unless typed `i32` — made explicit, not silent |
-| `i64`/`u64` | TS `bigint` (correct, slower) | a two-word `Long` class may be offered later if `bigint` is too slow |
+| `i32`/`u32`/sub-32 overflow | masked at op boundaries in TS (`\| 0`, `>>> 0`, `Math.imul`) so JS wraps like .NET; an unsigned bitwise result (`\|`/`&`/`^` on `u32`, `~` on any unsigned width) is masked to its width on TS, Python and PHP, and C# casts a sub-32 `~`/`-` back to its type | intermediate values below 2⁵³ that .NET would wrap are *not* re-masked unless typed `i32` — made explicit, not silent |
+| `i64`/`u64` | TS `bigint` (correct, slower) | — (the two-word `Long` once listed here was rejected in P42: every operator would become a call and `Map` keys by identity would break; when the values fit, the checked `i53` is the fast exact type) |
+| `i53` | **checked**: every result and every cast into `i53` outside ±(2⁵³−1) throws the same `Error` on every target (§3); exact on PHP too | — |
 | `f32` vs `f64` | `f32` rides a JS `number` (double); an `f32` literal is the nearest `f32` on every target, and `f32` **text** is faithful (the exact value widened to `f64`, §8) | `f32` **arithmetic** is relaxed: TS, Python and PHP compute it in double precision. Per-op `Math.fround` strict-float mode is opt-in (the Scala.js strict-floats tax) |
 | number text | **faithful**: integers invariant decimal, `f64` as ECMAScript `Number::toString`, culture- and ini-independent (§8) | — |
 | `toUpper`/`toLower` | **published best-effort tier:** JS and Python map full Unicode (`ß`→`SS`, final sigma), C# uses the invariant simple mapping, PHP is ASCII-only. ASCII text is identical everywhere | use the faithful `toUpperAscii`/`toLowerAscii` when identical output matters |
@@ -1033,10 +1413,13 @@ relaxation is **opt-in and named**, never silent:
 | `Math.round` half values | **half-to-even** (banker's — the .NET default) on every target; TS and PHP carry shims (their natives are half-up / half-away) | — |
 | shifts | count masked (`& 31` / `& 63`, the .NET rule) and result wrapped to the operand width on every target | — |
 | float `%` | C-style `fmod` (result takes the DIVIDEND's sign — the .NET/JS behavior); Python emits `math.fmod`, PHP `fmod()` | — |
-| PHP 64-bit wrap | **published caveat:** PHP has no i64/u64 wrap emulation (no GMP dependency) — i64 arithmetic is faithful only while intermediates stay inside ±2⁶³ (beyond it PHP promotes to float, so an overflowing i64 product prints as a float such as `9223372036854776000` where C# prints the wrapped value); u64 values above 2⁶³−1 are not representable | a GMP-backed strict mode could be offered later |
+| PHP 64-bit wrap | **published caveat:** PHP has no i64/u64 wrap emulation (no GMP dependency) — i64 arithmetic is faithful only while intermediates stay inside ±2⁶³ (beyond it PHP promotes to float, so an overflowing i64 product prints as a float such as `9223372036854776000` where C# prints the wrapped value); u64 values above 2⁶³−1 have no decimal PHP int and are held as their bit pattern (the row below) | a GMP-backed strict mode could be offered later |
 | string index units | **faithful**: `len`/`charAt`/`codePointAt`/`substring`/`indexOf` count **UTF-16 code units** on every target — natively on C#/TS, through helpers on Python and PHP (§8; PHP requires `ext-iconv`). `"é".len()` is 1 and `"a😀b".len()` is 4 everywhere; `compareOrdinal` orders by code unit everywhere (an astral character sorts before U+E000–U+FFFF) | — |
 | lone surrogates | a `substring`/`charAt` that splits a pair holds the lone half faithfully (its `len`, `codePointAt` and printed U+FFFD agree everywhere), and every std search matches it by UTF-16 code unit on every target: `indexOf`, `contains`, `startsWith`, `endsWith`, `replaceAll` and `split` agree (`"a\u{1F600}".contains(hi)` is true and `split(hi)` gives 2 parts on all four; Python/PHP switch to the UTF-16 view only when an operand holds a lone half) | **published caveat:** on Python and PHP, two lone halves joined by `+` are not re-paired for `==` (`"\u{1F600}".substring(0, 1) + "\u{1F600}".substring(1, 2) == "\u{1F600}"` is true on C#/TS, false on Python/PHP); `print` still shows the paired character |
+| float bit casts | `f32/f64.toBits`/`fromBits` are exact for every non-NaN value (±0 and the infinities included), and binary reads/writes of floats go through them | **published caveat:** a NaN's payload is target-defined: JS engines may canonicalize a NaN written through a `DataView`, and C#'s `double.NaN` is a different bit pattern from JS's. A NaN stays a NaN everywhere |
+| PHP `u64` at or above 2⁶³ | a `u64` read from bytes, parsed by `parseHex` or produced by a bit cast keeps its **bit pattern** (a negative PHP int), so writing it back, `toHex` and the bitwise operators agree with C# | **published caveat:** its decimal text and ordering comparisons on PHP are those of the negative int (print it through `toHex`) |
 | `codePoints()` | iterates code points on every target | **published caveat:** a lone surrogate is U+FFFD on C# (`EnumerateRunes`) and kept as is on TS/Python; PHP's `preg_split('//u')` fails on the ill-formed string |
+| text encodings | **faithful to .NET 10**: `std.encoding` and its code pages are one `.pg` implementation over tables generated from .NET 10 (`scripts/gen-encoding-tables.ps1`), so every target encodes and decodes byte-for-byte as .NET 10 does, best-fit and replacement characters included (§8). No target's native codec is used | — (a later .NET that moves a mapping is a table regeneration, gated by CI's `encoding tables (-Verify)` job) |
 
 **Determinism honesty (PRD §3.D):** only `+ − × ÷ √` are reproducible across .NET and JS (at matched
 width). Transcendentals (`sin`/`cos`/`exp`/`pow`), FMA, and reassociation diverge. Code that needs
@@ -1046,6 +1429,9 @@ tolerance + behaviour, never bit-equality.
 
 Two integer edges are §3.D territory as well (documented, deliberately unpinned):
 - **`INT_MIN / -1`** — .NET throws `OverflowException`; the wrap targets yield `INT_MIN`. Don't rely on it.
+- **integer division or remainder by zero** — .NET throws `DivideByZeroException`, Python `ZeroDivisionError`
+  and PHP `DivisionByZeroError`; TS yields a wrapped `0` (`i32`), a `RangeError` (`bigint`) or, on `i53`, the
+  overflow `Error`. Check the divisor first.
 - **out-of-range float→int casts** — trunc-then-wrap on the wrap targets, target-defined on .NET
   (the CLR conversion is unspecified out of range). In-range casts truncate toward zero everywhere
   (pinned by `cast_float_int.pg`).
@@ -1080,10 +1466,9 @@ miscompile.
   attribute cannot exist (P37 §D.1). If a specific transform is ever wanted, it becomes a fixed
   first-party compiler lowering — never a user-programmable macro.
 - **Finalizers / GC hooks** — no `~T()`, no `GC.*`. Deterministic disposal is `use` (§5.2) — that's all.
-- **Base-member access through `super`** — `super.m()`, `super.field` and a bare `super` value are refused
-  (P40 D6). The only `super` is the base-constructor call `super(…)` as a top-level statement of a
-  constructor. (PHP's `parent::` access differs from the other targets' `super.`/`base.`; supporting it
-  would need its own IR node, so it waits for real demand.)
+- **`super` as a value, and `super.field`** — a bare `super` and a stored base field read through `super`
+  are refused. `super.m()`, `super.p` and `super.p = v` are supported since P42 (§4.4); P40 D6 refused
+  them until the IR had a base receiver.
 - **`decimal`** — no `decimal` type or literal (a big-decimal std type may be opted in later).
 - **`unsafe` / pointers** — no `unsafe`, `*T`, `&`-address-of, `stackalloc`, raw `Span`.
 - **`dynamic` / runtime code-gen** — no `dynamic`, `Reflection.Emit`, `Expression.Compile`.
@@ -1191,7 +1576,9 @@ itself (using the returned list without naming its type needs no import). The `l
 (`pgconfig.json` / `--lib`) is visible everywhere, and `std.core` (`Error`, `Option`, `Iterable`, …) always
 is. A name used without the import that makes it visible is a compile error naming the import to add. The
 merged closure still shares one namespace, so two modules of one closure may not declare the same name
-(a collision is an error, never a silent pick) — per-module namespaces are a later step. A bare import emits
+(a collision is an error, never a silent pick) — per-module namespaces are a later step. That includes the std
+modules other std modules link: `std.io` links `std.binary` (its `readBytes` returns `Bytes`), so a program that
+imports std.io cannot declare its own `Bytes`, `BinaryReader` or `BinaryWriter`. A bare import emits
 real target imports for every name (TS `import { … }`, Python `from x import *`), so an extension-only module
 links. A target's imports are completed from what each file's **lowered** code references, not only from its
 source imports (P40 review r6): a record or extension default filled in at a call site in another module names the
@@ -1202,6 +1589,23 @@ and drops a union case's name (cases are constructed inline), Python drops a uni
 (tagged dicts) but imports an interface (an ABC); C# and PHP import no names. Importing one used to fail at run
 time (Python `ImportError`, Node "does not provide an export named"). Renaming (`as`) and namespace (`* as ns`) imports are refused (PRD §3.B, #39e). `expect`/`actual` (target-gated capabilities) and `extern` (the FFI hatch) are implemented as
 of P7.
+
+**Std module files (P42 D21).** On a target where every emitted file carries its own prelude (TypeScript,
+Python, PHP; manifest `preludePerFile`), each std module except `std.core` that has emitted declarations is
+written once, as its own file beside the entry, named `__polyglot_std_<module>` with the module's dots turned
+into `_` (`std.io` → `__polyglot_std_io.ts`, `std.strings` → `__polyglot_std_strings.py`). Every file that
+uses one of its declarations imports it like a user module. A module with only extern bindings (`std.math`) has
+no file; `std.collections` has one since P42 slice 6 (its `Set` and `Queue` are `.pg` classes). A module linked
+by `--lib` / pgconfig `lib` gets its file even when nothing calls it. `std.core` stays copied into each file, and C# keeps std in the entry or its shared prelude file.
+Host code may name these files, so **the basename `__polyglot_std_<module>` is a stable contract**, and so is
+each `std.encoding.cpNNN` page module's accessor (`cp932()`): changing either is a breaking change with a
+release note. The prefix `__polyglot_std_` is reserved, in any letter case
+(a case-insensitive filesystem would merge `__POLYGLOT_STD_io` with `__polyglot_std_io`): a user module whose
+file name starts with it is refused, and so is an entry file or an `include` rule output that would take such
+a name. Module basenames must also differ in more than letter case (`Util.pg` and `sub/util.pg` cannot share a
+closure). Roots that write into one output directory share its std files, so they must agree on the
+closure-scoped target options that shape them (the PHP namespace). A disagreement is a build error, not a
+silent overwrite.
 
 Platform/SDK/environment APIs (`window`, `System.Windows.Forms`, …) are **not** in the core language at
 all: the core is a pure translator + a declarative emit engine, and all such APIs — plus the **target

@@ -1,0 +1,91 @@
+// P42 S4: an extern class's `operator fn get/set` bound per target. `b[i]` reads and `b[i] = v` writes through
+// the bound templates on every target; TS/Python/PHP used to spell `b.get(i)`/`b.set(i, v)` (on TS a silent
+// no-op or a RangeError from Uint8Array.prototype.set). A compound `b[i] op= v` is `set(i, get(i) op v)` with
+// the index evaluated once — through a user class's indexer too, which used to call `idx()` twice.
+// (The class is `ByteCells`, not `Bytes`: std.io links std.binary, whose `Bytes` takes the name — SPEC §11.)
+import "std.io"
+import { List } from "std.collections"
+
+class Cells {
+  var v: List<i32>
+  constructor() {
+    this.v = [0, 0, 0, 0]
+  }
+  operator fn get(i: i32): i32 => this.v[i]
+  operator fn set(i: i32, x: i32) { this.v[i] = x }
+}
+
+extern class ByteCells {
+  type {
+    actual(csharp) extern("byte[]")
+    actual(typescript) extern("Uint8Array")
+    actual(python) extern("bytearray")
+    actual(php) extern("\\SplFixedArray")
+  }
+  constructor(n: i32) {
+    actual(csharp) extern("new byte[$0]")
+    actual(typescript) extern("new Uint8Array($0)")
+    actual(python) extern("bytearray($0)")
+    actual(php) extern("\\SplFixedArray::fromArray(array_fill(0, $0, 0))")
+  }
+  let count: i32 {
+    actual(csharp) extern("$this.Length")
+    actual(typescript) extern("$this.length")
+    actual(python) extern("len($this)")
+    actual(php) extern("$this->getSize()")
+  }
+  operator fn get(i: i32): u8 {
+    actual(csharp) extern("$this[$0]")
+    actual(typescript) extern("$this[$0]")
+    actual(python) extern("$this[$0]")
+    actual(php) extern("$this[$0]")
+  }
+  operator fn set(i: i32, v: u8) {
+    actual(csharp) extern("$this[$0] = $1")
+    actual(typescript) extern("$this[$0] = $1")
+    actual(python) extern("$this.__setitem__($0, $1)")
+    actual(php) extern("$this[$0] = $1")
+  }
+}
+
+class Counter {
+  var calls: i32
+  constructor() {
+    this.calls = 0
+  }
+}
+
+let counter: Counter = Counter()
+
+fn idx(): i32 {
+  counter.calls = counter.calls + 1
+  return 2
+}
+
+fn main() {
+  var b = ByteCells(4)
+  b[0] = (u8)7
+  b[3] = (u8)255
+  b[1] += (u8)2
+  b[idx()] += (u8)5
+  b[idx()] += (u8)1
+  print(b.count)        // 4
+  print(b[0])           // 7
+  print(b[1])           // 2
+  print(b[2])           // 6
+  print(b[3])           // 255
+  print(counter.calls)  // 2: each compound evaluated its index once
+  var sum = 0
+  var i = 0
+  while i < b.count {
+    sum = sum + b[i]
+    i = i + 1
+  }
+  print(sum)            // 270
+
+  let c = Cells()
+  c[idx()] += 10
+  c[idx()] += 1
+  print(c[2])           // 11
+  print(counter.calls)  // 4: the user indexer evaluated each index once too
+}

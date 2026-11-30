@@ -1,0 +1,62 @@
+// P42 R3 (T3.3): `Meta.memberGroups<T, A, V, C>()` over a depth-4 chain: one group per class level, root base
+// first, each holding only its own declarations. `classAttr` is the level's whole C value (both arguments); a level
+// without C has `classAttr == null`; an empty level is kept, with C (TableEntry) and without (Marker). The getters
+// and setters of every level take T.
+import "std.io"
+
+attribute Code(n: i32)
+attribute SubClass(name: string, isEmpty: bool)
+
+union DxfValue {
+  Real(f: f64),
+  Int(n: i32),
+  Text(s: string)
+}
+
+abstract class CadObject {
+  [Code(5)] var handle: i32 = 0
+}
+
+[SubClass("AcDbSymbolTableRecord", true)]
+abstract class TableEntry : CadObject {
+}
+
+abstract class Marker : TableEntry {
+}
+
+[SubClass("AcDbLayerTableRecord", false)]
+class Layer : Marker {
+  [Code(2)] var name: string = "0"
+  var unlisted: i32 = 0
+  [Code(62)] var color: i32 = 7
+}
+
+fn show(v: DxfValue): string => match v {
+  Real(f) => "${f}",
+  Int(n) => "${n}",
+  Text(s) => s
+}
+
+fn main() {
+  var layer = Layer()
+  layer.name = "Walls"
+  let groups = Meta.memberGroups<Layer, Code, DxfValue, SubClass>()
+  print(groups.count)
+  for g in groups {
+    let ca = g.classAttr
+    var marker = "-"
+    if ca != null {
+      marker = ca.name + " empty=${ca.isEmpty}"
+    }
+    var names = ""
+    for m in g.members {
+      names = names + " " + m.name + "(${m.attr.n})=" + show(m.get(layer))
+    }
+    print(g.typeName + " [" + marker + "]" + names)
+  }
+  let setHandle = groups[0].members[0].set
+  if setHandle != null {
+    setHandle(layer, Int(42))
+  }
+  print(layer.handle)
+}

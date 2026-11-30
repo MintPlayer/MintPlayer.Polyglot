@@ -122,15 +122,17 @@ class RecordingResolver : public ModuleResolver {
 public:
     explicit RecordingResolver(ModuleResolver& inner) : inner_(inner) {}
 
-    std::optional<ResolvedModule> resolve(const std::string& specifier,
-                                          const std::string& importerCanonicalPath) override {
-        auto r = inner_.resolve(specifier, importerCanonicalPath);
-        if (r)
-            loaded_.insert(r->canonicalPath);
+    // (recorded on `locate`: every import, the re-imports the Core never reads included)
+    std::optional<std::string> locate(const std::string& specifier,
+                                      const std::string& importerCanonicalPath) override {
+        auto canon = inner_.locate(specifier, importerCanonicalPath);
+        if (canon)
+            loaded_.insert(*canon);
         else
             unresolved_.insert({specifier, importerCanonicalPath});
-        return r;
+        return canon;
     }
+    std::optional<std::string> read(const std::string& canonicalPath) override { return inner_.read(canonicalPath); }
 
     const std::set<std::string>& loaded() const { return loaded_; }
     const std::set<std::pair<std::string, std::string>>& unresolved() const { return unresolved_; }

@@ -40,7 +40,12 @@ Widths map 1:1 by name — the whole C# numeric model carries over:
 | `i8 i16 i32 i64` | `sbyte short int long` | `number` (masked) / `bigint` for `i64` |
 | `u8 u16 u32 u64` | `byte ushort uint ulong` | `number` / `bigint` for `u64` |
 | `f32` / `f64` | `float` / `double` | `number` |
+| `i53` | `long`, **checked** to ±(2⁵³−1): a result outside throws `Arithmetic operation resulted in an overflow.` | `number` (exact, no `bigint`) |
 | `42`, `42i64`, `255u8`, `2.0f` | literal suffixes; default int is `i32`, default float is `f64` | |
+
+Reach for `i53` where C# code uses `long` for counts, offsets and handles that never leave ±2⁵³: it stays a plain
+`number` on TS, where `i64` is a `bigint`. It refuses the bitwise operators and shifts; cast to `i64` or `u64` for
+those. `f32.toBits(x)`/`f64.toBits(x)` and `fromBits` are `BitConverter.SingleToInt32Bits` and friends.
 
 There is **no `decimal`** — refused by design (see "Scope by design" below).
 
@@ -99,8 +104,14 @@ and is refused), construction never uses `new`, and operators are **named method
 | Polyglot | C# |
 |---|---|
 | `enum Direction { North, East, South, West }` | `enum` — constants only |
-| `enum HttpCode { Ok = 200, NotFound = 404 }` | explicit values allowed |
+| `enum HttpCode { Ok = 200, NotFound = 404 }` | explicit values allowed (`i32`; negatives too) |
+| `(i32)e`, `(Color)n` / `Color(n)` | the same casts, unchecked as in C# |
+| `a \| b`, `a & ~b`, `m \|= f`, `e.hasFlag(f)` | a `[Flags]` enum's operators and `HasFlag` (no attribute needed) |
+| `Color.isDefined(n)` | `Enum.IsDefined(typeof(Color), n)` |
 | `union Shape { Circle(r: f64) Rect(w: f64, h: f64) Empty }` | abstract `record Shape` + sealed case records |
+
+An enum is `i32` underneath, as in C#. An undeclared value reaching a `match` with no `_` arm throws
+`non-exhaustive match`. Any other `Enum` member (`ToString`, `Parse`, `GetValues`) has no equivalent.
 
 Data-carrying variants are a `union` (an ADT), never an enum. `match` over a union is
 **exhaustiveness-checked at compile time** — a missing case is an error, unlike a C# `switch`
@@ -128,7 +139,7 @@ open class Shape { open fn area(): f64 => 0.0 }
 
 class Disk : Shape {
   let r: f64
-  init(r: f64) { this.r = r }          // constructor is `init`
+  constructor(r: f64) { this.r = r }   // ONE constructor per class
   override fn area(): f64 => 3.141592653589793 * this.r * this.r
 }
 
@@ -140,7 +151,8 @@ record Version(major: i32, minor: i32) : Comparable<Version> {
 
 | Polyglot | C# |
 |---|---|
-| `init(...)` / `super(msg)` | constructor / `base(msg)` |
+| `constructor(...)` / `super(msg)` | constructor / `base(msg)` — **one per class**: overloads become default parameters (`T? = null` plus `??` for an object) or a named `static fn` factory |
+| `super.m(a)`, `super.p`, `super.p = v` | `base.M(a)`, `base.P`, `base.P = v` — `base.` is spelled `super.`; it reaches methods and computed properties, not stored fields (read those through `this`) |
 | `open class` / `open fn` | non-`sealed` class / `virtual` method — **sealed/non-virtual is the default** |
 | `override` | `override` — but also **required when implementing an interface** (Kotlin's rule) |
 | `class Disk : Shape, Disposable` | one base class + interfaces, all after `:` |
@@ -170,6 +182,21 @@ record Version(major: i32, minor: i32) : Comparable<Version> {
 Lambdas are always executable closures — there are no expression trees (`Expression<Func<...>>`
 is refused), so no LINQ providers.
 
+**LINQ to objects → `import "std.sequences"`** (SPEC §7.1). The operations are eager, return a new `List`, and run on
+`List<T>` and `T[]`:
+
+| LINQ | Polyglot |
+|---|---|
+| `Select(f)` / `Where(p)` | `map(f)` / `filter(p)` |
+| `OfType<Line>()` | `mapNotNull((x) => x as Line)` |
+| `Any(p)` / `All(p)` / `Count(p)` | `any(p)` / `all(p)` / `countWhere(p)` |
+| `FirstOrDefault(p)` / `LastOrDefault(p)` | `firstOrNull(p)` / `lastOrNull(p)` |
+| `Aggregate(seed, f)` | `fold(seed, f)` |
+| `OrderBy(k)` | `sortWith((a, b) => …)` — a stable merge sort, like `OrderBy` |
+| `Sum()` / `Min()` / `Max()` / `ToList()` / `ToArray()` / `Contains(x)` | the same names in camelCase; `sum()` wraps like the element type's `+` (LINQ's `Sum` is checked) |
+
+`HashSet<T>` and `Queue<T>` are `Set<T>` and `Queue<T>` from `std.collections`.
+
 ## Iterators, `for..in`, ranges
 
 ```pg
@@ -191,10 +218,24 @@ nullable (`get` returns `V?`, null meaning absent — use `has`); and you cannot
 `for k in m.keys()` iterates a snapshot copy, so mutating the map inside the loop is fine. `remove` is O(n)
 on `OrderedDictionary`.
 
+## Binary data and text encodings
+
+| C# | Polyglot |
+|---|---|
+| `byte[]`, `new byte[n]`, `b[i]` | `Bytes` (`import { Bytes } from "std.binary"`), `Bytes(n)`, `b[i]` — on C# it **is** a `byte[]` |
+| `Array.Copy`, `AsSpan(a, n).ToArray()` | `b.copyTo(target, targetOffset, sourceOffset, count)`, `b.slice(start, end)` (a copy) |
+| `BinaryReader` / `BinaryWriter` over a `MemoryStream` | `BinaryReader(bytes)` / `BinaryWriter()` from `std.binary`; little-endian `readI32()`…, big-endian `readI32BE()`… |
+| `Encoding.UTF8`, `Encoding.ASCII`, `Encoding.Unicode` | `Encoding.utf8()`, `Encoding.ascii()`, `Encoding.utf16le()` (`import { Encoding } from "std.encoding"`) |
+| `Encoding.GetEncoding(1252)` | `cp1252()` from `"std.encoding.cp1252"`, or `codePage(1252)` from `"std.encoding.codepages"` (`Encoding?`, every page linked in) |
+| `GetString(b)` / `GetBytes(s)` | `e.decode(b)` / `e.encode(s)` |
+
+The encodings match .NET 10 byte for byte on every target, best-fit characters included (SPEC §8). No
+`CodePagesEncodingProvider` registration is needed: the tables are part of the output.
+
 ## Exceptions
 
 ```pg
-class ParseError : Error { init(msg: string) { super(msg) } }
+class ParseError : Error { constructor(msg: string) { super(msg) } }
 
 try {
   let t = parseTier(input)

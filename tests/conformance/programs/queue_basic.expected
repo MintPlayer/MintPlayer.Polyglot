@@ -1,0 +1,8 @@
+empty: true 0 -1 -1
+interleaved: ok=true count=1432 peek=4284 enqueued=5716 dequeued=4284
+snapshot: 1432 4284 4285 5715
+drained: ok=true expect=5716 empty=true count=0 next=-1
+snapshot after drain: 1432
+words: a b 2
+cleared: 0 true -
+reuse: d -

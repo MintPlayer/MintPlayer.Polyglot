@@ -1,0 +1,12 @@
+// REFUSED (P42 D22): `| & ^` combine two values of the SAME enum. Two different enums, or an enum and an
+// integer, need an explicit conversion first (C# rejects both as well).
+import "std.io"
+
+enum Color { Red = 1, Green = 2 }
+enum Size { Small = 1, Big = 2 }
+
+fn main() {
+  let a = Color.Red | Size.Big
+  let b = Color.Red | 1
+  print((i32)a + (i32)b)
+}

@@ -1,0 +1,6 @@
+radius 40 get/set Real 1.5
+diameter 41 get Real 3
+label 1 get Text circle r=1.5
+radius = Real 2.25
+diameter = Real 4.5
+label = Text circle r=2.25

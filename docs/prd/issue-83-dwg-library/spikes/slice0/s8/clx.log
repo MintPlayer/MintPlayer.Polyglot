@@ -1,0 +1,21 @@
+cpp_ax.cpp
+== cpp_ax 14.52.37025 exit 0 obj 76532
+cpp_bx.cpp
+== cpp_bx 14.52.37025 exit 0 obj 76532
+cpp_cx.cpp
+== cpp_cx 14.52.37025 exit 0 obj 76774
+cpp_dx.cpp
+== cpp_dx 14.52.37025 exit 0 obj 379412
+cpp_ex.cpp
+== cpp_ex 14.52.37025 exit 0 obj 76525
+cpp_ax.cpp
+<spikes>\s8\gen\cpp_ax.cpp(3): error C2026: string too big, trailing characters truncated
+== cpp_ax 14.44.35207 exit 2 obj 0
+cpp_bx.cpp
+== cpp_bx 14.44.35207 exit 0 obj 76550
+cpp_cx.cpp
+== cpp_cx 14.44.35207 exit 0 obj 76792
+cpp_dx.cpp
+== cpp_dx 14.44.35207 exit 0 obj 379430
+cpp_ex.cpp
+== cpp_ex 14.44.35207 exit 0 obj 76543

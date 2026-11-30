@@ -40,6 +40,7 @@
       "i16": "short",
       "i32": "int",
       "i64": "long",
+      "i53": "long",
       "u8": "byte",
       "u16": "ushort",
       "u32": "uint",
@@ -52,6 +53,7 @@
     },
     "intSuffix": {
       "i64": "L",
+      "i53": "L",
       "u64": "UL",
       "u32": "U"
     },
@@ -61,6 +63,9 @@
       "i16": "(short)($x)",
       "u8": "(byte)($x)",
       "u16": "(ushort)($x)"
+    },
+    "checkInt": {
+      "i53": { "template": "__PgRt.Ck53($x)", "requires": ["pgCk53"] }
     },
     "wrapAtom": {
       "recvPrimary": [
@@ -87,18 +92,24 @@
     },
     "rethrow": "throw;",
     "preludes": {
+      "pgCk53": "    // i53 (P42 R7): a long held to +-(2^53 - 1), the range a JS number holds exactly. Out of range throws, as checked does.\n    internal static long Ck53(long x) => x >= -9007199254740991L && x <= 9007199254740991L ? x : throw new global::System.OverflowException();\n    internal static long Ck53U(ulong x) => x <= 9007199254740991UL ? (long)x : throw new global::System.OverflowException();\n    internal static long Ck53F(double x) => x > -9007199254740992.0 && x < 9007199254740992.0 ? (long)x : throw new global::System.OverflowException();\n    // a product of two i53 values can leave long itself, so it is computed checked; nothing else around it is.\n    internal static long Mul53(long a, long b) => Ck53(checked(a * b));\n",
+      "pgCodec": "    // std.encoding (P42 R2): a string from scalar values, and a string's UTF-16 code units.\n    internal static string FromCodePoints(global::System.Collections.Generic.List<int> cps)\n    {\n        var sb = new global::System.Text.StringBuilder(cps.Count);\n        foreach (var c in cps)\n        {\n            if (c < 0x10000)\n            {\n                sb.Append((char)c);\n            }\n            else\n            {\n                sb.Append(char.ConvertFromUtf32(c));\n            }\n        }\n        return sb.ToString();\n    }\n    internal static global::System.Collections.Generic.List<int> Units(string s)\n    {\n        var r = new global::System.Collections.Generic.List<int>(s.Length);\n        foreach (var ch in s)\n        {\n            r.Add(ch);\n        }\n        return r;\n    }\n",
       "pgStrInt": "    internal static string Str(sbyte x) => x.ToString(global::System.Globalization.CultureInfo.InvariantCulture);\n    internal static string Str(byte x) => x.ToString(global::System.Globalization.CultureInfo.InvariantCulture);\n    internal static string Str(short x) => x.ToString(global::System.Globalization.CultureInfo.InvariantCulture);\n    internal static string Str(ushort x) => x.ToString(global::System.Globalization.CultureInfo.InvariantCulture);\n    internal static string Str(int x) => x.ToString(global::System.Globalization.CultureInfo.InvariantCulture);\n    internal static string Str(uint x) => x.ToString(global::System.Globalization.CultureInfo.InvariantCulture);\n    internal static string Str(long x) => x.ToString(global::System.Globalization.CultureInfo.InvariantCulture);\n    internal static string Str(ulong x) => x.ToString(global::System.Globalization.CultureInfo.InvariantCulture);\n",
       "pgStrFloat": "    // f32 text is the f32's exact value widened to f64, printed under the f64 rule.\n    internal static string Str(float x) => Str((double)x);\n    // ECMAScript Number::toString: exact shortest digits (Burger-Dybvig over BigInteger, ties to even), then\n    // the ECMAScript layout. Never \"R\": its digits are wrong on .NET Framework and on some .NET 10 patches.\n    internal static string Str(double x)\n    {\n        if (double.IsNaN(x)) return \"NaN\";\n        if (double.IsPositiveInfinity(x)) return \"Infinity\";\n        if (double.IsNegativeInfinity(x)) return \"-Infinity\";\n        if (x == 0) return \"0\";\n        bool neg = x < 0;\n        if (neg) x = -x;\n        long bits = global::System.BitConverter.DoubleToInt64Bits(x);\n        int be = (int)((bits >> 52) & 0x7FF);\n        long f = bits & 0xFFFFFFFFFFFFFL;\n        int e;\n        if (be == 0) e = -1074; else { f |= 1L << 52; e = be - 1075; }\n        bool even = (f & 1) == 0;\n        bool asym = f == (1L << 52) && be > 1;\n        global::System.Numerics.BigInteger r, s, mp, mm;\n        if (e >= 0)\n        {\n            global::System.Numerics.BigInteger b = global::System.Numerics.BigInteger.One << e;\n            if (!asym) { r = f * b * 2; s = 2; mp = b; mm = b; }\n            else { r = f * b * 4; s = 4; mp = b * 2; mm = b; }\n        }\n        else\n        {\n            if (!asym) { r = (global::System.Numerics.BigInteger)f * 2; s = global::System.Numerics.BigInteger.One << (1 - e); mp = 1; mm = 1; }\n            else { r = (global::System.Numerics.BigInteger)f * 4; s = global::System.Numerics.BigInteger.One << (2 - e); mp = 2; mm = 1; }\n        }\n        int k = (int)global::System.Math.Ceiling(global::System.Math.Log10(x) - 1e-10);\n        if (k >= 0) s *= global::System.Numerics.BigInteger.Pow(10, k);\n        else { global::System.Numerics.BigInteger p = global::System.Numerics.BigInteger.Pow(10, -k); r *= p; mp *= p; mm *= p; }\n        while (even ? r + mp >= s : r + mp > s) { s *= 10; k++; }\n        while (even ? (r + mp) * 10 < s : (r + mp) * 10 <= s) { r *= 10; mp *= 10; mm *= 10; k--; }\n        global::System.Text.StringBuilder dg = new global::System.Text.StringBuilder(20);\n        while (true)\n        {\n            r *= 10; mp *= 10; mm *= 10;\n            int d = (int)global::System.Numerics.BigInteger.DivRem(r, s, out r);\n            bool low = even ? r <= mm : r < mm;\n            bool high = even ? r + mp >= s : r + mp > s;\n            if (!low && !high) { dg.Append((char)('0' + d)); continue; }\n            if (low && high) { int c = (r * 2).CompareTo(s); if (c > 0 || (c == 0 && (d & 1) == 1)) d++; }\n            else if (high) d++;\n            dg.Append((char)('0' + d));\n            break;\n        }\n        string digits = dg.ToString();\n        int n = k, len = digits.Length;\n        global::System.Text.StringBuilder sb = new global::System.Text.StringBuilder(32);\n        if (neg) sb.Append('-');\n        if (len <= n && n <= 21) { sb.Append(digits); sb.Append('0', n - len); }\n        else if (0 < n && n <= 21) { sb.Append(digits, 0, n); sb.Append('.'); sb.Append(digits, n, len - n); }\n        else if (-6 < n && n <= 0) { sb.Append(\"0.\"); sb.Append('0', -n); sb.Append(digits); }\n        else\n        {\n            sb.Append(digits[0]);\n            if (len > 1) { sb.Append('.'); sb.Append(digits, 1, len - 1); }\n            sb.Append('e'); sb.Append(n - 1 >= 0 ? '+' : '-');\n            sb.Append(global::System.Math.Abs(n - 1).ToString(global::System.Globalization.CultureInfo.InvariantCulture));\n        }\n        return sb.ToString();\n    }\n",
       "pgShow": "    // The one stringification rule for a value whose static type is not known here (print, a T-typed hole).\n    internal static string Show(object? x) => x switch\n    {\n        null => \"null\",\n        bool b => b ? \"true\" : \"false\",\n        string s => s,\n        double d => Str(d),\n        float f => Str(f),\n        int i => Str(i),\n        long l => Str(l),\n        sbyte i8 => Str(i8),\n        byte u8 => Str(u8),\n        short i16 => Str(i16),\n        ushort u16 => Str(u16),\n        uint u32 => Str(u32),\n        ulong u64 => Str(u64),\n        global::System.IFormattable fm => fm.ToString(null, global::System.Globalization.CultureInfo.InvariantCulture),\n        _ => x.ToString() ?? \"\",\n    };\n",
-      "pgAscii": "    // ASCII-only case mapping: every other character is kept as is (System.Text.Ascii stops at the first one).\n    internal static string UpperAscii(string s)\n    {\n        char[]? buf = null;\n        for (int i = 0; i < s.Length; i++)\n            if (s[i] >= 'a' && s[i] <= 'z') { buf ??= s.ToCharArray(); buf[i] = (char)(s[i] - 32); }\n        return buf == null ? s : new string(buf);\n    }\n    internal static string LowerAscii(string s)\n    {\n        char[]? buf = null;\n        for (int i = 0; i < s.Length; i++)\n            if (s[i] >= 'A' && s[i] <= 'Z') { buf ??= s.ToCharArray(); buf[i] = (char)(s[i] + 32); }\n        return buf == null ? s : new string(buf);\n    }\n"
+      "pgAscii": "    // ASCII-only case mapping: every other character is kept as is (System.Text.Ascii stops at the first one).\n    internal static string UpperAscii(string s)\n    {\n        char[]? buf = null;\n        for (int i = 0; i < s.Length; i++)\n            if (s[i] >= 'a' && s[i] <= 'z') { buf ??= s.ToCharArray(); buf[i] = (char)(s[i] - 32); }\n        return buf == null ? s : new string(buf);\n    }\n    internal static string LowerAscii(string s)\n    {\n        char[]? buf = null;\n        for (int i = 0; i < s.Length; i++)\n            if (s[i] >= 'A' && s[i] <= 'Z') { buf ??= s.ToCharArray(); buf[i] = (char)(s[i] + 32); }\n        return buf == null ? s : new string(buf);\n    }\n",
+      "pgBin": "    // std.binary multi-byte reads (P42 R1): one BinaryPrimitives read per value; the reader proved the range.\n    internal static ushort U16(byte[] b, int p, bool le) => le\n        ? global::System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(new global::System.ReadOnlySpan<byte>(b, p, 2))\n        : global::System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(new global::System.ReadOnlySpan<byte>(b, p, 2));\n    internal static uint U32(byte[] b, int p, bool le) => le\n        ? global::System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(new global::System.ReadOnlySpan<byte>(b, p, 4))\n        : global::System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(new global::System.ReadOnlySpan<byte>(b, p, 4));\n    internal static ulong U64(byte[] b, int p, bool le) => le\n        ? global::System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(new global::System.ReadOnlySpan<byte>(b, p, 8))\n        : global::System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(new global::System.ReadOnlySpan<byte>(b, p, 8));\n    internal static float F32(byte[] b, int p, bool le) => le\n        ? global::System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(new global::System.ReadOnlySpan<byte>(b, p, 4))\n        : global::System.Buffers.Binary.BinaryPrimitives.ReadSingleBigEndian(new global::System.ReadOnlySpan<byte>(b, p, 4));\n    internal static double F64(byte[] b, int p, bool le) => le\n        ? global::System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian(new global::System.ReadOnlySpan<byte>(b, p, 8))\n        : global::System.Buffers.Binary.BinaryPrimitives.ReadDoubleBigEndian(new global::System.ReadOnlySpan<byte>(b, p, 8));\n"
     },
     "tables": {
       "rangeWideType": {
-        "i8": "long", "i16": "long", "i32": "long", "u8": "long", "u16": "long", "u32": "long",
+        "i8": "long", "i16": "long", "i32": "long", "u8": "long", "u16": "long", "u32": "long", "i53": "long",
         "i64": "global::System.Int128", "u64": "global::System.UInt128"
       },
       "floatSuffix": {
         "f32": "f"
+      },
+      "typedLiteralLocals": {
+        "i8": "typed", "u8": "typed", "i16": "typed", "u16": "typed"
       },
       "localDecl": {
         "mutable": "var $x",
@@ -345,34 +356,48 @@
       ]
     },
     "Binary": {
-      "fn": "wrap",
-      "args": [
-        {
-          "get": "node.type"
-        },
-        {
-          "tmpl": [
+      "case": {
+        "when": [
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.op", "*" ] } ] },
+            { "tmpl": [ { "fn": "require", "args": [ "pgCk53" ] }, "__PgRt.Mul53(", { "emit": "node.lhs" }, ", ", { "emit": "node.rhs" }, ")" ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "not": { "or": [ { "eq": [ "node.op", "+" ] }, { "eq": [ "node.op", "-" ] } ] } } ] },
+            { "tmpl": [ { "emitChild": "node.lhs", "side": "l" }, " ", { "fn": "opSpelling", "args": [ { "get": "node.op" } ] }, " ", { "emitChild": "node.rhs", "side": "r" } ] }
+          ]
+        ],
+        "else": {
+          "fn": "wrap",
+          "args": [
             {
-              "emitChild": "node.lhs",
-              "side": "l"
+              "get": "node.type"
             },
-            " ",
             {
-              "fn": "opSpelling",
-              "args": [
+              "tmpl": [
                 {
-                  "get": "node.op"
+                  "emitChild": "node.lhs",
+                  "side": "l"
+                },
+                " ",
+                {
+                  "fn": "opSpelling",
+                  "args": [
+                    {
+                      "get": "node.op"
+                    }
+                  ]
+                },
+                " ",
+                {
+                  "emitChild": "node.rhs",
+                  "side": "r"
                 }
               ]
-            },
-            " ",
-            {
-              "emitChild": "node.rhs",
-              "side": "r"
             }
           ]
         }
-      ]
+      }
     },
     "Call": {
       "tmpl": [
@@ -727,17 +752,35 @@
       ]
     },
     "Cast": {
-      "tmpl": [
-        "(",
-        {
-          "type": "node.type"
-        },
-        ")(",
-        {
-          "emit": "node.operand"
-        },
-        ")"
-      ]
+      "case": {
+        "when": [
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.fromIsFloat", "true" ] } ] },
+            { "tmpl": [ { "fn": "require", "args": [ "pgCk53" ] }, "__PgRt.Ck53F(", { "emit": "node.operand" }, ")" ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.operandTypeName", "u64" ] } ] },
+            { "tmpl": [ { "fn": "require", "args": [ "pgCk53" ] }, "__PgRt.Ck53U(", { "emit": "node.operand" }, ")" ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "i53" ] }, { "eq": [ "node.operandTypeName", "i64" ] } ] },
+            { "fn": "wrap", "args": [ { "get": "node.type" }, { "emit": "node.operand" } ] }
+          ]
+        ],
+        "else": {
+          "tmpl": [
+            "(",
+            {
+              "type": "node.type"
+            },
+            ")(",
+            {
+              "emit": "node.operand"
+            },
+            ")"
+          ]
+        }
+      }
     },
     "IsTest": {
       "tmpl": [
@@ -773,15 +816,31 @@
       }
     },
     "Unary": {
-      "tmpl": [
-        {
-          "get": "node.op"
-        },
-        {
-          "emitChild": "node.operand",
-          "side": "unary"
+      "case": {
+        "when": [
+          [
+            { "eq": [ "node.type", "i53" ] },
+            { "tmpl": [ { "get": "node.op" }, { "emitChild": "node.operand", "side": "unary" } ] }
+          ]
+        ],
+        "else": {
+          "fn": "wrap",
+          "args": [
+            { "get": "node.type" },
+            {
+              "tmpl": [
+                {
+                  "get": "node.op"
+                },
+                {
+                  "emitChild": "node.operand",
+                  "side": "unary"
+                }
+              ]
+            }
+          ]
         }
-      ]
+      }
     },
     "Interp": {
       "tmpl": [
@@ -939,6 +998,56 @@
         ")"
       ]
     },
+    "SuperCall": {
+      "tmpl": [
+        "base.",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.method"
+            }
+          ]
+        },
+        "(",
+        {
+          "map": "node.args",
+          "sep": ", "
+        },
+        ")"
+      ]
+    },
+    "SuperMember": {
+      "tmpl": [
+        "base.",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.field"
+            }
+          ]
+        }
+      ]
+    },
+    "SuperMemberSet": {
+      "line": {
+        "tmpl": [
+          {
+            "emit": "stmt.target"
+          },
+          " ",
+          {
+            "get": "stmt.op"
+          },
+          " ",
+          {
+            "emit": "stmt.value"
+          },
+          ";"
+        ]
+      }
+    },
     "Match": {
       "case": {
         "when": [
@@ -1020,7 +1129,7 @@
                     ""
                   ]
                 ],
-                "else": ", _ => throw new global::System.InvalidOperationException()"
+                "else": ", _ => throw new global::System.Exception(\"non-exhaustive match\")"
               }
             },
             " }"
@@ -1605,7 +1714,7 @@
                           "line": {
                             "tmpl": [
                               "public ",
-                              { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } },
+                              { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } }, { "case": { "when": [ [ { "eq": [ "decl.isOverride", "true" ] }, "override " ], [ { "eq": [ "decl.isVirtual", "true" ] }, "virtual " ] ] } },
                               {
                                 "type": "decl.returnType"
                               },
@@ -1729,7 +1838,7 @@
                       "line": {
                         "tmpl": [
                           "public ",
-                          { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } },
+                          { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } }, { "case": { "when": [ [ { "eq": [ "decl.isOverride", "true" ] }, "override " ], [ { "eq": [ "decl.isVirtual", "true" ] }, "virtual " ] ] } },
                           {
                             "type": "decl.returnType"
                           },
@@ -1758,7 +1867,7 @@
                       "line": {
                         "tmpl": [
                           "public ",
-                          { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } },
+                          { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } }, { "case": { "when": [ [ { "eq": [ "decl.isOverride", "true" ] }, "override " ], [ { "eq": [ "decl.isVirtual", "true" ] }, "virtual " ] ] } },
                           {
                             "type": "decl.returnType"
                           },
@@ -4081,13 +4190,40 @@
       "Map.keys": "new $T($this.Keys)",
       "Map.values": "new $T($this.Values)"
     },
+    "std.sequences": {
+      "List.toArray": "$this.ToArray()",
+      "Array.toArray": "(($T)$this.Clone())"
+    },
     "std.io": {
       "print": { "template": "global::System.Console.WriteLine(__PgRt.Show(x))", "requires": ["pgShow", "pgStrInt", "pgStrFloat"] },
       "readText": "global::System.IO.File.ReadAllText(path)",
       "writeText": "global::System.IO.File.WriteAllText(path, content)",
       "appendText": "global::System.IO.File.AppendAllText(path, content)",
       "fileExists": "global::System.IO.File.Exists(path)",
-      "deleteFile": "global::System.IO.File.Delete(path)"
+      "deleteFile": "global::System.IO.File.Delete(path)",
+      "readBytes": "global::System.IO.File.ReadAllBytes(path)",
+      "writeBytes": "global::System.IO.File.WriteAllBytes(path, data)"
+    },
+    "std.binary": {
+      "Bytes.type": "byte[]",
+      "Bytes.constructor": "new byte[$0]",
+      "Bytes.length": "$this.Length",
+      "Bytes.get": "$this[$0]",
+      "Bytes.set": "$this[$0] = $1",
+      "Bytes.fill": "global::System.Array.Fill<byte>($this, $0)",
+      "Bytes.toList": "new global::System.Collections.Generic.List<byte>($this)",
+      "Bytes.fromList": "$0.ToArray()",
+      "Bytes.__pgCopyTo": "global::System.Buffer.BlockCopy($this, $2, $0, $1, $3)",
+      "Bytes.__pgSlice": "$this[($0)..($1)]",
+      "Bytes.__pgU16": { "template": "__PgRt.U16($this, $0, $1)", "requires": ["pgBin"] },
+      "Bytes.__pgU32": { "template": "__PgRt.U32($this, $0, $1)", "requires": ["pgBin"] },
+      "Bytes.__pgU64": { "template": "__PgRt.U64($this, $0, $1)", "requires": ["pgBin"] },
+      "Bytes.__pgF32": { "template": "__PgRt.F32($this, $0, $1)", "requires": ["pgBin"] },
+      "Bytes.__pgF64": { "template": "__PgRt.F64($this, $0, $1)", "requires": ["pgBin"] }
+    },
+    "std.encoding": {
+      "__pgCodec.fromCodePoints": { "template": "__PgRt.FromCodePoints($0)", "requires": ["pgCodec"] },
+      "__pgCodec.units": { "template": "__PgRt.Units($0)", "requires": ["pgCodec"] }
     },
     "std.math": {
       "Math.PI": "global::System.Math.PI",
@@ -4158,12 +4294,17 @@
       "i16.__pgParse": "short.Parse($0, global::System.Globalization.NumberStyles.Integer, global::System.Globalization.CultureInfo.InvariantCulture)",
       "i32.__pgParse": "int.Parse($0, global::System.Globalization.NumberStyles.Integer, global::System.Globalization.CultureInfo.InvariantCulture)",
       "i64.__pgParse": "long.Parse($0, global::System.Globalization.NumberStyles.Integer, global::System.Globalization.CultureInfo.InvariantCulture)",
+      "i53.__pgParse": "long.Parse($0, global::System.Globalization.NumberStyles.Integer, global::System.Globalization.CultureInfo.InvariantCulture)",
       "u8.__pgParse": "byte.Parse($0, global::System.Globalization.NumberStyles.Integer, global::System.Globalization.CultureInfo.InvariantCulture)",
       "u16.__pgParse": "ushort.Parse($0, global::System.Globalization.NumberStyles.Integer, global::System.Globalization.CultureInfo.InvariantCulture)",
       "u32.__pgParse": "uint.Parse($0, global::System.Globalization.NumberStyles.Integer, global::System.Globalization.CultureInfo.InvariantCulture)",
       "u64.__pgParse": "ulong.Parse($0, global::System.Globalization.NumberStyles.Integer, global::System.Globalization.CultureInfo.InvariantCulture)",
       "f32.__pgParse": "float.Parse($0, global::System.Globalization.NumberStyles.Float, global::System.Globalization.CultureInfo.InvariantCulture)",
-      "f64.__pgParse": "double.Parse($0, global::System.Globalization.NumberStyles.Float, global::System.Globalization.CultureInfo.InvariantCulture)"
+      "f64.__pgParse": "double.Parse($0, global::System.Globalization.NumberStyles.Float, global::System.Globalization.CultureInfo.InvariantCulture)",
+      "f32.toBits": "global::System.BitConverter.SingleToInt32Bits($0)",
+      "f32.fromBits": "global::System.BitConverter.Int32BitsToSingle($0)",
+      "f64.toBits": "global::System.BitConverter.DoubleToInt64Bits($0)",
+      "f64.fromBits": "global::System.BitConverter.Int64BitsToDouble($0)"
     }
   },
   "fileExtension": ".cs",

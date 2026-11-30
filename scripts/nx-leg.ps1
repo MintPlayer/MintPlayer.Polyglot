@@ -48,6 +48,9 @@ switch ($Leg) {
         Invoke-Leg { & pwsh -NoProfile -File tests/conformance/run-conformance.ps1 -Cli $cli -Targets csharp -Cultures pg-hostile -Only $progs }
     }
     "coverage"  {Invoke-Leg { & pwsh -NoProfile -File tests/coverage/run-coverage.ps1 -Cli $cli } }
+    # P42 slice 8 (D17): the scale guard, one target per leg, the whole fixture (both sizes, 1 and 50 tops) in one run.
+    "scale-ts"  { Invoke-Leg { & pwsh -NoProfile -File tests/scale/run-scale.ps1 -Cli $cli -Target typescript } }
+    "scale-cs"  { Invoke-Leg { & pwsh -NoProfile -File tests/scale/run-scale.ps1 -Cli $cli -Target csharp } }
     "conformance" {
         # One merged run: the C# oracle vs TS/Python/PHP, staging the pristine TS for the library check.
         Invoke-Leg { & pwsh -NoProfile -File tests/conformance/run-conformance.ps1 -Cli $cli -StagingOut .nx-libstage }

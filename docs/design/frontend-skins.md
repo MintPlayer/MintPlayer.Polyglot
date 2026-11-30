@@ -47,9 +47,11 @@ class Frontend {
 - `compile`/`analyze`/`format` gain a `FrontendHandle` param (default pg); ~5 call sites re-route.
 - **Dispatch by file extension, in the CLI** (Core stays IO-free): `.pg` → pg, `.pgcs` → C# skin.
   Never `.cs` — the distinct extension is a scope-line defense (see §4).
-- **Mixed-syntax projects:** `ResolvedModule` gains a front-end tag (the CLI resolver derives it from
-  the resolved file's extension); the linker dispatches per module. **std stays `.pg`** regardless of
-  the entry file's syntax.
+- **Mixed-syntax projects:** the resolver's answer for a module gains a front-end tag (the CLI resolver
+  derives it from the located file's extension; since P42 R8 that is `ModuleResolver::locate`, which names
+  a module without reading it — `ResolvedModule` is gone); the linker dispatches per module. **std stays
+  `.pg`** regardless of the entry file's syntax. The parse cache (`parse_cache.hpp`) then keys on the tag
+  as well as the path, since one text parses differently per skin.
 - Estimated seam cost: **~1–2 days of plumbing, no AST/sema/lower/backend change.** The dominant cost
   is each new front-end (~parser-sized, ~1,100 lines for the `.pg` reference), not the seam.
 

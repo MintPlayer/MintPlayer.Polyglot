@@ -128,6 +128,7 @@ Every key `loadBackendSpec` reads (all optional except `name`; defaults shown wh
 | `intSuffix` | map | Integer-literal type → suffix (C#: `{"i64": "L", "u64": "UL", "u32": "U"}`). |
 | `binaryOp` | map | Operator → target spelling for divergent ones (TS: `{"==": "===", "!=": "!=="}`); missing = verbatim. |
 | `wrapInt` | map | §3.C overflow faithfulness: width → wrap template, `$x` = the expression. PHP: `"u8": "(($x) & 0xff)"`. No row = unwrapped. |
+| `checkInt` | map | **Required**, one entry per checked integer type (today `i53`; P42 R7). A checked type throws on overflow instead of wrapping, so `wrap` renders this template where `wrapInt` would. Each entry is `{"template": "…$x…", "requires": [prelude, …]}`; the requires are recorded whenever the template is used. TS: `"i53": {"template": "__pgCk53($x)", "requires": ["pgCk53"]}`. A key may not also have a `wrapInt` row, and a plugin with no entry for a checked type is refused at load. |
 | `preludes` | map | Key → helper text emitted once per file when required — by `{"fn":"require"}` in a rule, by a std binding's `requires` (§3.3), or automatically for key `asyncEntry` when the entry fn is async (Python's `_pg_idiv`, `asyncio.run`). It lands at the `Program` rule's `{"fn":"preludeSlot"}` marker (§4.3), in descending key order. |
 | `delimited` | map | Node → `{"open","sep","close"}` bracketing (PHP: `"tuple": {"open":"[", "sep":", ", "close":"]"}`). |
 | `blockStyle` | string | `"bracesAllman"` (C#) \| `"bracesKnR"` (default; TS, PHP) \| `"colonIndent"` (Python). |
@@ -191,7 +192,7 @@ pass on comes from `spec` properties instead:
 | `typeOnlyImports` | `[]` | declaration kinds (`union`, `interface`) exported as a TYPE only: a named import moves them from `item.names`/`item.allNames` to `item.typeNames` (TS `import type { … }`). P40 review r7 |
 | `unboundImports` | `[]` | declaration kinds (`union`, `unionCase`, `interface`) not exported under their name at all: dropped from a named import (TS union cases; a Python union and its cases). P40 review r7 |
 | `forbidsShadowedLocals` | `false` | a nested-scope local may not reuse an outer local's name → the scope-legalization pass runs (C#, CS0136) |
-| `expressionOnlyLambdas` | `false` | lambdas are expression-only → block lambdas hoist to local functions (Python) |
+| `expressionOnlyLambdas` | `false` | lambdas are expression-only → block lambdas hoist to local functions (Python). P42: every body hoists. Inside a function the defs join its statements (an expression body that hoists becomes a block body). A body with no statement list of its own puts them in a list the manifest must emit before the expression: `item.hoisted` on a global (`module.globals.<i>`), and on a class `decl.staticInitFields.<i>.hoisted`, `decl.instanceInitFields.<i>.hoisted` and `decl.superHoisted` (the base-call arguments). Each is a `stmts` path with a `.count`. Python wraps a global or static initializer in `def __pg_init(): …; return <init>`. If an initializer's list is non-empty and its rule did not emit the list first, the emitter fails with an internal error rather than print the lambda |
 | `exprStmt` | absent | `{"discardPrefix": "_ = ", "parenIfStarts": ["{"]}` (P40 review r4). `discardPrefix` is written before an expression statement whose value is dropped and that is not an invocation, construction or await (a bound property read such as `s.len()`, a map lookup, a union-case literal — also the body of such a lambda flowing into `(…) => unit`, which lowering turns into a one-statement block): C# admits only statement expressions (CS0201). `parenIfStarts` lists tokens an expression statement may not begin with; a statement printing so is parenthesized (JS `{`). |
 | `nativeCoalesceAssign` | `false` | the target has a native `t ??= v` that stores only when `t` is null (C# 8, ES2021, PHP 7.4). Off (Python), lowering expands it to `if t == null { t = v }`, evaluating the target's receiver and indices once (P40 review r4) |
 | `assignmentOrder` | **required** | `"targetFirst"` when a plain `t = v` evaluates the target's receiver and indices before the value (C#, JS), `"valueFirst"` when the value runs first (Python, PHP). On a valueFirst target, lowering evaluates the target parts a side-effecting value could change into temps ahead of it, so `xs[j] = incJ()` writes the slot named before the value ran (P40 review r5). Missing or any other value fails the load |
@@ -204,7 +205,7 @@ paired capability. Core constructs (no capability can excuse them — a rule is 
 
 > `Int`, `Float`, `Bool`, `Null`, `Str`, `Char`, `Var`, `This`, `Extern`, `Call`, `Member`,
 > `MethodCall`, `Index`, `Cond`, `ListLit`, `Tuple`, `New`, `Unary`, `Cast`, `Interp`, `Binary`, `IsTest`, `AsCast`, `NullAssert`,
-> `ForStmt`, `Program`, `Type`, `EnumDecl`, `RecordDecl`, `ClassDecl`, `MethodDecl`, `FunctionDecl`
+> `SuperCall`, `SuperMember`, `ForStmt`, `Program`, `Type`, `EnumDecl`, `RecordDecl`, `ClassDecl`, `MethodDecl`, `FunctionDecl`
 
 Capability-paired constructs (rule **or** a declared `"false"`/`"emulated"` stance):
 
@@ -216,6 +217,7 @@ Capability-paired constructs (rule **or** a declared `"false"`/`"emulated"` stan
 | `Lambda` | `closures` |
 | `TryStmt` | `exceptions` |
 | `InterfaceDecl` | `interfaces` |
+| `SuperMemberSet` | `propertySetters` |
 
 So PHP, which ships no `Match` rule, declares `"patternMatching": false` — and a `.pg` `match` under
 `--target php` is a clean refusal. Python declares `"interfaces": "emulated"` (duck typing: no
@@ -273,7 +275,12 @@ called with plain identifiers (a template that reads `$0` twice cannot double-ev
 `startsWith`, `endsWith`, `contains`, `trimAscii`, `compareOrdinal`, …) stay ordinary templates. Every index
 is a UTF-16 code unit: a target whose strings are not UTF-16 routes `len` and the index primitives through
 helper preludes and declares `"utf16Strings:index": "emulated"` (§3.2). The emitted guards are named
-`_pg_<name>`; user code may neither declare nor reference a `__pg`/`_pg_` name.
+`_pg_<Receiver>__<name>` (`_pg_string__charAt`; a std static with a body, `_pg_<Type>__<name>`); user code may
+neither declare nor reference a `__pg`/`_pg_` name. **That double-underscore shape is the compiler's:** your own
+prelude helpers are `_pg_<name>` without a `__` (`_pg_u16_has`, `_pg_str`), and `loadBackend` refuses a prelude
+that spells a `_pg_…__…` name. A std module's file exports its guards by name and the files using them import
+them beside their own preludes, so a helper of the compiler's shape would silently replace a guard (Python
+rebinds the name; PHP's `function_exists` keeps whichever loads first).
 
 **A binding that needs a helper** (P40) uses the object form and names the helper's
 `spec.preludes` key(s):
@@ -288,6 +295,49 @@ a declared prelude, or the plugin fails to load; a plain string binding requires
 `<Type>.type` spelling cannot carry `requires` (it is rendered through the `Type` rule, where
 nothing would record it). Name the helper in the template exactly as the prelude defines it — on C#
 that is a member of the file-local `__PgRt` class.
+
+**A binding with an inline fast form** (P42) adds `"simple"`: a second template the compiler uses where
+every placeholder it names more than once is an operand that reads the same value twice at no cost (a
+local or parameter, `this`, a literal, or a plain field chain over those; never a call, a getter, a `?.`
+read or a computed expression). Every other use takes `template`, so an operand is never evaluated twice:
+
+```json
+"Bytes.get": { "template": "__pgByteAt($this, $0)",
+               "simple": "(($0 >>> 0) < $this.length ? $this[$0]! : __pgByteOob())",
+               "requires": ["pgBytes"] }
+```
+
+A placeholder the `simple` form names once may be any operand; keep its evaluation where the target's own
+order puts it (the TS `Bytes.set` form stores first, `($this[$0] = $1, ($0 >>> 0) < $this.length || …)`,
+so the value runs before the check as in C#). `requires` covers both forms. A `<Type>.type` spelling
+cannot carry `simple`; a non-string `simple` fails the load.
+
+**The P42 bindings (issue #83).** Most of what P42 adds is `.pg` inside the compiler and needs no binding:
+`BinaryReader`/`BinaryWriter`, `std.encoding` and its code pages, `std.sequences`, `Set`, `Queue` and the
+`Meta.members` family. A plugin binds only the primitives under them:
+
+- **`std.binary`'s `Bytes`**, a fixed-length byte buffer (C# `byte[]`, TS `Uint8Array`, Python `bytearray`,
+  PHP an `\ArrayObject` of ints): `Bytes.type`, `Bytes.constructor` (`$0` = length, zero-filled),
+  `Bytes.length`, `Bytes.get` / `Bytes.set` (the extern indexer: `b[i]` and `b[i] = v` render through them, never
+  a `.get()` call), `Bytes.fill`, `Bytes.toList`, `Bytes.fromList`. `get`/`set` must throw the std `Error` with
+  .NET's own text for an index outside `[0, length)` (`Index was outside the bounds of the array.`), and the
+  constructor for `n < 0` (`Arithmetic operation resulted in an overflow.`), through a checked helper where the
+  native form does not (C# keeps `new byte[$0]` and `$this[$0]`). Python must never wrap `b[-1]` (SPEC §8).
+- **Unchecked `Bytes` primitives**, called by the `.pg` guards only after the range is proven, so they may assume
+  valid arguments: `Bytes.__pgCopyTo` (`$0` target, `$1` target offset, `$2` source offset, `$3` count;
+  overlapping copies behave as `memmove`), `Bytes.__pgSlice` (`$0`, `$1` = `[start, end)`, a copy, never a
+  view), and one native read per width, `Bytes.__pgU16` / `__pgU32` / `__pgU64` / `__pgF32` / `__pgF64`
+  (`$0` = position, `$1` = little-endian).
+- **Bit casts:** `f32.toBits` (to `i32`), `f32.fromBits`, `f64.toBits` (to `i64`), `f64.fromBits`. Exact for
+  every non-NaN value; a NaN's payload is target-defined (SPEC §9).
+- **Number parsing:** one unchecked `<scalar>.__pgParse` per scalar (`i8` … `u64`, `i53`, `f32`, `f64`). The `.pg`
+  `parse` guard validates the text first, so the primitive sees only well-formed input.
+- **`i53`:** a `scalarType` row (C# `long`, TS `number`), an `intSuffix` row where the target has one, and the
+  required `checkInt` entry (§3.1). The cast and arithmetic arms read `node.type == "i53"` in the `Cast` and
+  `Binary` rules.
+- **Enum casts need no key.** Where a cast between an enum and an integer type that is not `i32` needs one,
+  sema inserts an `i32` step, and the existing `Cast` rule renders each step (SPEC §4.5).
+- **`super`:** the `SuperCall`, `SuperMember` and `SuperMemberSet` rules (§4.4).
 
 ### 3.4 `identifiers` (inside `spec`) — keywords, reserved names, globals
 
@@ -437,7 +487,7 @@ Expression context: **`intSuffix`** (literal suffix for a type, from `spec.intSu
 **`opSpelling`** (operator via `spec.binaryOp`, verbatim fallback) · **`ident`** (keyword-escape a
 name per `identifiers.escape`) · **`mangleName`** (forbidden-character repair per
 `identifiers.mangle`) ·
-**`wrap`** (`[width, expr]` — the `spec.wrapInt` template) · **`table`** (`[table, key]` — a
+**`wrap`** (`[width, expr]` — the `spec.wrapInt` template, or the `spec.checkInt` template for a checked type) · **`table`** (`[table, key]` — a
 `spec.tables` lookup, `""` if absent) · **`subst`** (`[table, key, x]` — look up a template and
 substitute `$x`; identity if absent) · **`require`** (`[key]` — record a prelude key, emit nothing; the
 interpreter handles it itself, so it records from **every** rule context — expression, statement, declaration,
@@ -500,7 +550,11 @@ That's the whole catalog — 18 names. Any other `{"fn": …}` fails the load.
   widened loop-variable type for targets whose multi-declarator needs it (C#). `stmt.inclusiveMayWrap`
   (P40 review B6) is `true` for a `..=` range whose end is not a literal provably below the loop type's
   maximum: a target whose counter is fixed-width must not step it past the end (C# drives the loop with a
-  wider counter from `tables.rangeWideType`; PHP stops once a 64-bit counter overflows to a float). Every other statement
+  wider counter from `tables.rangeWideType`; PHP stops once a 64-bit counter overflows to a float).
+  `SuperMemberSet` (P42 D11) renders `super.p = v`, a base property setter: `stmt.op`, `stmt.field`,
+  `stmt.superClass` (the class whose body holds the `super`), `{"emit": "stmt.target"}` (the `SuperMember`
+  read spelling) and `{"emit": "stmt.value"}`. The expression rules `SuperCall` / `SuperMember` render
+  `super.m(…)` / `super.p` with the `MethodCall` / `Member` paths plus `node.superClass`. Every other statement
   (let/assign/if/while/return/throw/use/break/continue/yield) is the shared engine walking your
   spec data: `blockStyle`, `stmtEnd`, `throwKeyword`, `rethrow`, and the `localDecl`/`yield` tables.
 - **Declaration rules** (decl flavor): `Program` (paths on `module.…` — `module.enums`,
@@ -522,6 +576,15 @@ never uses `Option` or `std.io` emits neither. Every declaration context exposes
 are module-local, never public API), PHP wraps prelude functions in
 `if (!function_exists(__NAMESPACE__.'\\name'))` — namespace-qualified, because an unqualified guard
 silently binds a same-named *global* function instead.
+
+**Std module files (P42 D21).** On a target that declares `preludePerFile`, only the core prelude
+(`std.core`: `Option`, the wrap and parse helpers) stays in every file. Each other std module with
+emitted declarations (`std.io`, the `std.strings` guards, …) is written once per output directory as
+its own file, `__polyglot_std_<module>` (dots become `_`: `__polyglot_std_io`), beside the entry, and
+files that use it import it through `module.imports` like a user module. Its declarations are not
+prelude (`decl.isPrelude` is `"false"`, so TS exports them). A function context also exposes
+**`decl.isStd`**: two output directories each hold a copy, and both can be loaded into one process, so
+PHP guards a std function with `function_exists` exactly as it guards a prelude one.
 
 ## 5. Validation and refusals
 

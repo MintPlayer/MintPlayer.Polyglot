@@ -219,6 +219,16 @@ struct BackendSpec {
     // arbitrary-precision target (Python), bitwise re-narrowing + BigInt.asIntN/asUintN on JS, a cast-back
     // on C# (whose sub-32 arithmetic promotes to int). A width with no row emits unwrapped.
     std::unordered_map<std::string, std::string> wrapInt;
+    // P42 R7: a CHECKED integer type's range check (ast.hpp kCheckedIntTypes), in place of a wrapInt row: `$x` = the
+    // expression, and the template throws the overflow error outside the type's range. `{"fn":"wrap"}` applies it,
+    // since wrap means "bring the value into its type's domain": by masking for a wrapping type, by checking for a
+    // checked one. `preludeKeys` (the manifest's "requires") are the preludes the template calls. Every checked type
+    // must have one (backend.cpp).
+    struct CheckInt {
+        std::string tmpl;
+        std::vector<std::string> preludeKeys;
+    };
+    std::unordered_map<std::string, CheckInt> checkInt;
 
     // P40 A1: how the target spells a literal, per named context (`string`, `interp`, `char`). The Core decides
     // only WHICH characters need an escape (`unicode::mustEscape`, fixed and language-agnostic, plus the

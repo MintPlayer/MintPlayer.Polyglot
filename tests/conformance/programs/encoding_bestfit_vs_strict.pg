@@ -1,0 +1,47 @@
+// P42 slice 3 (T2.7): best-fit (the default) against `withReplacementFallback()` on encode. A surrogate pair is
+// "??" on a code page either way, a lone surrogate '?'; best-fit maps A-macron to 'A' and o-double-acute to 'o'
+// where the replacement encoder writes '?'; 932 best-fits the yen sign to 5C. UTF-8 has no best-fit: a lone
+// surrogate is EF BF BD under both. The copy keeps its code page.
+// The .expected golden is written from native .NET 10 by scripts/gen-encoding-tables.ps1.
+
+import "std.io"
+import "std.strings"
+import { Bytes } from "std.binary"
+import { Encoding } from "std.encoding"
+import { cp1252 } from "std.encoding.cp1252"
+import { cp932 } from "std.encoding.cp932"
+
+fn hexBytes(b: Bytes): string {
+  var s = ""
+  for i in 0..b.length {
+    if i > 0 {
+      s = s + " "
+    }
+    s = s + b[i].toHex(2)
+  }
+  return s
+}
+
+fn main() {
+  let smile = "\u{1F600}"
+  let hi = smile.substring(0, 1)
+  let lo = smile.substring(1, 2)
+  let w = cp1252()
+  let wStrict = w.withReplacementFallback()
+  let j = cp932()
+  let jStrict = j.withReplacementFallback()
+  let mixed = "\u{100}\u{E9}\u{2026}\u{151}"
+  print("1252 astral bf=" + hexBytes(w.encode("A" + smile + "B")))
+  print("1252 astral strict=" + hexBytes(wStrict.encode("A" + smile + "B")))
+  print("1252 lone bf=" + hexBytes(w.encode("A" + hi + "B")))
+  print("1252 lone strict=" + hexBytes(wStrict.encode("A" + hi + "B")))
+  print("1252 lone low bf=" + hexBytes(w.encode(lo + "B")))
+  print("1252 mixed bf=" + hexBytes(w.encode(mixed)))
+  print("1252 mixed strict=" + hexBytes(wStrict.encode(mixed)))
+  print("932 astral bf=" + hexBytes(j.encode("A" + smile + "B")))
+  print("932 astral strict=" + hexBytes(jStrict.encode("A" + smile + "B")))
+  print("932 yen bf=" + hexBytes(j.encode("\u{A5}")))
+  print("932 yen strict=" + hexBytes(jStrict.encode("\u{A5}")))
+  print("utf8 strict lone=" + hexBytes(Encoding.utf8().withReplacementFallback().encode("A" + hi)))
+  print("strict codePage=${wStrict.codePage}")
+}

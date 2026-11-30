@@ -1,0 +1,8 @@
+// REFUSED (P42 R4): `super.m()` where the base declares `m` abstract — there is no base body to run (C# CS0205).
+abstract class Shape {
+  abstract fn area(): f64
+}
+
+class Square : Shape {
+  override fn area(): f64 => super.area() + 1.0
+}

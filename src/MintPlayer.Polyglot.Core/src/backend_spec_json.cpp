@@ -1,7 +1,10 @@
 #include "mintplayer/polyglot/backend_spec_json.hpp"
 
 #include <algorithm>
+#include <string>
+#include <vector>
 
+#include "mintplayer/polyglot/ast.hpp"     // isCheckedIntName: spec.checkInt keys are checked integer types
 #include "mintplayer/polyglot/backend.hpp" // kPluginSchemaVersion: a missing required key names the schema
 #include "mintplayer/polyglot/json.hpp"
 
@@ -17,6 +20,23 @@ constexpr const char* kBlockColon  = "colonIndent";
 void loadStringMap(const json::Value& obj, std::unordered_map<std::string, std::string>& out) {
     for (const auto& kv : obj.members)
         if (kv.second.kind == json::Value::Kind::String) out[kv.first] = kv.second.asString();
+}
+
+// P42 D21: the first identifier in `text` that is in the Core's generated space — `_pg_` followed by a name holding a
+// double underscore (`_pg_string__charAt`, the free function of a std/library bodied extension or static) — or "".
+// Purely lexical (identifier characters are [A-Za-z0-9_] on every target), so it stays language-agnostic.
+std::string coreGeneratedNameIn(const std::string& text) {
+    auto ident = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    };
+    for (std::size_t i = text.find("_pg_"); i != std::string::npos; i = text.find("_pg_", i + 1)) {
+        if (i > 0 && ident(text[i - 1])) continue; // inside a longer identifier (`__pg_t1`, `x_pg_y`)
+        std::size_t j = i + 4;
+        while (j < text.size() && ident(text[j])) ++j;
+        const std::string id = text.substr(i, j - i);
+        if (id.find("__", 3) != std::string::npos) return id;
+    }
+    return {};
 }
 } // namespace
 
@@ -49,6 +69,19 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
     loadStringMap(doc["binaryOp"], r.spec.binaryOp);
     loadStringMap(doc["wrapInt"], r.spec.wrapInt);
     loadStringMap(doc["preludes"], r.spec.preludes);
+    // P42 D21: a std module's file exports its guards by those generated names and the files using them import them
+    // beside their own preludes, so a prelude helper of that shape would silently replace one (Python rebinds the
+    // name; PHP's function_exists guard keeps whichever loads first). A plugin's helpers are `_pg_<name>`, no `__`.
+    {
+        std::vector<std::string> ids;
+        for (const auto& kv : r.spec.preludes) ids.push_back(kv.first);
+        std::sort(ids.begin(), ids.end()); // deterministic error order
+        for (const auto& id : ids)
+            if (const std::string hit = coreGeneratedNameIn(r.spec.preludes[id]); !hit.empty())
+                r.errors.push_back("backend spec: prelude '" + id + "' spells '" + hit +
+                                   "', a name of the shape the compiler generates (`_pg_<Owner>__<member>`); name the "
+                                   "helper without a double underscore");
+    }
     { // review r5: prelude -> the preludes it needs; every name must be a declared prelude (anti-silent-drop)
         const json::Value& pr = doc["preludeRequires"];
         if (pr.kind == json::Value::Kind::Object) {
@@ -68,6 +101,45 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
             }
         } else if (pr.kind != json::Value::Kind::Null) {
             r.errors.push_back("backend spec: preludeRequires must be an object of prelude -> [prelude, ...]");
+        }
+    }
+    { // P42 R7: checked type -> {"template": "...$x...", "requires": [prelude, ...]}
+        const json::Value& ck = doc["checkInt"];
+        if (ck.kind == json::Value::Kind::Object) {
+            for (const auto& [k, v] : ck.members) {
+                if (!isCheckedIntName(k)) {
+                    r.errors.push_back("backend spec: checkInt names '" + k + "', which is not a checked integer type");
+                    continue;
+                }
+                if (r.spec.wrapInt.count(k))
+                    r.errors.push_back("backend spec: '" + k + "' has both a wrapInt row and a checkInt entry; a checked "
+                                       "type is checked, never wrapped");
+                const bool isObject = v.kind == json::Value::Kind::Object;
+                if (!isObject || v["template"].kind != json::Value::Kind::String ||
+                    v["template"].asString().find("$x") == std::string::npos) {
+                    r.errors.push_back("backend spec: checkInt['" + k + "'] must be an object whose 'template' is a "
+                                       "string holding '$x'");
+                    continue;
+                }
+                BackendSpec::CheckInt entry;
+                entry.tmpl = v["template"].asString();
+                const json::Value& req = v["requires"];
+                if (req.kind == json::Value::Kind::Array) {
+                    for (const auto& d : req.items()) {
+                        if (d.kind != json::Value::Kind::String)
+                            r.errors.push_back("backend spec: checkInt['" + k + "'].requires must hold prelude names (strings)");
+                        else if (!r.spec.preludes.count(d.asString()))
+                            r.errors.push_back("backend spec: checkInt['" + k + "'].requires names '" + d.asString() +
+                                               "', which is not a declared prelude");
+                        else entry.preludeKeys.push_back(d.asString());
+                    }
+                } else if (req.kind != json::Value::Kind::Null) {
+                    r.errors.push_back("backend spec: checkInt['" + k + "'].requires must be an array of prelude names");
+                }
+                r.spec.checkInt[k] = std::move(entry);
+            }
+        } else if (ck.kind != json::Value::Kind::Null) {
+            r.errors.push_back("backend spec: checkInt must be an object of checked type -> {template, requires}");
         }
     }
 
@@ -459,6 +531,21 @@ std::string backendSpecToJson(const BackendSpec& spec) {
            ",\"intSuffix\":" + mapJson(spec.intSuffix) +
            ",\"binaryOp\":" + mapJson(spec.binaryOp) +
            ",\"wrapInt\":" + mapJson(spec.wrapInt) +
+           [&] { // P42 R7: deterministic serialization of checkInt (omitted when empty)
+               if (spec.checkInt.empty()) return std::string();
+               std::vector<std::string> ks;
+               for (const auto& [k, v] : spec.checkInt) ks.push_back(k);
+               std::sort(ks.begin(), ks.end());
+               std::string o = ",\"checkInt\":{";
+               for (std::size_t i = 0; i < ks.size(); ++i) {
+                   const auto& c = spec.checkInt.at(ks[i]);
+                   o += (i ? "," : "") + json::quote(ks[i]) + ":{\"template\":" + json::quote(c.tmpl) + ",\"requires\":[";
+                   for (std::size_t j = 0; j < c.preludeKeys.size(); ++j)
+                       o += (j ? "," : "") + json::quote(c.preludeKeys[j]);
+                   o += "]}";
+               }
+               return o + "}";
+           }() +
            ",\"preludes\":" + mapJson(spec.preludes) +
            [&] { // review r5: deterministic serialization of preludeRequires (omitted when empty)
                if (spec.preludeRequires.empty()) return std::string();

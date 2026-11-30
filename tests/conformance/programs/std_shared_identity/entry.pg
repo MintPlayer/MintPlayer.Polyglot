@@ -1,0 +1,24 @@
+// P42 D21 (T9.1): a std class has ONE runtime identity across a program's modules. A BinaryReader made in a.pg
+// passes `is BinaryReader` in b.pg and here — on TS/Python/PHP that holds only because every module imports the
+// class from the one shared `__polyglot_std_binary` file instead of carrying its own copy (two copies are two
+// classes, and `instanceof`/`isinstance` would say false). The slice-3 case: an Encoding made by a generated
+// code-page module (std.encoding.cp1252) is the same `Encoding` class b.pg and this module import.
+import { BinaryReader } from "std.binary"
+import { Encoding } from "std.encoding"
+import { makeReader, makeEncoding } from "./a"
+import { describe, describeEncoding } from "./b"
+
+fn main() {
+  let r = makeReader(3)
+  print(describe(r))                  // reader of 3
+  print(r is BinaryReader)            // true
+  let none: BinaryReader? = null
+  print(describe(none))               // not a reader
+  print(none is BinaryReader)         // false
+  let back = r as BinaryReader
+  print(back?.remaining ?? -1)        // 3
+  let enc = makeEncoding()
+  print(describeEncoding(enc))        // encoding 1252
+  print(enc is Encoding)              // true
+  print(describeEncoding(null))       // not an encoding
+}

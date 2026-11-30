@@ -1,0 +1,17 @@
+// S1c: a FREE generic function; is U inferred from the lambda's return type?
+import { List } from "std.collections"
+import "std.strings"
+
+fn mapTo<T, U>(xs: List<T>, f: (T) => U): List<U> {
+  var r: List<U> = []
+  for x in xs { r.add(f(x)) }
+  return r
+}
+
+fn main() {
+  var xs: List<i32> = [1, 2, 3]
+  let ys = mapTo(xs, (x) => "${x}!")
+  for y in ys { print(y) }            // 1! 2! 3!
+  let zs = mapTo(xs, (x) => (i64)x * 10)
+  print(zs[2])                        // 30
+}

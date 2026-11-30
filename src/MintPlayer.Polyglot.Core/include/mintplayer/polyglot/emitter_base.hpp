@@ -282,6 +282,9 @@ private:
     std::vector<std::size_t> deferInit_;
     std::vector<std::size_t> ifaceBases_;                // base indices the predicate calls interfaces
     int extBase_ = -1;                                   // the last non-interface base index (-1 = none)
+    // P42: the hoisted-def lists (ClassField::hoisted, Class::superHoisted) the rule has emitted — an initializer
+    // whose list is non-empty and was not emitted first is an internal error, never an empty lambda.
+    mutable std::unordered_set<const void*> hoistedEmitted_;
 };
 
 // Shared decl context for one top-level function or extension (both are ir::Function): name/flag/param
@@ -325,9 +328,11 @@ public:
     void requirePrelude(const std::string& key) const override; // r6 #10: forwards to the hooks
     std::string renderType(const std::string& path) const override;
     std::string emitChild(const std::string& path, const std::string& side) const override;
+    const std::vector<ir::StmtPtr>* stmtList(const std::string& path) const override; // P42: a global's hoisted defs
     std::unique_ptr<IrDeclCtx> memberCtx(const std::string& path, std::size_t index) const override;
 
 private:
+    mutable std::unordered_set<const void*> hoistedEmitted_; // P42: see ClassDeclCtx::hoistedEmitted_
     const ir::Module& m_;
     const DeclHooks& hooks_;
     EmitFn emit_;

@@ -1,0 +1,7 @@
+// S3d: List.count called with an argument, no extension declared.
+import { List } from "std.collections"
+
+fn main() {
+  var xs: List<i32> = [1, 2, 3]
+  print(xs.count(5))
+}

@@ -1,0 +1,15 @@
+6
+thickness [39] get/set Real 0.25
+flags [70] get/set Int 4
+hidden [60] get/set Flag false
+layer [8] get/set Text 0
+start [10,20,30] get/set Pt 1,2.5
+handle [5] get Text 1F
+thickness = Real 1.5
+flags = Int 7
+hidden = Flag true
+layer = Text Walls
+start = Pt 9.5,-4
+handle = Text 1F
+Line.thickness: the value is not a DxfValue.Real
+1.5

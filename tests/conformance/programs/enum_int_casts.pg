@@ -1,0 +1,62 @@
+// P42 D22: an enum is i32 underneath. A cast converts between an enum and an integer in both directions and
+// in both spellings (`(Color)n`, `Color(n)`); a width change goes through i32; an undeclared value survives a
+// round-trip and reaches `_`; `isDefined` tells the declared values apart. Enum values are never printed
+// directly (C# prints the case name): they go through `(i32)` first.
+import "std.io"
+
+enum Color { Red = 1, Green = 2, Blue = 4 }
+
+enum Temp {
+  Cold = -10,
+  Mild,          // continues from the previous value: -9
+  Hot = 30,
+}
+
+fn rank(c: Color): i32 => match c {
+  Red => 10,
+  Green => 20,
+  Blue => 40,
+  _ => 99,
+}
+
+fn sign(t: Temp): i32 => match t {
+  Cold => -1,
+  Mild => 0,
+  Hot => 1,
+  _ => 9,
+}
+
+fn main() {
+  print((i32)Color.Blue)                  // 4
+  let four = 4
+  print((Color)four == Color.Blue)        // true
+  print(Color(four) == Color.Blue)        // true: the call spelling, like i32(x)
+  print(rank((Color)four))                // 40
+  let raw = 0x1202
+  print((i32)(Color)(raw & 0xFF))         // 2: `(Color)(…)` is the call spelling too
+  let odd = (Color)99
+  print((i32)odd)                         // 99: an undeclared value round-trips
+  print(rank(odd))                        // 99: and reaches `_`
+  print(Color.isDefined(four))            // true
+  print(Color.isDefined(99))              // false
+  print(Color.isDefined(0))               // false
+  let small = (u8)2
+  print(Color.isDefined(small))           // true: a narrower integer widens into i32
+
+  let big: i64 = 4
+  print((Color)big == Color.Blue)         // true: an i64 narrows through i32
+  let wide = (u32)2
+  print((Color)wide == Color.Green)       // true
+  let e = Color.Blue
+  let b = (u8)e
+  print(b)                                // 4
+  print((i64)e == big)                    // true
+  print((i32)e + 1)                       // 5
+
+  print((i32)Temp.Cold)                   // -10
+  print((i32)Temp.Mild)                   // -9
+  print(sign((Temp)(-9)))                 // 0
+  print(sign(Temp(30)))                   // 1
+  print(Temp.isDefined(-10))              // true
+  print(Temp.isDefined(-8))               // false
+}

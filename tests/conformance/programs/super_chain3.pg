@@ -1,0 +1,29 @@
+// P42 R4 (T4.2): A > B > C, each override calling `super.m()`. B does not override `n`, so C's `super.n()` reaches
+// A's body — the lookup starts at the direct base and walks up (Python's two-argument `super(C, self)` follows
+// the MRO from B; C# `base.n()` and PHP `parent::n()` resolve B's inherited member).
+import "std.io"
+
+open class A {
+  open fn m(): string => "A"
+  open fn n(): string => "nA"
+}
+
+open class B : A {
+  override fn m(): string => "B<" + super.m() + ">"
+}
+
+class C : B {
+  override fn m(): string => "C<" + super.m() + ">"
+  override fn n(): string => "C(" + super.n() + ")"
+}
+
+fn main() {
+  let c = C()
+  print(c.m())
+  print(c.n())
+  let b: A = B()
+  print(b.m())
+  print(b.n())
+  let viaBase: A = c
+  print(viaBase.m())
+}

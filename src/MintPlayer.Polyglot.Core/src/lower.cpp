@@ -1,8 +1,10 @@
 #include "mintplayer/polyglot/lower.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cctype>
 #include <functional>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -17,12 +19,12 @@ namespace {
 // Strip a numeric literal's width suffix (`100u8`, `0i64`, `1.5f32`) — the type rides on the expr; the
 // backends re-add a target-appropriate suffix (C# `L`/`UL`, TS BigInt `n`) from that type.
 bool isPrimitiveTypeName(const std::string& n) {
-    return n == "i8" || n == "i16" || n == "i32" || n == "i64" || n == "u8" || n == "u16" || n == "u32" ||
+    return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" || n == "u8" || n == "u16" || n == "u32" ||
            n == "u64" || n == "f32" || n == "f64" || n == "bool" || n == "char" || n == "string";
 }
 
 std::string stripNumericSuffix(const std::string& text) {
-    static const char* intSfx[] = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"};
+    static const char* intSfx[] = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64"};
     static const char* fltSfx[] = {"f32", "f64", "f", "d"};
     auto strip = [&](const char* const* sfx, std::size_t count) -> std::string {
         for (std::size_t i = 0; i < count; ++i) {
@@ -113,19 +115,54 @@ public:
                 unionCases_[u.name].insert(c.name);
                 for (const auto& f : c.params) caseFields_[c.name].push_back(f.name);
             }
-        for (const auto& e : unit.extensions) { extensions_[e.receiver.name].insert(e.name); extParams_[e.receiver.name + "." + e.name] = &e.params; }
+        for (const auto& e : unit.extensions) extParams_[extensionKey(e)] = &e.params; // P42 slice 6: the key (ast.hpp)
         for (const auto& r : unit.records) recordParams_[r.name] = &r.fields; // review r5 #11: omitted positional defaults
         // P40 B3: a std (prelude) extension written in .pg — a guard over unchecked primitives — is emitted
-        // under the reserved name `_pg_<name>`. On the targets where an extension is a free function
-        // (TS/Python/PHP) its plain name (`contains`, `split`, …) would share the user's function namespace
-        // and silently shadow a user `fn contains`; the `_pg_` prefix is refused in user code, so it cannot.
+        // under a reserved `_pg_` name. On the targets where an extension is a free function (TS/Python/PHP)
+        // its plain name (`contains`, `split`, …) would share the user's function namespace and silently shadow
+        // a user `fn contains`; the `_pg_` prefix is refused in user code, so it cannot.
         // P40 review B10: and it is lowered as a plain prelude FREE function whose first parameter is the
-        // receiver (`s.charAt(1)` -> `_pg_charAt(s, 1)`), not as an extension: on C# an extension is a `this`
-        // method that every assembly granted InternalsVisibleTo saw on `string`. An internal guard is not API.
+        // receiver (`s.charAt(1)` -> `_pg_string__charAt(s, 1)`), not as an extension: on C# an extension is a
+        // `this` method that every assembly granted InternalsVisibleTo saw on `string`. An internal guard is not API.
+        // P42 D21: the name is `_pg_<Receiver>__<name>`, the shape a .pg-bodied extern static has too
+        // (`_pg_<Type>__<name>`, below). It is a function of the declaration alone, never of what else the unit
+        // holds, so a std module's shared file has the same bytes whichever root writes it, and same-named guards
+        // on two receivers (`i32.toHex`, `i64.toHex`) stay two functions. They used to share `_pg_toHex`: one
+        // file defines it twice, or two std files export it, and a file importing both binds one of them (TS
+        // refuses the duplicate import; Python rebinds the name silently; PHP's function_exists keeps the first).
+        // The double underscore keeps these names apart from the target plugins' own prelude helpers, which are
+        // `_pg_<name>` without one (`_pg_u16_has`, the Python/PHP UTF-16 `contains`, would otherwise be what a
+        // library's `u16.has` emits as); the plugin loader refuses a prelude that spells one (backend_spec_json),
+        // and user code can declare neither shape. Two declarations that still meet on one name (a static and an
+        // extension of one member, or names that themselves hold `__`) are refused here, never emitted. Compared
+        // ASCII case-folded: PHP function names are case-insensitive, so `String.charAt` beside `string.charAt` would
+        // meet there, and a library compiles for every target.
+        // folded emitted name -> {the declaration that claimed it, the name as emitted}
+        std::map<std::string, std::pair<std::string, std::string>> freeNameOwner;
+        auto claimFreeName = [&](const std::string& emitted, const std::string& owner, const SourcePos& pos) {
+            std::string folded = emitted;
+            for (char& ch : folded)
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            auto [it, fresh] = freeNameOwner.emplace(folded, std::make_pair(owner, emitted));
+            if (fresh || it->second.first == owner) return;
+            const std::string& prior = it->second.second;
+            failures_.push_back({pos, "", owner + " and " + it->second.first +
+                                              (prior == emitted ? " would both be emitted as the function '" + emitted + "'"
+                                                                : " would be emitted as the functions '" + emitted +
+                                                                      "' and '" + prior +
+                                                                      "', which differ only in case (PHP function names "
+                                                                      "are case-insensitive)") +
+                                              "; rename one of them"});
+        };
+        // P42 slice 6: a specialization's receiver part is its spelling as an identifier (`List<i32>.sum` ->
+        // `_pg_List_i32__sum`), so the per-type specializations of one name stay apart.
         for (const auto& e : unit.extensions)
             if (e.bindings.empty() && ir::isPreludeOrigin(e.originModule) && (!e.body.empty() || e.exprBody)) {
-                extEmitName_[e.receiver.name + "." + e.name] = "_pg_" + e.name;
-                freeFns_.insert("_pg_" + e.name);
+                const std::string key = extensionKey(e);
+                const std::string fn = "_pg_" + extensionKeyIdent(key) + "__" + e.name;
+                claimFreeName(fn, "the extension '" + key + "'", e.pos);
+                extEmitName_[key] = fn;
+                freeFns_.insert(fn);
             }
         // P40 review r6 (part 2): where an extension is a free function in the module scope (TS/Python/PHP), a user
         // extension whose name is also another extension's (`i32.twice` and `string.twice`) or a top-level
@@ -137,7 +174,7 @@ public:
             std::unordered_map<std::string, int> extCount;
             std::unordered_set<std::string> taken;
             for (const auto& e : unit.extensions)
-                if (e.bindings.empty() && !extEmitName_.count(e.receiver.name + "." + e.name)) ++extCount[e.name];
+                if (e.bindings.empty() && !extEmitName_.count(extensionKey(e))) ++extCount[e.name];
             for (const auto& f : unit.functions) taken.insert(f.name);
             for (const auto& v : unit.values) taken.insert(v.name);
             for (const auto& c : unit.classes) taken.insert(c.name);
@@ -146,38 +183,60 @@ public:
             for (const auto& en : unit.enums) taken.insert(en.name);
             for (const auto& u : unit.unions) { taken.insert(u.name); for (const auto& c : u.cases) taken.insert(c.name); }
             for (const auto& e : unit.extensions) {
-                const std::string key = e.receiver.name + "." + e.name;
+                const std::string key = extensionKey(e);
                 if (!e.bindings.empty() || extEmitName_.count(key)) continue;
-                if (extCount[e.name] > 1 || taken.count(e.name)) extFreeName_[key] = e.name + "$" + e.receiver.name;
+                if (extCount[e.name] > 1 || taken.count(e.name)) {
+                    // P42 slice 6 (PR #84 review): the spelling ident is not injective (`List<A_B>` and `List<A<B>>`
+                    // are both `List_A_B`), so two specializations can meet on one free name: a duplicate on TS, a
+                    // silent rebinding on Python. They are claimed like the std guards, and a collision is refused.
+                    const std::string fn = e.name + "$" + extensionKeyIdent(key);
+                    claimFreeName(fn, "the extension '" + key + "'", e.pos);
+                    extFreeName_[key] = fn;
+                }
             }
         }
         // P40 B3: an `extern class` static with a .pg body (std `string.fromCodePoint`, a guard) is emitted as a
-        // prelude free function `_pg_<Type>_<name>`; `Type.name(args)` calls it.
+        // prelude free function `_pg_<Type>__<name>`; `Type.name(args)` calls it.
+        // P42 slice 2: an INSTANCE method with a .pg body (std `Bytes.copyTo`, a range guard over an unchecked bound
+        // primitive) is emitted the same way, with the receiver as a leading `self` parameter, like a std extension
+        // guard: the native type has no class to hold the method, and the check is written once, not per target.
+        // Unlike an extension it is a member of the type, so a caller that can name the type can call it.
         for (const auto& c : unit.classes) {
             if (!c.isExtern) continue;
             for (const auto& mem : c.members) {
                 if (mem.kind != MemberKind::Method || !mem.bindings.empty() || mem.body.empty()) continue; // block bodies (free fns emit blocks)
                 bool isStatic = false;
                 for (const auto& mod : mem.modifiers) if (mod == "static") isStatic = true;
-                if (!isStatic) continue;
-                const std::string fn = "_pg_" + c.name + "_" + mem.name;
-                staticRedirect_[c.name + "." + mem.name] = fn;
+                const std::string fn = "_pg_" + c.name + "__" + mem.name;
+                claimFreeName(fn, std::string(isStatic ? "the static '" : "the method '") + c.name + "." + mem.name + "'",
+                              mem.namePos.fileId != 0 ? mem.namePos : mem.pos);
+                if (isStatic) staticRedirect_[c.name + "." + mem.name] = fn;
+                else instanceRedirect_[c.name + "." + mem.name] = {fn, &mem.params};
                 freeFns_.insert(fn);
             }
         }
         for (const auto& fn : unit.functions) freeFns_.insert(fn.name); // top-level fns -> C# qualifies as Program.fn
         // Per-target FFI bindings on std types (e.g. List.add): keyed "Type.member" so a call/access on a
         // receiver of that type lowers to a substituted template instead of a member call.
+        // A bound `operator fn get`/`set` (an extern class's indexer) is ALSO keyed apart, in indexerBindings_: the
+        // `recv[i]` paths must find the indexer, never an ordinary method that happens to be named `get` or `set`
+        // (`Map.get`), which shares its "Type.member" key here.
         for (const auto& c : unit.classes)
             for (const auto& mem : c.members)
-                if (!mem.bindings.empty()) bindings_[c.name + "." + mem.name] = {&mem.bindings, &mem.params};
+                if (!mem.bindings.empty()) {
+                    bindings_[c.name + "." + mem.name] = {&mem.bindings, &mem.params};
+                    if (mem.kind == MemberKind::Operator) indexerBindings_[c.name + "." + mem.name] = {&mem.bindings, &mem.params};
+                }
         for (const auto& r : unit.records)
             for (const auto& mem : r.members)
-                if (!mem.bindings.empty()) bindings_[r.name + "." + mem.name] = {&mem.bindings, &mem.params};
+                if (!mem.bindings.empty()) {
+                    bindings_[r.name + "." + mem.name] = {&mem.bindings, &mem.params};
+                    if (mem.kind == MemberKind::Operator) indexerBindings_[r.name + "." + mem.name] = {&mem.bindings, &mem.params};
+                }
         // A bound extension method (`extension fn string.toUpper() { actual… }`): a method on an existing
         // type — keyed like any member binding, so a call `s.toUpper()` lowers to the substituted template.
         for (const auto& e : unit.extensions)
-            if (!e.bindings.empty()) bindings_[e.receiver.name + "." + e.name] = {&e.bindings, &e.params};
+            if (!e.bindings.empty()) bindings_[extensionKey(e)] = {&e.bindings, &e.params};
         // Bound constructors on an `extern class` (its `init` has binding arms): `Type(args)` lowers to a
         // substituted ctor template instead of a plain `new Type(...)`.
         for (const auto& c : unit.classes)
@@ -287,11 +346,14 @@ public:
                 }
                 return out + "\"";
             }
-            case ExprKind::Unary:
-                return "-" + (v.lhs ? constAttrText(*v.lhs) : std::string());
+            case ExprKind::Unary: // `-5`, or P42 D22's `~Flags.A` (every target spells `~` on an integer)
+                return v.text + (v.lhs ? constAttrText(*v.lhs) : std::string());
             case ExprKind::Member: // enum member — the plugin's enumMemberOp spells the accessor
                 if (v.lhs) return v.lhs->text + spell_.enumMemberOp + v.text;
                 return "";
+            case ExprKind::Binary: // P42 D22: an enum flag combination; `| & ^` are spelled alike on every target
+                return "(" + (v.lhs ? constAttrText(*v.lhs) : std::string()) + " " + v.text + " " +
+                       (v.rhs ? constAttrText(*v.rhs) : std::string()) + ")";
             case ExprKind::ListLit: { // array of consts — the plugin's constArray delimiters
                 std::string items;
                 for (const auto& el : v.args) {
@@ -328,9 +390,84 @@ public:
             // parameter's (sema-checked, literal) default is filled in here — `$1` of `indexOf(n, from = 0)`.
             if (entry.params) appendDefaults(*entry.params, args->size(), b->args);
         }
-        for (const auto& arm : arms)
-            if (arm.target == target_) { b->tmpl = arm.code; b->preludeKeys = arm.preludeKeys; }
+        std::vector<const Expr*> ast{recv};
+        if (args) for (const auto& a : *args) ast.push_back(a.get());
+        pickArm(*b, arms, ast);
         return b;
+    }
+
+    // P42: may this LOWERED operand be spelled twice in a template? A local or temp, `this`, a literal, or a
+    // plain field chain over those reads the same value twice and costs nothing to re-read. A call, a getter,
+    // a `?.` read, a bound member or anything computed is not.
+    static bool irRereadable(const ir::Expr& e) {
+        switch (e.kind) {
+            case ir::ExprKind::Var: case ir::ExprKind::This: case ir::ExprKind::Int: case ir::ExprKind::Float:
+            case ir::ExprKind::Bool: case ir::ExprKind::Char: case ir::ExprKind::Str: case ir::ExprKind::Null:
+                return true;
+            case ir::ExprKind::Member: {
+                const auto& m = static_cast<const ir::Member&>(e);
+                if (m.isProperty || m.nullSafe) return false;
+                return m.object ? irRereadable(*m.object) : m.staticField;
+            }
+            default:
+                return false;
+        }
+    }
+
+    // The ACTIVE target's arm onto a bound node: its `simple` template when it has one and every placeholder
+    // that template names more than once may be read twice, else its template. Read twice means rereadable (so
+    // no operand is evaluated twice) and, by `repeatOk(slot)` (slot 0 = `$this`, slot 1 + i = `$i`), unchanged by
+    // any other operand: the template runs its operands between the two reads (`($this[$0] = $1, ($0 >>> 0) <
+    // $this.length || …)` reads `$0` again after `$1`).
+    static void pickArm(ir::Bound& b, const std::vector<TargetBinding>& arms, const std::string& target,
+                        const std::function<bool(std::size_t)>& repeatOk) {
+        for (const auto& arm : arms) {
+            if (arm.target != target) continue;
+            b.tmpl = arm.code;
+            b.preludeKeys = arm.preludeKeys;
+            if (arm.simpleCode.empty()) continue;
+            const std::string& s = arm.simpleCode;
+            bool ok = true;
+            auto count = [&](const std::string& ph) {
+                std::size_t n = 0;
+                for (std::size_t at = s.find(ph); at != std::string::npos; at = s.find(ph, at + ph.size())) ++n;
+                return n;
+            };
+            if (count("$this") > 1 && (!b.receiver || !irRereadable(*b.receiver) || !repeatOk(0))) ok = false;
+            for (std::size_t i = 0; ok && i < 10; ++i)
+                if (count("$" + std::to_string(i)) > 1 &&
+                    (i >= b.args.size() || !irRereadable(*b.args[i]) || !repeatOk(i + 1)))
+                    ok = false;
+            if (ok) b.tmpl = s;
+        }
+    }
+    // P42 slice 2 review: `ast` holds the operands' source expressions in slot order (the receiver first, null
+    // when there is none; a default lowering filled in has no slot and is a literal). When any operand may run
+    // code, the operands a `simple` template reads twice must be ones no code can change (`repeatSafe`);
+    // otherwise the second read could see a different receiver or index from the first, and the template's
+    // check would test a slot other than the one it used. The helper form evaluates each operand once.
+    void pickArm(ir::Bound& b, const std::vector<TargetBinding>& arms, const std::vector<const Expr*>& ast) const {
+        bool anyImpure = false;
+        for (const Expr* p : ast)
+            if (p && !evalOnce_.count(p) && !rereadable(*p)) anyImpure = true;
+        pickArm(b, arms, target_, [&](std::size_t slot) {
+            return !anyImpure || slot >= ast.size() || !ast[slot] || repeatSafe(*ast[slot]);
+        });
+    }
+    // Can no operand's code change this one between two reads? A literal, `this`, a type or enum name, a name
+    // no call can rebind (sema's `callStable`: a `let`, a parameter, a `var` no lambda assigns), or a part
+    // already evaluated once into a temp (evalOnce_).
+    bool repeatSafe(const Expr& p) const {
+        if (evalOnce_.count(&p)) return true;
+        switch (p.kind) {
+            case ExprKind::IntLit: case ExprKind::FloatLit: case ExprKind::CharLit: case ExprKind::StringLit:
+            case ExprKind::BoolLit: case ExprKind::NullLit: case ExprKind::This: case ExprKind::Super:
+                return true;
+            case ExprKind::Name:
+                return p.callStable || typeNames_.count(p.text) > 0 || enumCases_.count(p.text) > 0;
+            default:
+                return false;
+        }
     }
 
     ir::Module run(const CompilationUnit& unit) {
@@ -420,12 +557,13 @@ public:
             ir::Function f;
             f.pos = ext.pos; // P38: ExtensionDecl has no namePos (ast.hpp) — the decl start is the anchor
             f.name = ext.name;
-            const auto en = extEmitName_.find(ext.receiver.name + "." + ext.name);
+            const std::string extKey = extensionKey(ext);
+            const auto en = extEmitName_.find(extKey);
             const bool stdGuard = en != extEmitName_.end(); // P40 review B10: a plain free function, not an extension
             if (stdGuard) { f.name = en->second; f.mangledName = en->second; }
             // r6: a shared name — the free-function targets declare it under its own name (`decl.emitName`,
             // `decl.uniqueName`); `decl.name` stays the extension method's name
-            if (auto fr = extFreeName_.find(ext.receiver.name + "." + ext.name); fr != extFreeName_.end())
+            if (auto fr = extFreeName_.find(extKey); fr != extFreeName_.end())
                 f.mangledName = f.uniqueName = fr->second;
             f.isExtension = !stdGuard;
             f.generics = generics(ext.generics);
@@ -434,7 +572,11 @@ public:
             f.params.push_back({"self", ext.receiver}); // the receiver becomes the leading `self` parameter
             for (const auto& p : ext.params) f.params.push_back(irParam(p));
             inExtension_ = true; // inside the body, `this` denotes the receiver -> lower to `self`
-            if (ext.exprBody) { f.exprBodied = true; f.exprBody = expr(*ext.exprBody); }
+            // P42 slice 6: a std guard is a free function, and a free function emits a block (the parser gives a
+            // user `fn f() => e` a `return e` body), so an expression-bodied guard gets that body too: C# printed
+            // `sortWith`'s guard as an empty block (CS0161).
+            if (ext.exprBody && stdGuard) f.body.push_back(std::make_unique<ir::Return>(ext.exprBody->pos, expr(*ext.exprBody)));
+            else if (ext.exprBody) { f.exprBodied = true; f.exprBody = expr(*ext.exprBody); }
             else f.body = block(ext.body);
             inExtension_ = false;
             f.tempsUsed = endBody();
@@ -446,17 +588,37 @@ public:
         for (const auto& c : unit.classes) { // P40 B3: .pg-bodied extern statics -> prelude free functions
             if (!c.isExtern) continue;
             for (const auto& mem : c.members) {
-                auto rd = staticRedirect_.find(c.name + "." + mem.name);
-                if (rd == staticRedirect_.end()) continue;
+                const std::string key = c.name + "." + mem.name;
+                auto rd = staticRedirect_.find(key);
+                auto ird = instanceRedirect_.find(key); // P42 slice 2: .pg-bodied extern instance methods
+                if (rd == staticRedirect_.end() && ird == instanceRedirect_.end()) continue;
+                const bool instance = rd == staticRedirect_.end();
+                const std::string& fnName = instance ? ird->second.fn : rd->second;
                 ir::Function f;
                 f.pos = mem.namePos.fileId != 0 ? mem.namePos : mem.pos;
-                f.name = rd->second;
-                f.mangledName = rd->second;
+                f.name = fnName;
+                f.mangledName = fnName;
                 f.generics = generics(mem.generics);
                 f.returnType = mem.returnType;
                 beginBody(); // P41 D1
+                if (instance) { // the receiver leads, as in an extension; a generic class's parameters join the fn's
+                    std::vector<ir::GenericParam> own = generics(c.generics);
+                    f.generics.insert(f.generics.begin(), own.begin(), own.end());
+                    TypeRef self;
+                    self.kind = TypeRef::Kind::Named;
+                    self.name = c.name;
+                    for (const auto& g : own) {
+                        TypeRef a;
+                        a.kind = TypeRef::Kind::Named;
+                        a.name = g.name;
+                        self.args.push_back(std::move(a));
+                    }
+                    f.params.push_back({"self", std::move(self)});
+                }
                 for (const auto& p : mem.params) f.params.push_back(irParam(p));
+                inExtension_ = instance; // `this` denotes the receiver -> `self`
                 f.body = block(mem.body);
+                inExtension_ = false;
                 f.tempsUsed = endBody();
                 f.originModule = c.originModule;
                 f.globalRefs = scanGlobalRefs(moduleGlobals_, mem.params, mem.body, mem.exprBody.get());
@@ -575,15 +737,18 @@ private:
     bool inExtension_ = false;  // set while lowering an extension body, so `this` lowers to `self`
     bool inOperator_ = false;   // set while lowering a (non-indexer) operator body; stamps This.insideOperator
     bool inEqOperator_ = false; // set while lowering a user `eq` body; stamps This.insideEqOperator (P37 C5)
+    std::string curClass_;      // the class being lowered; stamps a `super` receiver's enclosingClass (P42 D11)
     std::unordered_set<std::string> moduleGlobals_; // top-level let/const names (PHP `global` fact)
-    std::unordered_map<std::string, std::unordered_set<std::string>> extensions_; // receiver type -> method names
     std::unordered_map<std::string, BindingEntry> bindings_; // "Type.member" -> FFI arms
+    std::unordered_map<std::string, BindingEntry> indexerBindings_; // "Type.get"/"Type.set" -> a bound `operator fn`'s arms
     std::unordered_map<std::string, BindingEntry> ctorBindings_; // "Type" -> ctor FFI arms
     std::unordered_map<std::string, const std::vector<Param>*> recordParams_; // record -> positional fields (defaults, r5 #11)
     std::unordered_map<std::string, const std::vector<Param>*> extParams_; // "Recv.method" -> extension params (defaults)
     std::unordered_map<std::string, std::string> extEmitName_;    // "Recv.method" -> emitted name (std .pg guards)
     std::unordered_map<std::string, std::string> extFreeName_;    // "Recv.method" -> free-function name (r6: a shared name)
     std::unordered_map<std::string, std::string> staticRedirect_; // "Type.member" -> prelude free fn (extern static with a body)
+    struct InstanceRedirect { std::string fn; const std::vector<Param>* params = nullptr; };
+    std::unordered_map<std::string, InstanceRedirect> instanceRedirect_; // "Type.member" -> free fn (extern instance method with a body)
     std::unordered_set<std::string> freeFns_;                                     // top-level function names
     std::unordered_set<std::string> typeNames_;
     std::unordered_set<std::string> recordNames_;                    // user records (structural `==`)
@@ -619,6 +784,12 @@ private:
         m.staticFieldInitIsLiteral = it->second.initIsLiteral;
     }
     std::unordered_map<std::string, std::unordered_set<std::string>> enumCases_;
+    // Does an operator on a value of this type route to a user operator member (P37 C)? Not for a scalar, and
+    // not for an enum (P42 D22): its `| & ^ ~`, comparisons and `|=` are the integer operators on every target —
+    // TS used to look `|` up in its opMethod table and emit `Color.bor(…)`.
+    bool routesUserOperators(const std::string& n) const {
+        return !isPrimitiveTypeName(n) && n != "unit" && !enumCases_.count(n);
+    }
     std::unordered_map<std::string, std::string> caseUnion_;                       // case -> union
     std::unordered_map<std::string, std::vector<std::string>> caseFields_;         // case -> field names
     std::unordered_map<std::string, std::unordered_set<std::string>> unionCases_;  // union -> case names
@@ -631,6 +802,34 @@ private:
         if (auto b = bases_.find(typeName); b != bases_.end())
             for (const auto& base : b->second)
                 if (auto r = findBinding(base, member)) return r;
+        return nullptr;
+    }
+    // Is `member` a computed property of `typeName` or of one of its bases? P42 slice 5: an inherited getter read
+    // through a subclass receiver (or through `super`, whose type is the base) is a property access too — PHP
+    // calls it `recv->p()`; keyed by the declaring type alone, `sub.p` read as a missing field there.
+    bool isPropertyOf(const std::string& typeName, const std::string& member) const {
+        if (auto pit = propertyMembers_.find(typeName); pit != propertyMembers_.end() && pit->second.count(member))
+            return true;
+        if (auto b = bases_.find(typeName); b != bases_.end())
+            for (const auto& base : b->second)
+                if (isPropertyOf(base, member)) return true;
+        return false;
+    }
+    // The bound indexer half (`op` = "get" or "set") of `recv[i]` / `recv[i] = v`: an `operator fn`, never a
+    // method of that name (PR #84 review: `Map.get`/`Map.set` are methods, and `m[k]` must not become them).
+    const BindingEntry* findIndexerBinding(const std::string& typeName, const std::string& op) const {
+        if (auto it = indexerBindings_.find(typeName + "." + op); it != indexerBindings_.end()) return &it->second;
+        if (auto b = bases_.find(typeName); b != bases_.end())
+            for (const auto& base : b->second)
+                if (auto r = findIndexerBinding(base, op)) return r;
+        return nullptr;
+    }
+    // P42 slice 2: a .pg-bodied instance method of an extern class (or of one of its bases).
+    const InstanceRedirect* findInstanceRedirect(const std::string& typeName, const std::string& member) const {
+        if (auto it = instanceRedirect_.find(typeName + "." + member); it != instanceRedirect_.end()) return &it->second;
+        if (auto b = bases_.find(typeName); b != bases_.end())
+            for (const auto& base : b->second)
+                if (auto r = findInstanceRedirect(base, member)) return r;
         return nullptr;
     }
 
@@ -810,6 +1009,11 @@ private:
     }
 
     ir::Class lowerClass(const ClassDecl& c) {
+        struct ClassScope { // P42 D11: restored on every exit, a nested lowering never leaks the name
+            std::string& slot; std::string saved;
+            ClassScope(std::string& s, const std::string& name) : slot(s), saved(s) { slot = name; }
+            ~ClassScope() { slot = saved; }
+        } classScope(curClass_, c.name);
         ir::Class ic;
         ic.name = c.name;
         ic.pos = c.pos;
@@ -836,6 +1040,7 @@ private:
                     break;
                 }
                 case MemberKind::Constructor:
+                    assert(!ic.hasInit && "sema refuses a second constructor (P42 D12)");
                     ic.hasInit = true;
                     beginBody(); // P41 D1: the constructor (params' defaults + superArgs + initBody) is one body
                     for (const auto& p : mem.params) ic.initParams.push_back(irParam(p));
@@ -1030,7 +1235,7 @@ private:
                 // P37 C (#62): a user-typed operand routes to its neg/bnot operator on method-form targets.
                 const TypeRef& ot = e.lhs->type;
                 if (ot.kind == TypeRef::Kind::Named && !ot.name.empty())
-                    u->operandIsUserType = !isPrimitiveTypeName(ot.name) && ot.name != "unit";
+                    u->operandIsUserType = routesUserOperators(ot.name);
                 return u;
             }
             case ExprKind::Await:     return std::make_unique<ir::Await>(e.pos, e.type, expr(*e.lhs));
@@ -1100,7 +1305,7 @@ private:
                 if (!rhsIsNullLit && e.lhs->type.kind == TypeRef::Kind::Named && !e.lhs->type.name.empty()) {
                     const std::string& ln = e.lhs->type.name;
                     b->lhsIsRecord = recordNames_.count(ln) != 0;
-                    b->lhsIsUserType = !isPrimitiveTypeName(ln) && ln != "unit";
+                    b->lhsIsUserType = routesUserOperators(ln);
                     b->lhsIsUnion = unionCases_.count(ln) != 0;   // #57: structural `==` over union cases
                     b->lhsHasUserEq = userEqTypes_.count(ln) != 0; // #49: user `operator fn eq` wins
                 }
@@ -1135,10 +1340,8 @@ private:
                 const bool nullSafe = e.flag && !nsRecv_.count(e.lhs.get());
                 auto mem = std::make_unique<ir::Member>(e.pos, e.type, expr(*e.lhs), e.text, nullSafe);
                 if (nullSafe && mem->object) markAbsentConsumer(*mem->object, "nullSafe"); // a `?.` receiver
-                if (e.lhs->type.kind == TypeRef::Kind::Named) { // is the accessed member a computed property?
-                    auto pit = propertyMembers_.find(e.lhs->type.name);
-                    if (pit != propertyMembers_.end() && pit->second.count(e.text)) mem->isProperty = true;
-                }
+                if (e.lhs->type.kind == TypeRef::Kind::Named && isPropertyOf(e.lhs->type.name, e.text))
+                    mem->isProperty = true; // the accessed member is a computed property (own or inherited)
                 return mem;
             }
             case ExprKind::Match:     return matchExpr(e);
@@ -1193,37 +1396,48 @@ private:
                         return mc;
                     }
                     const TypeRef& rt = e.lhs->lhs->type; // receiver type, resolved by sema
+                    // P42 slice 6: the extension sema resolved (a specialization keys by its spelled receiver, which
+                    // the receiver's name alone cannot tell apart); a lowering run without sema falls back to the name.
+                    const std::string extKey = !e.lhs->extKey.empty() ? e.lhs->extKey : rt.name + "." + e.lhs->text;
+                    const bool isExt = rt.kind == TypeRef::Kind::Named && extParams_.count(extKey) > 0;
+                    if (isExt && extKey != rt.name + "." + e.lhs->text) // a bound specialization
+                        if (auto b = bindings_.find(extKey); b != bindings_.end())
+                            return makeBound(e.type, e.pos, e.lhs->lhs.get(), b->second, &e.args);
                     if (rt.kind == TypeRef::Kind::Named) { // bound std/core method (List.add / List.removeAll / inherited)
                         if (auto arms = findBinding(rt.name, e.lhs->text))
                             return makeBound(e.type, e.pos, e.lhs->lhs.get(), *arms, &e.args);
+                        // P42 slice 2: a .pg-bodied extern instance method — a free function, the receiver is argument 0.
+                        if (auto rd = findInstanceRedirect(rt.name, e.lhs->text)) {
+                            auto call = std::make_unique<ir::Call>(e.pos, e.type, rd->fn, /*isPrint=*/false);
+                            call->isFree = true;
+                            call->mangledCallee = rd->fn;
+                            call->args.push_back(expr(*e.lhs->lhs));
+                            for (const auto& a : e.args) call->args.push_back(expr(*a));
+                            if (rd->params) appendDefaults(*rd->params, e.args.size(), call->args);
+                            return call;
+                        }
                     }
-                    if (rt.kind == TypeRef::Kind::Named && extensions_.count(rt.name) &&
-                        extensions_.at(rt.name).count(e.lhs->text))
-                        if (auto en = extEmitName_.find(rt.name + "." + e.lhs->text); en != extEmitName_.end()) {
+                    if (isExt)
+                        if (auto en = extEmitName_.find(extKey); en != extEmitName_.end()) {
                             // P40 review B10: a std .pg guard is a plain free function — the receiver is argument 0.
                             auto call = std::make_unique<ir::Call>(e.pos, e.type, en->second, /*isPrint=*/false);
                             call->isFree = true;
                             call->mangledCallee = en->second;
                             call->args.push_back(expr(*e.lhs->lhs));
                             for (const auto& a : e.args) call->args.push_back(expr(*a));
-                            if (auto p = extParams_.find(rt.name + "." + e.lhs->text); p != extParams_.end())
+                            if (auto p = extParams_.find(extKey); p != extParams_.end())
                                 appendDefaults(*p->second, e.args.size(), call->args);
                             return call;
                         }
                     auto mc = std::make_unique<ir::MethodCall>(e.pos, e.type, expr(*e.lhs->lhs), e.lhs->text);
-                    if (rt.kind == TypeRef::Kind::Named) {
-                        auto it = extensions_.find(rt.name);
-                        if (it != extensions_.end() && it->second.count(e.lhs->text)) mc->isExtension = true;
-                        if (mc->isExtension)
-                            if (auto en = extEmitName_.find(rt.name + "." + e.lhs->text); en != extEmitName_.end())
-                                mc->method = en->second;
-                        if (mc->isExtension)
-                            if (auto fr = extFreeName_.find(rt.name + "." + e.lhs->text); fr != extFreeName_.end())
-                                mc->freeName = fr->second;
+                    if (isExt) {
+                        mc->isExtension = true;
+                        if (auto en = extEmitName_.find(extKey); en != extEmitName_.end()) mc->method = en->second;
+                        if (auto fr = extFreeName_.find(extKey); fr != extFreeName_.end()) mc->freeName = fr->second;
                     }
                     for (const auto& a : e.args) mc->args.push_back(expr(*a));
                     if (mc->isExtension) // P40 slice 7: an extension's omitted defaults are filled at the call
-                        if (auto p = extParams_.find(rt.name + "." + e.lhs->text); p != extParams_.end())
+                        if (auto p = extParams_.find(extKey); p != extParams_.end())
                             appendDefaults(*p->second, e.args.size(), mc->args);
                     return mc;
                 }
@@ -1278,6 +1492,11 @@ private:
                 // element type sema resolved onto the node; `receiverHasIndexer` marks a user `operator fn
                 // get` receiver (a target without `[]` overloading emits `recv.get(a, b)`). Every subscript
                 // arg is carried in declaration order (issue #42); a bare `recv[]` degrades to a single `0`.
+                // P42 S4: an extern class's `operator fn get` is a bound template (`$this[$0]`): fill it, as a bound
+                // method call does. The user-indexer path below spelled `b.get(i)` on TS/Python/PHP.
+                if (e.lhs->type.kind == TypeRef::Kind::Named)
+                    if (const BindingEntry* get = findIndexerBinding(e.lhs->type.name, "get"))
+                        return makeBound(e.type, e.pos, e.lhs.get(), *get, &e.args);
                 auto ix = std::make_unique<ir::Index>(e.pos, e.type, expr(*e.lhs));
                 if (!e.args.empty())
                     for (const auto& a : e.args) ix->indices.push_back(expr(*a));
@@ -1329,7 +1548,17 @@ private:
             // The switch is exhaustive on purpose (no `default:`): a new ExprKind is a build error (/we4062,
             // -Werror=switch) until it gets an arm here.
             case ExprKind::Range: return unlowered(e, "range");
-            case ExprKind::Super: return unlowered(e, "super");
+            case ExprKind::Super: {
+                // P42 D11: sema admits `super` only as the receiver of a member call, read or property write
+                // inside an instance member of a derived class (the base-constructor call is hoisted in
+                // lowerClass). It is that same object, so it lowers as a `this` marked isSuper. Outside every
+                // class there is no base to name, so reaching one is the compiler bug the backstop records.
+                if (curClass_.empty()) return unlowered(e, "super");
+                auto t = std::make_unique<ir::This>(e.pos, e.type);
+                t->isSuper = true;
+                t->enclosingClass = curClass_;
+                return t;
+            }
         }
         return unlowered(e, "unknown"); // an out-of-range enum value
     }
@@ -1349,6 +1578,7 @@ private:
                 return let;
             }
             case StmtKind::Assign: {
+                if (auto bound = boundIndexWrite(s)) return bound;
                 // A plain write `recv[a, b] = v` through a USER indexer lowers to an IndexAssign so each
                 // target renders it its own way (C# native subscript-set vs a `set(...)` method call). A
                 // native collection write (`xs[i] = v`, no user indexer) or a compound op stays an Assign.
@@ -1367,15 +1597,19 @@ private:
                 // USER type (operator-method routing: C# native operator, TS static-on-type, Python
                 // dunder) or sits behind a USER indexer (which has no native `[...] op=` on any
                 // method-form target — it needs the get+set pair even for scalar elements). Sema
-                // restricts the target to pure bases, so re-lowering the read side is single-eval-safe.
+                // restricts the target to a simple receiver; P42: a user indexer's INDICES may still have
+                // effects (`g[next()] += 1` called next() twice), so they are evaluated once first
+                // (hoistTargetParts, the compound rule the bound-indexer path uses too).
                 const bool userTypedTarget = s.op != "=" && s.op != "??=" && s.target &&
                     s.target->type.kind == TypeRef::Kind::Named && !s.target->type.name.empty() &&
-                    !isPrimitiveTypeName(s.target->type.name) && s.target->type.name != "unit";
+                    routesUserOperators(s.target->type.name);
                 const bool userIndexerTarget = s.op != "=" && s.op != "??=" && s.target &&
                     s.target->kind == ExprKind::Index && s.target->lhs &&
                     s.target->lhs->type.kind == TypeRef::Kind::Named &&
                     indexerTypes_.count(s.target->lhs->type.name) != 0;
                 if (userTypedTarget || userIndexerTarget) {
+                    const std::vector<const Expr*> hoisted =
+                        userIndexerTarget ? hoistTargetParts(s) : std::vector<const Expr*>{};
                     const std::string binOp = s.op.substr(0, s.op.size() - 1);
                     auto read = expr(*s.target);
                     auto rhs = expr(*s.value);
@@ -1387,6 +1621,7 @@ private:
                         ia->receiver = expr(*s.target->lhs);
                         for (const auto& a : s.target->args) ia->indices.push_back(expr(*a));
                         ia->value = std::move(b);
+                        for (const Expr* p : hoisted) evalOnce_.erase(p);
                         return ia;
                     }
                     return std::make_unique<ir::Assign>(s.pos, expr(*s.target), "=", std::move(b));
@@ -1397,7 +1632,10 @@ private:
                 // Python/PHP, float `/=` on Python, `+=` on a PHP string) lower it to exactly that, so the
                 // Binary rule's masking, integer division and concatenation apply. An impure receiver/index
                 // is evaluated once into a temp first (in source order, ahead of the value, as `op=` does).
-                if (!nativeCompound_ && s.op != "=" && s.op != "??=" && s.target)
+                // P42 R7: a checked slot (i53) expands on every target: no native compound checks its range, and the
+                // Binary rule's check then applies (C# `h = __PgRt.Ck53(h + d)`).
+                if ((!nativeCompound_ || (s.target && isCheckedIntName(s.target->type.name))) && s.op != "=" &&
+                    s.op != "??=" && s.target)
                     return expandCompound(s);
                 if (!nativeCoalesceAssign_ && s.op == "??=" && s.target) return expandCoalesceAssign(s);
                 if (s.op == "=") {
@@ -1574,6 +1812,7 @@ private:
         switch (e.kind) {
             case ExprKind::IntLit: case ExprKind::FloatLit: case ExprKind::CharLit: case ExprKind::StringLit:
             case ExprKind::BoolLit: case ExprKind::NullLit: case ExprKind::Name: case ExprKind::This:
+            case ExprKind::Super: // P42 D11: the same object as `this` (a receiver only; never hoisted to a temp)
                 return true;
             case ExprKind::Member: {
                 if (!e.lhs || e.flag) return false; // a null-safe `?.` read is not a plain field read
@@ -1582,8 +1821,7 @@ private:
                     return true; // a static field `Owner.f`
                 if (e.lhs->type.kind == TypeRef::Kind::Named) {
                     if (findBinding(e.lhs->type.name, e.text)) return false;
-                    auto pit = propertyMembers_.find(e.lhs->type.name);
-                    if (pit != propertyMembers_.end() && pit->second.count(e.text)) return false;
+                    if (isPropertyOf(e.lhs->type.name, e.text)) return false;
                 }
                 return rereadable(*e.lhs);
             }
@@ -1613,6 +1851,47 @@ private:
         return node;
     }
 
+    // P42 S4: a write through an extern class's bound `operator fn set` (`$this[$0] = $1`, Python
+    // `$this.__setitem__($0, $1)`) fills that template on every target. It used to take the user-indexer path,
+    // which spells `b.set(i, v)` on TS/Python/PHP — on TS that is `Uint8Array.prototype.set`, a silent no-op or
+    // a RangeError. A compound `b[i] op= v` is `set(i, get(i) op v)`, with the receiver and indices evaluated
+    // once (hoistTargetParts, the compound rule). Null when the target is not such an element.
+    ir::StmtPtr boundIndexWrite(const Stmt& s) {
+        if (s.op == "??=" || !s.target || s.target->kind != ExprKind::Index || !s.target->lhs ||
+            s.target->lhs->type.kind != TypeRef::Kind::Named)
+            return nullptr;
+        const BindingEntry* set = findIndexerBinding(s.target->lhs->type.name, "set");
+        if (!set) return nullptr;
+        const bool compound = s.op != "=";
+        // P42 slice 2 review: a `simple` store template reads its receiver and index again AFTER the value has run
+        // (TS: `($this[$0] = $1, ($0 >>> 0) < $this.length || …)`). On such an arm the parts an impure value could
+        // change are evaluated into temps first, as on a value-first target, so the check tests the slot the
+        // store used and the inline form survives.
+        bool simpleArm = false;
+        for (const auto& arm : *set->arms)
+            if (arm.target == target_ && !arm.simpleCode.empty()) simpleArm = true;
+        std::vector<const Expr*> hoisted = compound ? hoistTargetParts(s) : valueFirstHoist(s, simpleArm);
+        auto b = std::make_unique<ir::Bound>(s.pos, namedType("unit"));
+        b->receiver = expr(*s.target->lhs);
+        for (const auto& a : s.target->args) b->args.push_back(expr(*a));
+        ir::ExprPtr value;
+        if (compound) {
+            auto read = expr(*s.target); // the bound `get` (the Index case), over the same hoisted parts
+            value = std::make_unique<ir::Binary>(s.pos, s.target->type, s.op.substr(0, s.op.size() - 1),
+                                                 std::move(read), expr(*s.value));
+        } else {
+            value = expr(*s.value);
+        }
+        b->args.push_back(std::move(value));
+        // Picked while the hoisted parts are still in evalOnce_: a temp is safe to read twice.
+        std::vector<const Expr*> ast{s.target->lhs.get()};
+        for (const auto& a : s.target->args) ast.push_back(a.get());
+        ast.push_back(s.value.get());
+        pickArm(*b, *set->arms, ast);
+        for (const Expr* p : hoisted) evalOnce_.erase(p);
+        return std::make_unique<ir::ExprStmt>(s.pos, std::move(b));
+    }
+
     ir::StmtPtr expandCompound(const Stmt& s) {
         std::vector<const Expr*> hoisted = hoistTargetParts(s);
         const Expr& t = *s.target;
@@ -1638,9 +1917,10 @@ private:
     // order. A pure value cannot observe the order, and a targetFirst target (C#, JS) is unchanged.
     // Only a part the value could change is hoisted: a name no call can rebind (`callStable`: a `let`, a parameter,
     // a `var` no lambda assigns) and the parts hoistTargetParts already treats as immune stay in place, so an
-    // ordinary `xs[i] = f(i)` is emitted unchanged.
-    std::vector<const Expr*> valueFirstHoist(const Stmt& s) {
-        if (!assignValueFirst_ || !s.target || !s.value || rereadable(*s.value)) return {};
+    // ordinary `xs[i] = f(i)` is emitted unchanged. `rereadsTarget` applies the same rule on a target-first
+    // target, for a store whose template reads the target's parts again after the value (P42, boundIndexWrite).
+    std::vector<const Expr*> valueFirstHoist(const Stmt& s, bool rereadsTarget = false) {
+        if ((!assignValueFirst_ && !rereadsTarget) || !s.target || !s.value || rereadable(*s.value)) return {};
         if (s.target->kind != ExprKind::Member && s.target->kind != ExprKind::Index) return {};
         auto stable = [](const Expr* p) { return p && p->kind == ExprKind::Name && p->callStable; };
         bool any = false;
@@ -1668,7 +1948,7 @@ private:
             if (alsoImmune && alsoImmune(&p)) return true;
             switch (p.kind) {
                 case ExprKind::IntLit: case ExprKind::FloatLit: case ExprKind::CharLit: case ExprKind::StringLit:
-                case ExprKind::BoolLit: case ExprKind::NullLit: case ExprKind::This: return true;
+                case ExprKind::BoolLit: case ExprKind::NullLit: case ExprKind::This: case ExprKind::Super: return true;
                 case ExprKind::Name: return typeNames_.count(p.text) > 0 || enumCases_.count(p.text) > 0;
                 default: return false;
             }
@@ -1732,7 +2012,13 @@ private:
                 return nullptr;
             };
             for (const auto& c : unit_->classes) if (c.name == tn) attrs = memberAttrs(c.members);
-            for (const auto& r : unit_->records) if (r.name == tn && !attrs) attrs = memberAttrs(r.members);
+            // P42 D10: a record's positional fields are members too (sema resolves them); they used to lower
+            // to `null` because only the body members were searched.
+            for (const auto& r : unit_->records) {
+                if (r.name != tn || attrs) continue;
+                for (const auto& f : r.fields) if (f.name == mem) attrs = &f.attributes;
+                if (!attrs) attrs = memberAttrs(r.members);
+            }
         } else {
             for (const auto& c : unit_->classes) if (c.name == tn) attrs = &c.attributes;
             for (const auto& r : unit_->records) if (r.name == tn) attrs = &r.attributes;

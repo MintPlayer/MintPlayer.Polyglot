@@ -1420,6 +1420,113 @@ try {
         }
     }
 
+    # ---- P42 slice 3 (issue #83, D21): std files and output directories ---------------------------------------
+    # The outputs record's paths, normalized to '/', across every section.
+    function Get-RecordedOutputs([string]$Dir) {
+        $paths = @()
+        try {
+            $rec = Get-Content -Raw (Join-Path $Dir ".polyglot/outputs.json") | ConvertFrom-Json
+            foreach ($s in $rec.sections.PSObject.Properties) { foreach ($o in $s.Value.outputs) { $paths += ($o.path -replace '\\', '/') } }
+        } catch { }
+        return , $paths
+    }
+    # T9.4: two include rules route two roots to two output directories, TypeScript + Python. A non-core std module
+    # is written beside each entry that reaches it (Python and PHP cannot import across directories; TS keeps the
+    # same layout): std.encoding lands in both directories, the cp1252 page and std.io only beside the root that
+    # imports them. (std.binary gets no file: std.encoding uses only `Bytes`, an extern type on both targets.) The
+    # outputs record lists every std file (8: 2 in web/, 6 in tools/), and `build --check` is then clean.
+    & {
+        $d = New-Proj (Join-Path $work "p42-t94") '{"targets":["typescript","python"],"include":[{"pattern":"web/*.pg","output":"out/web/%(Filename)"},{"pattern":"tools/*.pg","output":"out/tools/%(Filename)"}]}' @{
+            "web/app.pg"   = "import { Encoding } from `"std.encoding`"`n`nfn label(e: Encoding): string => `"cp`${e.codePage}`"`n"
+            "tools/cli.pg" = "import `"std.io`"`nimport { cp1252 } from `"std.encoding.cp1252`"`n`nfn main() {`n  print(cp1252().codePage)`n}`n"
+        }
+        $r = Pg $d @("build")
+        $missing = @()
+        foreach ($ext in @("ts", "py")) {
+            foreach ($dir in @("web", "tools")) {
+                if (-not (Test-Path (Join-Path $d "out/$dir/__polyglot_std_encoding.$ext"))) { $missing += "out/$dir/__polyglot_std_encoding.$ext" }
+            }
+            foreach ($stem in @("__polyglot_std_encoding_cp1252", "__polyglot_std_io")) {
+                if (-not (Test-Path (Join-Path $d "out/tools/$stem.$ext"))) { $missing += "out/tools/$stem.$ext" }
+            }
+        }
+        $strays = @(Get-ChildItem -LiteralPath (Join-Path $d "out/web") -File -Filter "__polyglot_std_encoding_cp*" -ErrorAction SilentlyContinue | ForEach-Object Name)
+        Check ($r.Rc -eq 0 -and $missing.Count -eq 0 -and $strays.Count -eq 0) `
+            "P42 T9.4: two output directories (ts + py) each get std.encoding beside the entry, the cp1252 page and std.io only tools/ (exit $($r.Rc)$(if ($missing.Count) { '; missing: ' + ($missing -join ', ') })$(if ($strays.Count) { '; stray in web/: ' + ($strays -join ', ') }))"
+        if ($r.Rc -ne 0) { Write-Host $r.Out }
+        $recorded = Get-RecordedOutputs $d
+        $stdOnDisk = @(Get-ChildItem -LiteralPath (Join-Path $d "out") -Recurse -File -Filter "__polyglot_std_*" -ErrorAction SilentlyContinue |
+            ForEach-Object { [IO.Path]::GetRelativePath($d, $_.FullName) -replace '\\', '/' })
+        $unrecorded = @($stdOnDisk | Where-Object { $p = $_; -not ($recorded | Where-Object { $_ -eq $p -or $_.EndsWith("/$p") }) })
+        Check ($stdOnDisk.Count -eq 8 -and $unrecorded.Count -eq 0) `
+            "P42 T9.4: the outputs record lists every std file ($($stdOnDisk.Count) on disk$(if ($unrecorded.Count) { '; unrecorded: ' + ($unrecorded -join ', ') }))"
+        $c = Pg $d @("build", "--check")
+        Check ($c.Rc -eq 0) "P42 T9.4: build --check after the build is clean (exit $($c.Rc))"
+        if ($c.Rc -ne 0) { Write-Host $c.Out }
+    }
+    # T9.5: the browser-build shape (PRD D21). One output directory, two roots: reader.pg takes an Encoding and
+    # imports no page; pages.pg imports only std.encoding.codepages, so every page file is written. Each page is
+    # recorded once and is byte-identical to a build of pages.pg alone. A Node host then loads one page with
+    # import(), hands its Encoding to reader.pg's function, and checks the class identity both ways.
+    & {
+        $cfg = '{"targets":["typescript"],"include":[{"pattern":"src/*.pg","output":"gen/%(Filename)"}]}'
+        $reader = "import { Bytes } from `"std.binary`"`nimport { Encoding } from `"std.encoding`"`n`n" +
+            "// Shift-JIS 82 A0 is U+3042. The host supplies the Encoding, so this module imports no code page.`n" +
+            "fn decodeSample(e: Encoding): string {`n  let b = Bytes(2)`n  b[0] = (u8)130`n  b[1] = (u8)160`n  return e.decode(b)`n}`n`n" +
+            "fn isEncoding(x: Encoding?): bool => x is Encoding`n"
+        $pages = "import { codePage } from `"std.encoding.codepages`"`n`nfn known(cp: i32): bool => codePage(cp) != null`n"
+        $d = New-Proj (Join-Path $work "p42-t95") $cfg @{ "src/reader.pg" = $reader; "src/pages.pg" = $pages }
+        $alone = New-Proj (Join-Path $work "p42-t95-alone") $cfg @{ "src/pages.pg" = $pages }
+        $r = Pg $d @("build"); $ra = Pg $alone @("build")
+        if ($r.Rc -ne 0) { Write-Host $r.Out }
+        $gen = Join-Path $d "gen"
+        $pageFiles = @(Get-ChildItem -LiteralPath $gen -File -Filter "__polyglot_std_encoding_cp*.ts" -ErrorAction SilentlyContinue)
+        $differs = @($pageFiles | Where-Object {
+                $a = Join-Path $alone "gen/$($_.Name)"
+                -not (Test-Path $a) -or (Get-FileHash $_.FullName).Hash -ne (Get-FileHash $a).Hash
+            } | ForEach-Object Name)
+        $recorded = Get-RecordedOutputs $d
+        $notOnce = @($pageFiles | Where-Object {
+                $n = $_.Name
+                @($recorded | Where-Object { $_ -eq "gen/$n" -or $_.EndsWith("/gen/$n") }).Count -ne 1
+            } | ForEach-Object Name)
+        $readerTs = Get-Content -Raw -LiteralPath (Join-Path $gen "reader.ts") -ErrorAction SilentlyContinue
+        $readerClean = [bool]$readerTs -and $readerTs -notmatch '__polyglot_std_encoding_cp' -and $readerTs -match 'from "\./__polyglot_std_encoding"'
+        Check ($r.Rc -eq 0 -and $ra.Rc -eq 0 -and $pageFiles.Count -eq 42 -and $differs.Count -eq 0 -and $notOnce.Count -eq 0 -and $readerClean) `
+            "P42 T9.5: one directory, two roots: $($pageFiles.Count)/42 page file(s), each recorded once and equal to pages.pg built alone; reader.ts imports std.encoding and no page (exit $($r.Rc)/$($ra.Rc)$(if ($differs.Count) { '; differs: ' + ($differs -join ', ') })$(if ($notOnce.Count) { '; not recorded once: ' + ($notOnce -join ', ') }))"
+
+        # The host part runs the emitted TS the way the conformance runner does: node strips the types, and the
+        # relative specifiers get their `.ts` extension (an ESM import names the file).
+        $nodeCmd = (Get-Command node -ErrorAction SilentlyContinue)?.Source
+        $nodeTs = if ($nodeCmd) { (& $nodeCmd -p "process.features.typescript || ''" 2>$null | Out-String).Trim() } else { "" }
+        if (-not $nodeTs) {
+            Check $true "P42 T9.5: Node host skipped (needs node >= 22 with type stripping; found $(if ($nodeCmd) { (& $nodeCmd --version) } else { 'none' }))"
+        } else {
+            $run = Join-Path $d "run"
+            New-Item -ItemType Directory -Force $run | Out-Null
+            foreach ($f in Get-ChildItem -LiteralPath $gen -File -Filter "*.ts") {
+                $txt = (Get-Content -Raw -LiteralPath $f.FullName) -replace 'from "(\./[^"]+)"', 'from "$1.ts"'
+                Set-Content -LiteralPath (Join-Path $run $f.Name) -Value $txt -NoNewline
+            }
+            $hostJs = @(
+                'const reader = await import("./reader.ts");',
+                'const { Encoding } = await import("./__polyglot_std_encoding.ts");',
+                'const page = await import("./__polyglot_std_encoding_cp932.ts");',
+                'const e = page.cp932();',
+                'const s = reader.decodeSample(e);',
+                'const viaHost = e instanceof Encoding;',
+                'const viaReader = reader.isEncoding(e) === true;',
+                'console.log(s === "あ" && viaHost && viaReader ? "T95-OK" : "T95-BAD " + JSON.stringify(s) + " instanceof=" + viaHost + " isEncoding=" + viaReader);'
+            ) -join "`n"
+            Set-Content -LiteralPath (Join-Path $run "host.mjs") -Value $hostJs -NoNewline
+            Push-Location $run
+            try { $hostOut = (& $nodeCmd "host.mjs" 2>&1 | Out-String); $hostRc = $LASTEXITCODE } finally { Pop-Location }
+            Check ($hostRc -eq 0 -and $hostOut -match 'T95-OK') `
+                "P42 T9.5: a Node host import()s the cp932 page, reader.pg decodes with its Encoding, and the class is the one reader.pg imports (exit $hostRc)"
+            if ($hostOut -notmatch 'T95-OK') { Write-Host $hostOut }
+        }
+    }
+
     $g39Ok = (Test-G39 "counter" $false "counter" @("csharp", "typescript", "python", "php"))
     $g39Ok = (Test-G39 "modular" $true "modular" @("csharp", "typescript", "python", "php")) -and $g39Ok
     $g39Ok = (Test-G39 "operators_full" $false "operators_full" @("csharp", "typescript", "python")) -and $g39Ok

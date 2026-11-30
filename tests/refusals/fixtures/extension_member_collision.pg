@@ -1,0 +1,29 @@
+// REFUSED (P42 S3a): an extension named like a member of its receiver can never run. Sema resolved the call
+// to the extension and lowering to the member, so `xs.count(f)` emitted `xs.length` and dropped `f` on all
+// four targets. Both declarations are refused, each naming the member it collides with.
+import "std.io"
+import { List } from "std.collections"
+
+extension fn List<T>.count(f: (T) => bool): i32 {
+  var n = 0
+  for x in this {
+    if f(x) { n = n + 1 }
+  }
+  return n
+}
+
+class Box {
+  var v: i32
+  constructor() {
+    this.v = 1
+  }
+  fn size(): i32 => this.v
+}
+
+extension fn Box.size(): i32 => 2
+
+fn main() {
+  var xs: List<i32> = [1, 2, 3]
+  print(xs.count((x) => x > 1))
+  print(Box().size())
+}

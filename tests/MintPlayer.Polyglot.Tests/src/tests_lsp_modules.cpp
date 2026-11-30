@@ -266,8 +266,9 @@ void run_lsp_modules() {
         check(has(cs.code, "global::System.IO.File.WriteAllText(path, content)"), "P8 C#: writeText -> File.WriteAllText");
         EmitResult ts = compileStd(prog, findTarget("typescript"));
         check(ts.ok, "P8: std.io program -> TS compiles");
-        check(has(ts.code, "readFileSync(path"), "P8 TS: readText -> fs.readFileSync");
-        check(has(ts.code, "writeFileSync(path, content)"), "P8 TS: writeText -> fs.writeFileSync");
+        const std::string io = moduleCode(ts, "__polyglot_std_io"); // P42 D21: std.io's own shared file
+        check(has(io, "readFileSync(path"), "P8 TS: readText -> fs.readFileSync");
+        check(has(io, "writeFileSync(path, content)"), "P8 TS: writeText -> fs.writeFileSync");
     }
 
     // P12 — cross-.pg user-module resolution via a ModuleResolver (in-memory here; CLI uses the filesystem).

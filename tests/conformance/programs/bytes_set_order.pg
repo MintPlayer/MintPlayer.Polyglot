@@ -1,0 +1,89 @@
+// P42 slice 2 review: a `Bytes` store names its slot BEFORE the value runs, and checks the slot it stored to, on
+// every target. TS's inline store `(b[i] = v, (i >>> 0) < b.length || oob())` used to read the receiver and the
+// index again AFTER the value ran. So a value that bumped the index made a store that had succeeded throw, and one
+// that wrapped the index dropped an out-of-range store with no error. The parts the value could change are now
+// evaluated into temps first (the P40 r5 item 23 rule), so the check tests the slot the store used. The golden is
+// the C# output.
+
+import "std.io"
+import { Bytes } from "std.binary"
+
+class W {
+  var data: Bytes = Bytes(4)
+  var pos: i32 = 0
+  var wrapTo: i32 = -1
+
+  // Moves pos (one up, or to wrapTo when that is set) and returns the byte to store.
+  fn take(): u8 {
+    if this.wrapTo >= 0 {
+      this.pos = this.wrapTo
+    } else {
+      this.pos = this.pos + 1
+    }
+    return 7u8
+  }
+
+  fn put() {
+    this.data[this.pos] = this.take()
+  }
+}
+
+fn show(b: Bytes): string {
+  var s = ""
+  for i in 0..b.length {
+    if i > 0 {
+      s = s + " "
+    }
+    s = s + "${b[i]}"
+  }
+  return s
+}
+
+fn attempt(label: string, w: W) {
+  try {
+    w.put()
+    print("${label}: stored, pos ${w.pos}, data ${show(w.data)}")
+  } catch (e: Error) {
+    print("${label} threw: ${e.message} (pos ${w.pos}, data ${show(w.data)})")
+  }
+}
+
+fn main() {
+  // pos 3 is in range when the store names it; the value then moves pos to 4.
+  let a = W()
+  a.pos = 3
+  attempt("in range, value bumps pos", a)
+
+  // pos 4 is out of range when the store names it; the value then moves pos to 0.
+  let b = W()
+  b.pos = 4
+  b.wrapTo = 0
+  attempt("out of range, value wraps pos", b)
+
+  // The same with a local that a lambda assigns: the store names data[3], the value moves i to 9.
+  let data = Bytes(4)
+  var i = 3
+  let bump: () => u8 = () => {
+    i = 9
+    return 5u8
+  }
+  try {
+    data[i] = bump()
+    print("local in range: stored, i ${i}, data ${show(data)}")
+  } catch (e: Error) {
+    print("local in range threw: ${e.message} (i ${i}, data ${show(data)})")
+  }
+
+  // ... and out of range when named (data[4]); the value moves j back into range.
+  var j = 4
+  let back: () => u8 = () => {
+    j = 0
+    return 6u8
+  }
+  try {
+    data[j] = back()
+    print("local out of range: stored, j ${j}, data ${show(data)}")
+  } catch (e: Error) {
+    print("local out of range threw: ${e.message} (j ${j}, data ${show(data)})")
+  }
+}

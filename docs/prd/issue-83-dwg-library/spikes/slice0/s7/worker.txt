@@ -1,0 +1,19 @@
+env: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36  (dedicated Worker, playwright_node)
+(a) stream: 13685753 bytes, 1000000 entities, 3 handles + 1 set + 2 gets each
+(a) number, unchecked                          649.7 ms median  (min 515.3, max 1034.0, x5)
+(a) number, checked isSafeInteger              776.6 ms median  (min 694.4, max 846.2, x5)
+(a) number, checked range compare              497.6 ms median  (min 348.4, max 644.1, x5)
+(a) bigint                                    1600.5 ms median  (min 1466.6, max 1732.2, x5)
+(a) bigint + asUintN(64) (faithful u64)       1648.0 ms median  (min 1223.9, max 1870.7, x5)
+(b) buffer: 16777216 bytes
+(b) raw loop, plain b[i]                        20.1 ms median  (min 13.1, max 24.6, x11)
+(b) raw loop, inline compare                    20.4 ms median  (min 16.5, max 36.7, x10)
+(b) raw loop, helper at(b, i)                  118.1 ms median  (min 111.5, max 124.0, x5)
+(b) reader.readU8, plain                        43.9 ms median  (min 32.9, max 85.5, x5)
+(b) reader.readU8, inline compare              149.3 ms median  (min 73.7, max 184.0, x5)
+(b) reader.readU8, helper at()                 122.9 ms median  (min 60.7, max 147.4, x5)
+(b) reader.readU8, read, test undefined        122.8 ms median  (min 63.6, max 130.5, x5)
+(b) write loop, plain w[i] = v                  17.3 ms median  (min 14.0, max 22.1, x12)
+(b) write loop, helper atPut                    84.4 ms median  (min 81.4, max 98.1, x5)
+at(b, L) throws RangeError; at(b, -1) throws RangeError; plain b[L] = undefined, plain b[-1] = undefined
+sink 106572

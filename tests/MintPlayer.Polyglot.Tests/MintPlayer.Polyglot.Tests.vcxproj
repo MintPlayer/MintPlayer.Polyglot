@@ -96,6 +96,16 @@
     <ClCompile Include="src\tests_wave2_coverage.cpp" />
     <ClCompile Include="src\tests_p40_outputs.cpp" />
     <ClCompile Include="src\tests_p41_determinism.cpp" />
+    <ClCompile Include="src\tests_p42_ctor.cpp" />
+    <ClCompile Include="src\tests_p42_enums.cpp" />
+    <ClCompile Include="src\tests_p42_stdfiles.cpp" />
+    <ClCompile Include="src\tests_p42_binary.cpp" />
+    <ClCompile Include="src\tests_p42_encoding.cpp" />
+    <ClCompile Include="src\tests_p42_meta.cpp" />
+    <ClCompile Include="src\tests_p42_super.cpp" />
+    <ClCompile Include="src\tests_p42_sequences.cpp" />
+    <ClCompile Include="src\tests_p42_i53.cpp" />
+    <ClCompile Include="src\tests_p42_scale.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\test_support.hpp" />

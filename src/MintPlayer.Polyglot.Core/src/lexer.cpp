@@ -282,7 +282,7 @@ std::vector<Token> lex(const std::string& source, DiagnosticBag& diags, int file
                 if (isIdentStart(cur.peek())) {
                     std::string suffix;
                     while (!cur.eof() && isIdentPart(cur.peek())) suffix += cur.advance();
-                    static const char* kIntSuffixes[] = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"};
+                    static const char* kIntSuffixes[] = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64"};
                     bool known = false;
                     for (const char* s : kIntSuffixes) if (suffix == s) { known = true; break; }
                     if (known) text += suffix;

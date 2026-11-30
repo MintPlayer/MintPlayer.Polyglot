@@ -1,0 +1,77 @@
+// P42 slice 7 (T7.2): conversions into and out of i53. i8..i32 and u8..u32 widen to i53 implicitly, and i53
+// widens to i64 and to f64 implicitly (53 bits fit the f64 significand exactly). Every narrowing is explicit: into
+// i53 it is CHECKED (an i64, u64 or f64 outside ±(2^53 − 1) throws .NET's overflow text; NaN and the infinities
+// too; a float truncates toward zero), out of i53 into a narrower integer it wraps as every narrowing cast does.
+// A u64 at or above 2^63 (PHP holds it as its negative bit pattern) still throws. The last lines pin (u64) of a
+// negative integer: the two's complement bits on every target (TS/Python once kept the sign), printed via toHex
+// because PHP's decimal text of a u64 above 2^63 is a published caveat.
+
+import "std.io"
+
+fn attempt(label: string, f: () => i53) {
+  try {
+    print("${label} = ${f()}")
+  } catch (e: Error) {
+    print("${label} threw: ${e.message}")
+  }
+}
+
+fn fromI64(v: i64): i53 => (i53)v
+fn fromU64(v: u64): i53 => (i53)v
+fn fromF64(v: f64): i53 => (i53)v
+
+fn main() {
+  let max: i53 = 9007199254740991
+  let min: i53 = -9007199254740991
+
+  // implicit widening into i53
+  let a: i32 = -5
+  let b: i53 = a
+  print("i32 -> i53 = ${b}")
+  let u: u32 = 4294967295u32
+  let c: i53 = u
+  print("u32 -> i53 = ${c}")
+  print("i53 + u8 = ${max - 300 + 255u8}")
+
+  // implicit widening out of i53
+  let w: i64 = max
+  print("i53 -> i64 = ${w}")
+  print("i64 max + 1 = ${w + 1i64}")
+  let f: f64 = max
+  print("i53 -> f64 = ${f}")
+  print("max + 0.5 = ${max + 0.5}")
+  print("(f64)min = ${(f64)min}")
+
+  // checked narrowing into i53
+  attempt("(i53)(i64 2^53 - 2)", () => fromI64(w - 1i64))
+  attempt("(i53)(i64 2^53)", () => fromI64(w + 1i64))
+  attempt("(i53)(i64 -(2^53))", () => fromI64(-w - 1i64))
+  let big: u64 = 9007199254740992u64
+  attempt("(i53)(u64 2^53 - 1)", () => fromU64(big - 1u64))
+  attempt("(i53)(u64 2^53)", () => fromU64(big))
+  attempt("(i53)(u64 max)", () => fromU64(u64.parseHex("FFFFFFFFFFFFFFFF")))
+  attempt("(i53)(-2.75)", () => fromF64(-2.75))
+  attempt("(i53)(2.75)", () => fromF64(2.75))
+  attempt("(i53)(2^53 - 1 as f64)", () => fromF64(9007199254740991.0))
+  attempt("(i53)(2^53 as f64)", () => fromF64(9007199254740992.0))
+  attempt("(i53)(-(2^53) as f64)", () => fromF64(-9007199254740992.0))
+  let zero = 0.0
+  attempt("(i53)NaN", () => fromF64(zero / zero))
+  attempt("(i53)Infinity", () => fromF64(1.0 / zero))
+  print("1 / (f64)(i53)(-0.5) = ${1.0 / (f64)fromF64(-0.5)}")
+
+  // wrapping narrowing out of i53
+  print("(i32)max = ${(i32)max}")
+  print("(i32)min = ${(i32)min}")
+  let p: i53 = 4294967301
+  print("(i32)(2^32 + 5) = ${(i32)p}")
+  print("(u32)(-1) = ${(u32)(min + max - 1)}")
+  print("(u8)300 = ${(u8)(max - max + 300)}")
+  print("(i16)40000 = ${(i16)(max - max + 40000)}")
+
+  // (u64) of a negative integer keeps the two's complement bits
+  let m: i32 = -5
+  print("(u64)(i32 -5) = ${((u64)m).toHex()}")
+  print("(u64)(i53 min) = ${((u64)min).toHex()}")
+  print("(u64)(i53 -1) = ${((u64)(min + max - 1)).toHex()}")
+}

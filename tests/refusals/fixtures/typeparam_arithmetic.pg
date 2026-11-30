@@ -1,0 +1,8 @@
+// REFUSED (P42 slice 6): arithmetic on a type parameter. One generic body cannot pick each numeric type's §3.C wrap
+// on TS, Python and PHP (`| 0` for i32, `BigInt.asIntN(64, …)` for i64, none for f64), and C# has no `+` on a type
+// parameter (INumber is erased). It used to compile, then failed in csc and ran unwrapped on TS.
+fn add<T: INumber>(a: T, b: T): T => a + b
+
+fn main() {
+  let n = add(2, 3)
+}

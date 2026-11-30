@@ -1,0 +1,8 @@
+// REFUSED (P42 R6, T6.11): a Set's element is its Map key, so `Set<T: IMapKey>` takes Map's key bound: a float would
+// make NaN and -0.0/0.0 compare differently across targets.
+import { Set } from "std.collections"
+
+fn main() {
+  let s = Set<f64>()
+  s.add(1.5)
+}

@@ -1,0 +1,6 @@
+cp949 dec=3893469390 pairs=2668881638 bf=2785554438 strict=3486237647 can=1061051869
+invalid pair=003F
+lone lead=0041 003F
+eudc=E000
+sample enc=C7 D1 B1 B9 BE EE
+sample dec=D55C AD6D C5B4

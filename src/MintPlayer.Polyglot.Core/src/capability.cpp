@@ -456,7 +456,7 @@ private:
         for (const auto& st : s->finallyBody) stmt(st.get());
     }
     void expr(const Expr* e) {
-        if (!e) return;
+        if (!e || e->synthesized) return; // P42 D8: a desugared intrinsic's names (`_pg_o`, …) are the compiler's
         if (e->kind == ExprKind::Name || e->kind == ExprKind::Member) ref(e->text, e->pos); // P40 B3
         for (const auto& p : e->params) add(p.name, e->pos); // lambda params
         for (const auto& arm : e->arms) {                     // match binders

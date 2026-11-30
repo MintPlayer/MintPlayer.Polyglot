@@ -1,0 +1,14 @@
+// REFUSED (P42 R3, T3.7; M6, permanent): the subject of a member table can never be a type parameter. Meta resolves
+// at transpile time, and generics are emitted generically, never specialized.
+import "std.io"
+
+attribute Code(n: i32)
+
+union DxfValue {
+  Int(n: i32)
+}
+
+fn count<T>(): i32 => Meta.members<T, Code, DxfValue>().count
+
+fn main() {
+}

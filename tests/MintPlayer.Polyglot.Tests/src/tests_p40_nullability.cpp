@@ -136,14 +136,17 @@ void run_p40_nullability() {
                       !has(parse.code, "AllowLeadingSign"),
                   "P40 s6: C# parse/toI32 are NumberStyles.Integer/Float + InvariantCulture");
             EmitResult tsI32 = cstr("fn f(s: string): i32 => s.toI32()\n", findTarget("typescript"));
-            check(tsI32.ok && has(tsI32.code, "(Number.parseInt(s, 10) | 0)"), "P40 s6: TS toI32 truncates to i32, like i32.parse");
+            // P42 D21: the toI32 guard and print live in their std modules' own files on TS/Python/PHP.
+            check(tsI32.ok && has(allCode(tsI32), "(Number.parseInt(s, 10) | 0)"), "P40 s6: TS toI32 truncates to i32, like i32.parse");
             EmitResult py = compileStd("fn main() { print(1.5) }\n", findTarget("python"));
-            check(py.ok && has(py.code, "__import__('builtins').print(_pg_out16(_pg_str(x)))") && !has(py.code, "__builtins__"),
+            check(py.ok && has(moduleCode(py, "__polyglot_std_io"), "__import__('builtins').print(_pg_out16(_pg_str(x)))") &&
+                      !has(allCode(py), "__builtins__"),
                   "P40 s6: the Python print helper works in an imported module (no __builtins__.print)");
             EmitResult php = compileStd("fn f(n: i32, d: f64, s: string): string => \"${n}${d}${s}\"\nfn main() { print(1.5) }\n",
                                         findTarget("php"));
             check(php.ok && has(php.code, " . ($n) . ") && has(php.code, " . __pg_str($d) . ") && has(php.code, " . ($s) . ") &&
-                      has(php.code, "echo __pg_str($x)") && has(php.code, "ini_set('serialize_precision', '-1')") &&
+                      has(moduleCode(php, "__polyglot_std_io"), "echo __pg_str($x)") &&
+                      has(php.code, "ini_set('serialize_precision', '-1')") &&
                       has(php.code, "function_exists(__NAMESPACE__.'\\\\__pg_str')"),
                   "P40 s6: PHP floats print through the namespace-guarded __pg_str (immune to precision ini)");
             const std::string asc = "fn f(s: string): string => s.toUpperAscii() + s.toLowerAscii()\n";

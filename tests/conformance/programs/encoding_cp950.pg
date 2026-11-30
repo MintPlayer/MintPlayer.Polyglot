@@ -1,0 +1,122 @@
+// P42 slice 3 (T2.6): code page 950 (Big5, Traditional Chinese) swept whole against .NET 10 — every byte, every
+// lead/trail pair, the best-fit and replacement encode of every BMP scalar value, canEncode of every BMP code
+// point — plus an invalid pair, a lone lead at the end, an EUDC pair and a round trip. The .expected golden is
+// written from native .NET 10 by scripts/gen-encoding-tables.ps1.
+
+import "std.io"
+import { List } from "std.collections"
+import { Bytes } from "std.binary"
+import { Encoding } from "std.encoding"
+import { cp950 } from "std.encoding.cp950"
+
+fn bytesOf(xs: List<i32>): Bytes {
+  let b = Bytes(xs.count)
+  for i in 0..xs.count {
+    b[i] = (u8)xs[i]
+  }
+  return b
+}
+
+fn hexBytes(b: Bytes): string {
+  var s = ""
+  for i in 0..b.length {
+    if i > 0 {
+      s = s + " "
+    }
+    s = s + b[i].toHex(2)
+  }
+  return s
+}
+
+// A string's UTF-16 code units in hex, through the UTF-16LE encoder (a decoded string holds no lone surrogate).
+fn hexText(text: string): string {
+  let b = Encoding.utf16le().encode(text)
+  var s = ""
+  var i = 0
+  while i + 1 < b.length {
+    if i > 0 {
+      s = s + " "
+    }
+    let u = (i32)b[i] | ((i32)b[i + 1] << 8)
+    s = s + u.toHex(4)
+    i += 2
+  }
+  return s
+}
+
+fn fnv(b: Bytes): u32 {
+  var h = 2166136261u32
+  for i in 0..b.length {
+    h = (h ^ (u32)b[i]) * 16777619u32
+  }
+  return h
+}
+
+fn fnvText(text: string): u32 => fnv(Encoding.utf16le().encode(text))
+
+fn all256(): Bytes {
+  let b = Bytes(256)
+  for i in 0..256 {
+    b[i] = (u8)i
+  }
+  return b
+}
+
+// Every lead 0x81..0xFE with every trail, as one stream (the page's real lead rows are a subset).
+fn pairBuffer(): Bytes {
+  let b = Bytes(126 * 512)
+  var k = 0
+  for lead in 0x81..0xFF {
+    for t in 0..256 {
+      b[k] = (u8)lead
+      b[k + 1] = (u8)t
+      k += 2
+    }
+  }
+  return b
+}
+
+// Every BMP scalar value in order (the surrogate range skipped).
+fn bmpString(): string {
+  let b = Bytes(126976)
+  var k = 0
+  for c in 0..65536 {
+    if c < 0xD800 || c > 0xDFFF {
+      b[k] = (u8)(c & 255)
+      b[k + 1] = (u8)(c >> 8)
+      k += 2
+    }
+  }
+  return Encoding.utf16le().decode(b)
+}
+
+fn canHash(e: Encoding): u32 {
+  let b = Bytes(65536)
+  for c in 0..65536 {
+    if e.canEncode(c) {
+      b[c] = 1u8
+    }
+  }
+  return fnv(b)
+}
+
+fn sweep(e: Encoding): string {
+  let bmp = bmpString()
+  let dec = fnvText(e.decode(all256()))
+  let pairs = fnvText(e.decode(pairBuffer()))
+  let bf = fnv(e.encode(bmp))
+  let strict = fnv(e.withReplacementFallback().encode(bmp))
+  let can = canHash(e)
+  return "cp${e.codePage} dec=${dec} pairs=${pairs} bf=${bf} strict=${strict} can=${can}"
+}
+
+fn main() {
+  let e = cp950()
+  print(sweep(e))
+  print("invalid pair=" + hexText(e.decode(bytesOf([0x81, 0x20]))))
+  print("lone lead=" + hexText(e.decode(bytesOf([0x41, 0x81]))))
+  print("eudc=" + hexText(e.decode(bytesOf([0xFA, 0x40]))))
+  let sample = e.encode("\u{4E2D}\u{6587}")
+  print("sample enc=" + hexBytes(sample))
+  print("sample dec=" + hexText(e.decode(sample)))
+}

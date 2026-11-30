@@ -18,11 +18,11 @@ namespace mintplayer::polyglot {
 // ---- IrExprCtx: the target-independent rule-interpreter seam over the IR ---------------------------------
 
 namespace {
-// An integer-width `.pg` type name (i8..u64) — the language's int family, target-independent.
+// An integer-width `.pg` type name (i8..u64, and the checked i53) — the language's int family, target-independent.
 bool isIntTypeName(const TypeRef& t) {
     if (t.kind != TypeRef::Kind::Named) return false;
     const std::string& n = t.name;
-    return n == "i8" || n == "i16" || n == "i32" || n == "i64" ||
+    return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" ||
            n == "u8" || n == "u16" || n == "u32" || n == "u64";
 }
 bool isFloatTypeName(const TypeRef& t) {
@@ -60,6 +60,15 @@ std::string widenedF32Text(const std::string& text) {
     std::string s = buf;
     if (s.find_first_of(".eE") == std::string::npos) s += ".0"; // stay a float literal on every target
     return s;
+}
+
+// P42 D11: is `e` the `super` receiver (an ir::This lowered from `super`)?
+bool isSuperReceiver(const ir::Expr* e) {
+    return e && e->kind == ir::ExprKind::This && static_cast<const ir::This&>(*e).isSuper;
+}
+// The super receiver's enclosing class, when `e` is a Member/MethodCall over `super` ("" otherwise).
+std::string superClassOf(const ir::Expr* e) {
+    return isSuperReceiver(e) ? static_cast<const ir::This&>(*e).enclosingClass : std::string();
 }
 } // namespace
 
@@ -105,6 +114,16 @@ std::string IrExprCtx::get(const std::string& path) const {
             const unsigned long long v = std::strtoull(d.c_str(), &end, 0);
             return errno != ERANGE && end != d.c_str() && *end == '\0' && v == 9223372036854775808ull ? "true" : "false";
         }
+        // P42 R7: `-N` over a NONZERO integer literal — a constant whose negation needs no normalizing. JS has a -0,
+        // which an i53 `-x` with x == 0 would produce and C#'s long has no form of; a literal is never that case.
+        if (path == "node.negatesNonZeroIntLit") {
+            if (u.op != "-" || !u.operand || u.operand->kind != ir::ExprKind::Int) return "false";
+            const std::string& t = static_cast<const ir::IntLit&>(*u.operand).text;
+            const std::size_t start = t.size() > 1 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X') ? 2 : 0;
+            for (std::size_t i = start; i < t.size() && t[i] != 'i' && t[i] != 'u'; ++i)
+                if (t[i] != '0' && t[i] != '_') return "true";
+            return "false";
+        }
         if (path == "node.hasUnaryOpMethod")
             return u.operandIsUserType && !specTable(spec_, "opMethod", "u" + u.op).empty() ? "true" : "false";
     }
@@ -122,10 +141,15 @@ std::string IrExprCtx::get(const std::string& path) const {
     // Type-class predicates — which `.pg` types are ints/floats/64-bit is a LANGUAGE fact, not a target
     // fact; the per-target part is only which predicate a rule consults.
     if (path == "node.typeIsInt")      return isIntTypeName(e_.type) ? "true" : "false";
-    if (path == "node.typeIsSmallInt") // 32-bit-or-narrower (i64/u64 ride BigInt on JS, not bitwise ops)
-        return isIntTypeName(e_.type) && e_.type.name != "i64" && e_.type.name != "u64" ? "true" : "false";
+    if (path == "node.typeIsSmallInt") // 32-bit-or-narrower (i64/u64 ride BigInt on JS, not bitwise ops; i53 is wider)
+        return isIntTypeName(e_.type) && e_.type.name != "i64" && e_.type.name != "u64" && e_.type.name != "i53"
+                   ? "true" : "false";
     if (path == "node.typeIsFloat") return isFloatTypeName(e_.type) ? "true" : "false";
     if (path == "node.typeIsInt64") return isInt64Name(e_.type) ? "true" : "false";
+    if (path == "node.typeIsUnsigned") // u8..u64: where a native `~` or bitwise result leaves the type's range
+        return e_.type.kind == TypeRef::Kind::Named && (e_.type.name == "u8" || e_.type.name == "u16" ||
+                                                        e_.type.name == "u32" || e_.type.name == "u64")
+                   ? "true" : "false";
     if (e_.kind == ir::ExprKind::Cast) { // the operand's (source) type classes, for conversion rules
         const TypeRef& from = static_cast<const ir::Cast&>(e_).operand->type;
         if (path == "node.castSame")
@@ -184,6 +208,7 @@ std::string IrExprCtx::get(const std::string& path) const {
         if (path == "node.staticField")               return m.staticField ? "true" : "false";
         if (path == "node.staticFieldMutable")        return m.staticFieldMutable ? "true" : "false";
         if (path == "node.staticFieldInitIsLiteral")  return m.staticFieldInitIsLiteral ? "true" : "false";
+        if (path == "node.superClass")                return superClassOf(m.object.get()); // P42 D11 SuperMember
     }
     if (e_.kind == ir::ExprKind::MethodCall) {
         const auto& mc = static_cast<const ir::MethodCall&>(e_);
@@ -193,6 +218,7 @@ std::string IrExprCtx::get(const std::string& path) const {
         if (path == "node.staticType")  return mc.staticType;
         if (path == "node.isExtension") return mc.isExtension ? "true" : "false";
         if (path == "node.args.count")  return std::to_string(mc.args.size());
+        if (path == "node.superClass")  return superClassOf(mc.object.get()); // P42 D11 SuperCall
     }
     if (e_.kind == ir::ExprKind::Lambda) {
         const auto& l = static_cast<const ir::Lambda&>(e_);
@@ -569,7 +595,14 @@ std::string IrExprCtx::builtin(const std::string& name, const std::vector<std::s
     if (name == "literal" && args.size() >= 2) return specLiteral(spec_, args[0], args[1]);
     if (name == "quoted" && args.size() >= 2)  return specQuoted(spec_, args[0], args[1]);
     // §3.C integer wrap — {"fn":"wrap","args":[<width>, <expr>]} over the spec's `wrapInt` templates (P19).
-    if (name == "wrap" && args.size() >= 2) return specWrapInt(spec_, args[0], args[1]);
+    // P42 R7: a checked type (i53) takes its range check instead, with the preludes the check calls.
+    if (name == "wrap" && args.size() >= 2) {
+        if (auto ck = spec_.checkInt.find(args[0]); ck != spec_.checkInt.end()) {
+            for (const auto& p : ck->second.preludeKeys) requirePrelude(p);
+            return substX(ck->second.tmpl, args[1]);
+        }
+        return specWrapInt(spec_, args[0], args[1]);
+    }
     // Named table lookup — {"fn":"table","args":[<table>, <key>]} over the spec's `tables` data (P19).
     if (name == "table" && args.size() >= 2) return specTable(spec_, args[0], args[1]);
     // Table-template substitution — {"fn":"subst","args":[<table>, <key>, <expr>]}: look the template up,
@@ -744,7 +777,7 @@ std::string TypeRefCtx::get(const std::string& path) const {
     }
     if (path == "type.isValueType") { // the value-scalar family (C# `T?` = Nullable<T> only for these)
         const std::string& n = t_.name;
-        bool v = n == "i8" || n == "i16" || n == "i32" || n == "i64" || n == "u8" || n == "u16" ||
+        bool v = n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" || n == "u8" || n == "u16" ||
                  n == "u32" || n == "u64" || n == "f32" || n == "f64" || n == "bool" || n == "char";
         return v ? "true" : "false";
     }
@@ -1244,6 +1277,7 @@ std::string ClassDeclCtx::get(const std::string& path) const {
     }
     if (path == "decl.name")             return c_.name;
     if (path == "decl.isPrelude")        return ir::isPreludeOrigin(c_.originModule) ? "true" : "false"; // P40 §0
+    if (path == "decl.isStd")            return ir::isStdOrigin(c_.originModule) ? "true" : "false"; // P42 D21
     if (path == "decl.bases.count")      return std::to_string(c_.bases.size());
     if (path == "decl.methods.count")    return std::to_string(c_.methods.size());
     if (path == "decl.fields.count")     return std::to_string(c_.fields.size());
@@ -1297,10 +1331,13 @@ std::string ClassDeclCtx::get(const std::string& path) const {
         if (f == "name") return c_.fields[staticInit_[i]].name;
         if (f == "isMutable")     return c_.fields[staticInit_[i]].isMutable ? "true" : "false";
         if (f == "initIsLiteral") return c_.fields[staticInit_[i]].initIsLiteral ? "true" : "false";
+        if (f == "hoisted.count") return std::to_string(c_.fields[staticInit_[i]].hoisted.size()); // P42
     }
     if (path.rfind("decl.instanceInitFields.", 0) == 0 && splitIndexed(path, 24, i, f) && i < instanceInit_.size()) {
         if (f == "name") return c_.fields[instanceInit_[i]].name;
+        if (f == "hoisted.count") return std::to_string(c_.fields[instanceInit_[i]].hoisted.size()); // P42
     }
+    if (path == "decl.superHoisted.count") return std::to_string(c_.superHoisted.size()); // P42
     return "";
 }
 
@@ -1335,11 +1372,19 @@ std::string ClassDeclCtx::emitChild(const std::string& path, const std::string&)
     // P41 D2: a class holds SEVERAL body nodes (ir.hpp BODY NODES) — the constructor (superArgs, initParams
     // defaults, initBody) and each field initializer — and its rule interleaves them with the members' own
     // contexts, so each one re-seeds the per-body counters where its code starts.
+    // P42: a list of hoisted block-lambda defs the rule did not emit before its expression is an internal error.
+    auto requireHoisted = [&](const std::vector<ir::StmtPtr>& defs, const std::string& what) {
+        if (!defs.empty() && !hoistedEmitted_.count(&defs))
+            throw std::runtime_error("internal: " + what + " of class '" + c_.name + "' hoisted block-lambda defs "
+                                     "the target's class rule never emitted (it must emit their `hoisted` list first)");
+    };
     auto fieldInit = [&](std::size_t fi) -> std::string {
+        requireHoisted(c_.fields[fi].hoisted, "the initializer of '" + c_.fields[fi].name + "'");
         hooks_.beginBody(c_.fields[fi].tempsUsed);
         return emit_(*c_.fields[fi].init);
     };
     if (path.rfind("decl.superArgs.", 0) == 0 && splitIndexed(path, 15, i, f) && i < c_.superArgs.size() && f.empty()) {
+        requireHoisted(c_.superHoisted, "a base-constructor argument");
         hooks_.beginBody(c_.tempsUsed);
         return emit_(*c_.superArgs[i]);
     }
@@ -1359,9 +1404,28 @@ std::string ClassDeclCtx::emitChild(const std::string& path, const std::string&)
 }
 
 const std::vector<ir::StmtPtr>* ClassDeclCtx::stmtList(const std::string& path) const {
-    if (path != "decl.initBody") return nullptr;
-    hooks_.beginBody(c_.tempsUsed); // P41 D2: the constructor body node (see emitChild)
-    return &c_.initBody;
+    if (path == "decl.initBody") {
+        hooks_.beginBody(c_.tempsUsed); // P41 D2: the constructor body node (see emitChild)
+        return &c_.initBody;
+    }
+    // P42: hoisted block-lambda defs, each emitted just before the expression it was hoisted out of (see
+    // emitChild's requireHoisted). They belong to that expression's body node.
+    if (path == "decl.superHoisted") {
+        hoistedEmitted_.insert(&c_.superHoisted);
+        hooks_.beginBody(c_.tempsUsed);
+        return &c_.superHoisted;
+    }
+    std::size_t i = 0;
+    std::string f;
+    const ir::ClassField* fld = nullptr;
+    if (path.rfind("decl.staticInitFields.", 0) == 0 && splitIndexed(path, 22, i, f) && i < staticInit_.size())
+        fld = &c_.fields[staticInit_[i]];
+    else if (path.rfind("decl.instanceInitFields.", 0) == 0 && splitIndexed(path, 24, i, f) && i < instanceInit_.size())
+        fld = &c_.fields[instanceInit_[i]];
+    if (!fld || f != "hoisted") return nullptr;
+    hoistedEmitted_.insert(&fld->hoisted);
+    hooks_.beginBody(fld->tempsUsed);
+    return &fld->hoisted;
 }
 
 std::unique_ptr<IrDeclCtx> ClassDeclCtx::memberCtx(const std::string& path, std::size_t index) const {
@@ -1386,6 +1450,10 @@ std::string FnDeclCtx::get(const std::string& path) const {
     // with one global function namespace (PHP), that redeclares it across `require`d files — the plugin
     // guards such a fn (e.g. `function_exists`). Inert for namespaced targets (C#/TS/Python) that don't read it.
     if (path == "decl.isPrelude")   return ir::isPreludeOrigin(f_.originModule) ? "true" : "false";
+    // P42 D21: a std module's function, written once per OUTPUT DIRECTORY in its own `__polyglot_std_*` file. Two
+    // directories' copies can be loaded into one process, so a one-global-namespace target guards it as it
+    // guards a prelude fn (identical bytes, so whichever copy loads first is the same function).
+    if (path == "decl.isStd")       return ir::isStdOrigin(f_.originModule) ? "true" : "false";
     if (path == "decl.isAsync")     return f_.isAsync ? "true" : "false";
     if (path == "decl.isIterator")  return f_.isIterator ? "true" : "false";
     if (path == "decl.exprBodied")  return f_.exprBodied ? "true" : "false";
@@ -1528,6 +1596,7 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
         if (f == "isConst") return m_.globals[i].isConst ? "true" : "false";
         if (f == "hasInit") return m_.globals[i].init ? "true" : "false";
         if (f == "isPrelude") return ir::isPreludeOrigin(m_.globals[i].originModule) ? "true" : "false"; // P40 §0
+        if (f == "hoisted.count") return std::to_string(m_.globals[i].hoisted.size()); // P42
     }
     if (path.rfind("module.order.", 0) == 0 && splitIndexed(path, 13, i, f) && i < order_.size()) {
         if (f == "kind")  return order_[i].kind;
@@ -1565,10 +1634,25 @@ std::string ModuleDeclCtx::emitChild(const std::string& path, const std::string&
     std::size_t i = 0;
     std::string f;
     if (path.rfind("module.globals.", 0) == 0 && splitIndexed(path, 15, i, f) && i < m_.globals.size() && f == "init") {
-        hooks_.beginBody(m_.globals[i].tempsUsed); // P41 D2: a global's initializer is a body node of its own
-        return m_.globals[i].init ? emit_(*m_.globals[i].init) : "";
+        const ir::Global& g = m_.globals[i];
+        if (!g.hoisted.empty() && !hoistedEmitted_.count(&g.hoisted))
+            throw std::runtime_error("internal: the initializer of '" + g.name + "' hoisted block-lambda defs the "
+                                     "target's global rule never emitted (it must emit `item.hoisted` first)");
+        hooks_.beginBody(g.tempsUsed); // P41 D2: a global's initializer is a body node of its own
+        return g.init ? emit_(*g.init) : "";
     }
     return "";
+}
+
+const std::vector<ir::StmtPtr>* ModuleDeclCtx::stmtList(const std::string& path) const {
+    std::size_t i = 0;
+    std::string f;
+    if (path.rfind("module.globals.", 0) == 0 && splitIndexed(path, 15, i, f) && i < m_.globals.size() && f == "hoisted") {
+        hoistedEmitted_.insert(&m_.globals[i].hoisted);
+        hooks_.beginBody(m_.globals[i].tempsUsed); // the defs are part of the initializer's body node
+        return &m_.globals[i].hoisted;
+    }
+    return nullptr;
 }
 
 std::unique_ptr<IrDeclCtx> ModuleDeclCtx::memberCtx(const std::string& path, std::size_t index) const {
@@ -1609,6 +1693,14 @@ std::string StmtCtx::get(const std::string& path) const {
     if (s_.kind == ir::StmtKind::IndexAssign) {
         const auto& ia = static_cast<const ir::IndexAssign&>(s_);
         if (path == "stmt.indices.count") return std::to_string(ia.indices.size());
+    }
+    if (s_.kind == ir::StmtKind::Assign) { // P42 D11 SuperMemberSet: `super.p = v` (a property setter)
+        const auto& a = static_cast<const ir::Assign&>(s_);
+        const auto* m = a.target && a.target->kind == ir::ExprKind::Member
+                            ? static_cast<const ir::Member*>(a.target.get()) : nullptr;
+        if (path == "stmt.op")         return a.op;
+        if (path == "stmt.field")      return m ? m->field : std::string();
+        if (path == "stmt.superClass") return m ? superClassOf(m->object.get()) : std::string();
     }
     if (s_.kind == ir::StmtKind::Let) { // `let (a, b) = t` destructuring targets (#39b)
         const auto& l = static_cast<const ir::Let&>(s_);
@@ -1712,6 +1804,11 @@ std::string StmtCtx::emitChild(const std::string& path, const std::string&) cons
             const std::size_t i = static_cast<std::size_t>(std::stoul(path.substr(13)));
             if (i < ia.indices.size()) return emit_(*ia.indices[i]);
         }
+    }
+    if (s_.kind == ir::StmtKind::Assign) { // P42 D11 SuperMemberSet
+        const auto& a = static_cast<const ir::Assign&>(s_);
+        if (path == "stmt.target" && a.target) return emit_(*a.target);
+        if (path == "stmt.value" && a.value)   return emit_(*a.value);
     }
     if (s_.kind == ir::StmtKind::For) {
         const auto& f = static_cast<const ir::For&>(s_);
@@ -1989,7 +2086,16 @@ std::string InterpretedEmitter::emitExpr(const ir::Expr& e) {
         for (const auto& k : static_cast<const ir::Bound&>(e).preludeKeys) requires_.insert(k);
     else if (e.kind == ir::ExprKind::Extern)
         for (const auto& k : static_cast<const ir::Extern&>(e).preludeKeys) requires_.insert(k);
-    if (const char* key = exprRuleKey(e.kind); key[0] != '\0') {
+    const char* key = exprRuleKey(e.kind);
+    // P42 D11: a member call or read on `super` takes its own rule (C# `base.`, PHP `parent::`, Python
+    // `super(C, self).`), never the This-receiver spelling. A bare super never reaches here (sema refuses it).
+    if (e.kind == ir::ExprKind::MethodCall && isSuperReceiver(static_cast<const ir::MethodCall&>(e).object.get()))
+        key = "SuperCall";
+    else if (e.kind == ir::ExprKind::Member && isSuperReceiver(static_cast<const ir::Member&>(e).object.get()))
+        key = "SuperMember";
+    else if (isSuperReceiver(&e))
+        throw std::runtime_error("internal: a bare 'super' reached the emitter (sema admits it only as a receiver)");
+    if (key[0] != '\0') {
         auto it = rules_.find(key);
         if (it != rules_.end()) {
             GenericExprCtx ctx(e, spec(), [this](const ir::Expr& c) { return emitExpr(c); },
@@ -2411,6 +2517,24 @@ void EmitterBase::emitStmt(const ir::Stmt& s) {
     switch (s.kind) {
         case ir::StmtKind::Assign: {
             const auto& a = static_cast<const ir::Assign&>(s);
+            // P42 D11: `super.p = v` runs the base class's property setter. Its shape is per-target data (Python
+            // has no `super(...).p = v`: it calls the base property's `fset`), so it is the SuperMemberSet rule.
+            // A target without one excuses it by `propertySetters: false`, and the capability pass refuses the
+            // setter's declaration there first — reaching here without the rule is an internal error, never a
+            // silent `this`-shaped store.
+            if (a.target && a.target->kind == ir::ExprKind::Member &&
+                isSuperReceiver(static_cast<const ir::Member&>(*a.target).object.get())) {
+                const engine::RuleTable* rules = ruleTable();
+                const DeclHooks* hooks = declHooks();
+                if (rules && hooks)
+                    if (auto it = rules->find("SuperMemberSet"); it != rules->end()) {
+                        StmtCtx ctx(s, *hooks, [this](const ir::Expr& e) { return emitExpr(e); });
+                        runDeclRule(it->second, ctx, ctx, rules);
+                        return;
+                    }
+                throw std::runtime_error("internal: 'super." + static_cast<const ir::Member&>(*a.target).field +
+                                         " = ...' reached a target with no SuperMemberSet rule");
+            }
             // P40: an expanded compound `t = t op v` folds back to the idiomatic `t op= v` exactly when the
             // Binary rule rendered the plain infix `t op v` (or `t op (v)`) — then the native compound means
             // the same thing. Any masking/helper/concat spelling (TS `(t + v | 0)`, PHP `t . v`) stays expanded.
@@ -2476,9 +2600,19 @@ void EmitterBase::emitStmt(const ir::Stmt& s) {
             // `var xs: List<Tree> = [...]` need the contextual type in TS or literal `tag`s widen to
             // string. declDiffers additionally catches non-explicit divergence, belt-and-braces.
             const bool declDiffers = l.init && !l.type.absent() && !sameTypeRef(l.type, l.init->type);
+            // P42: an integer literal whose type the target cannot spell on the literal itself — C# has no
+            // suffix for the sub-32 integers, so `let w = 4660u16` became `var w = 4660`, an int, and a call
+            // taking a ushort failed (CS1503). Manifest table `typedLiteralLocals` (type name -> "typed")
+            // lists those types; absent = every literal carries its own type.
+            const ir::Expr* lit = l.init.get();
+            if (lit && lit->kind == ir::ExprKind::Unary) lit = static_cast<const ir::Unary&>(*lit).operand.get();
+            bool literalUntyped = false;
+            if (lit && lit->kind == ir::ExprKind::Int)
+                if (auto t = spec().tables.find("typedLiteralLocals"); t != spec().tables.end())
+                    literalUntyped = t->second.count(l.init->type.name) > 0;
             std::string init = emitExpr(*l.init);
-            if (uninferable || declDiffers || (l.declExplicit && !l.type.absent())) {
-                std::string ty = renderType(l.type);
+            if (uninferable || declDiffers || (l.declExplicit && !l.type.absent()) || literalUntyped) {
+                std::string ty = renderType(literalUntyped && l.type.absent() ? l.init->type : l.type);
                 if (!ty.empty()) {
                     std::string typed = localDeclTyped(l.name, l.isMutable, ty);
                     if (!typed.empty()) decl = typed;

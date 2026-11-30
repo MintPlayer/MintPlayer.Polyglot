@@ -1,0 +1,55 @@
+cp874 (windows-874): single 8/256 differ; pairs 0/0 differ; kinds {"js=FFFD(net maps)":8}
+    DB  .NET=F8C1  WHATWG=FFFD
+    DC  .NET=F8C2  WHATWG=FFFD
+    DD  .NET=F8C3  WHATWG=FFFD
+    DE  .NET=F8C4  WHATWG=FFFD
+    FC  .NET=F8C5  WHATWG=FFFD
+    FD  .NET=F8C6  WHATWG=FFFD
+cp932 (shift_jis): single 68/256 differ; pairs 10808/32256 differ; kinds {"both-map-differently":192,"js=FFFD(net maps)":10684}
+    1A  .NET=001A  WHATWG=001C
+    1C  .NET=001C  WHATWG=007F
+    7F  .NET=007F  WHATWG=001A
+    80  .NET=0080  WHATWG=FFFD
+    81  .NET=30FB  WHATWG=FFFD
+    82  .NET=30FB  WHATWG=FFFD
+cp936 (gbk): single 127/256 differ; pairs 8417/32256 differ; kinds {"js=FFFD(net maps)":8443,"both-map-differently":101}
+    81  .NET=003F  WHATWG=FFFD
+    82  .NET=003F  WHATWG=FFFD
+    83  .NET=003F  WHATWG=FFFD
+    84  .NET=003F  WHATWG=FFFD
+    85  .NET=003F  WHATWG=FFFD
+    86  .NET=003F  WHATWG=FFFD
+cp949 (euc-kr): single 127/256 differ; pairs 23844/32256 differ; kinds {"both-map-differently":4611,"js=FFFD(net maps)":19360}
+    81  .NET=003F  WHATWG=0081
+    82  .NET=003F  WHATWG=0082
+    83  .NET=003F  WHATWG=0083
+    84  .NET=003F  WHATWG=0084
+    85  .NET=003F  WHATWG=0085
+    86  .NET=003F  WHATWG=0086
+cp950 (big5): single 126/256 differ; pairs 12536/32256 differ; kinds {"js=FFFD(net maps)":12662}
+    81  .NET=003F  WHATWG=FFFD
+    82  .NET=003F  WHATWG=FFFD
+    83  .NET=003F  WHATWG=FFFD
+    84  .NET=003F  WHATWG=FFFD
+    85  .NET=003F  WHATWG=FFFD
+    86  .NET=003F  WHATWG=FFFD
+cp1250 (windows-1250): single 0/256 differ; pairs 0/0 differ; kinds {}
+cp1251 (windows-1251): single 0/256 differ; pairs 0/0 differ; kinds {}
+cp1252 (windows-1252): single 0/256 differ; pairs 0/0 differ; kinds {}
+cp1253 (windows-1253): single 3/256 differ; pairs 0/0 differ; kinds {"js=FFFD(net maps)":3}
+    AA  .NET=F8F9  WHATWG=FFFD
+    D2  .NET=F8FA  WHATWG=FFFD
+    FF  .NET=F8FB  WHATWG=FFFD
+cp1254 (windows-1254): single 0/256 differ; pairs 0/0 differ; kinds {}
+cp1255 (windows-1255): single 10/256 differ; pairs 0/0 differ; kinds {"js=FFFD(net maps)":10}
+    D9  .NET=F88D  WHATWG=FFFD
+    DA  .NET=F88E  WHATWG=FFFD
+    DB  .NET=F88F  WHATWG=FFFD
+    DC  .NET=F890  WHATWG=FFFD
+    DD  .NET=F891  WHATWG=FFFD
+    DE  .NET=F892  WHATWG=FFFD
+cp1256 (windows-1256): single 0/256 differ; pairs 0/0 differ; kinds {}
+cp1257 (windows-1257): single 2/256 differ; pairs 0/0 differ; kinds {"js=FFFD(net maps)":2}
+    A1  .NET=F8FC  WHATWG=FFFD
+    A5  .NET=F8FD  WHATWG=FFFD
+cp1258 (windows-1258): single 0/256 differ; pairs 0/0 differ; kinds {}

@@ -161,6 +161,18 @@
       "cache": false,
       "dependsOn": ["build"],
       "options": { "command": "pwsh -NoProfile -File scripts/nx-leg.ps1 nuget", "cwd": "{workspaceRoot}" }
+    },
+    "scale-ts": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": ["build"],
+      "options": { "command": "pwsh -NoProfile -File scripts/nx-leg.ps1 scale-ts", "cwd": "{workspaceRoot}" }
+    },
+    "scale-cs": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": ["build"],
+      "options": { "command": "pwsh -NoProfile -File scripts/nx-leg.ps1 scale-cs", "cwd": "{workspaceRoot}" }
     }
   }
 }

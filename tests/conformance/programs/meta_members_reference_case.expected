@@ -1,0 +1,10 @@
+layer Obj null
+style Ref 0
+owner Obj null
+Obj 16
+true
+Line.layer: the DxfValue.Obj payload is not a Layer
+Line.layer: the value is not a DxfValue.Obj
+24
+Line.style: the DxfValue.Ref payload is not a LineType
+Obj 16

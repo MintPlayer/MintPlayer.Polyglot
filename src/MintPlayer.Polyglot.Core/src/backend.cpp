@@ -328,6 +328,9 @@ constexpr Coverage kCoverage[] = {
     {"IsTest", nullptr},   {"AsCast", nullptr},   // P37 B: `is` / `as` (instanceof/isinstance everywhere)
     {"NullAssert", nullptr}, // P40 A4: `x!` on a nullable operand (and the `opt!` fail arm) — no stance excuses it
     {"MethodCall", nullptr}, {"Binary", nullptr},
+    // P42 D11: `super.m(…)` / `super.p` — no stance excuses them (a missing rule would print the `this` spelling);
+    // `super.p = v` runs a base property setter, so a target without setters excuses it.
+    {"SuperCall", nullptr}, {"SuperMember", nullptr}, {"SuperMemberSet", "propertySetters"},
     {"MakeCase", "patternMatching"}, // a union-constructor node — only reachable when unions/match are
     {"Match", "patternMatching"}, {"With", "withExpressions"}, {"Await", "async"}, {"Lambda", "closures"},
     {"ForStmt", nullptr}, {"TryStmt", "exceptions"}, {"IndexAssign", nullptr}, {"TupleLet", nullptr},
@@ -592,6 +595,15 @@ std::unique_ptr<LoadedBackend> buildBackend(const std::string& artifactJson, std
         }
     }
 
+    // P42 R7: a checked integer type (i53) is checked on every target, so each plugin must say how. Without an entry its
+    // arithmetic would emit unchecked: a silent drop of the type's one guarantee.
+    for (const char* ct : kCheckedIntTypes)
+        if (!spec.spec.checkInt.count(ct)) {
+            error = "plugin '" + name + "': spec.checkInt has no entry for the checked integer type '" + ct +
+                    "' ({\"template\": \"…$x…\", \"requires\": [prelude, …]}; P42 R7)";
+            return nullptr;
+        }
+
     // P40 B1: the target options this plugin accepts, and every `option.<name>` its rules read must be one of
     // them (an undeclared reference would read "" forever — the anti-silent-drop contract, applied to options).
     std::vector<TargetOptionDecl> optionDecls;
@@ -645,18 +657,25 @@ std::unique_ptr<LoadedBackend> buildBackend(const std::string& artifactJson, std
                 }
                 b.preludeKeys.push_back(r.asString());
             }
+            if (const json::Value& simple = v["simple"]; simple.kind != json::Value::Kind::Null) {
+                if (simple.kind != json::Value::Kind::String) {
+                    error = "plugin '" + name + "': std binding '" + kv.first + "': 'simple' must be a template string";
+                    return nullptr;
+                }
+                b.simpleTmpl = simple.asString();
+            }
             for (const auto& m : v.members)
-                if (m.first != "template" && m.first != "requires") {
+                if (m.first != "template" && m.first != "requires" && m.first != "simple") {
                     error = "plugin '" + name + "': std binding '" + kv.first + "': unknown key '" + m.first + "'";
                     return nullptr;
                 }
             // A type spelling is rendered through the Type rule, not emitted as an expression, so nothing
             // would record its requirements — refuse rather than silently drop them.
             const std::string typeSuffix = ".type";
-            if (!b.preludeKeys.empty() && kv.first.size() > typeSuffix.size() &&
+            if ((!b.preludeKeys.empty() || !b.simpleTmpl.empty()) && kv.first.size() > typeSuffix.size() &&
                 kv.first.compare(kv.first.size() - typeSuffix.size(), typeSuffix.size(), typeSuffix) == 0) {
-                error = "plugin '" + name + "': std binding '" + kv.first +
-                        "': 'requires' is not supported on a type spelling";
+                error = "plugin '" + name + "': std binding '" + kv.first + "': '" +
+                        (b.preludeKeys.empty() ? "simple" : "requires") + "' is not supported on a type spelling";
                 return nullptr;
             }
             overlays[kv.first] = std::move(b);

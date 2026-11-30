@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "mintplayer/polyglot/diagnostics.hpp"
@@ -48,6 +50,17 @@ inline TypeRef namedType(std::string n) {
     return t;
 }
 
+// P42 R7 (D15): the CHECKED integer types. Arithmetic on one throws (.NET's overflow text, on every target) outside the
+// type's range instead of wrapping (§3.C), and so does a narrowing cast into it. `i53` (±(2^53−1)) is the only one: a
+// plain number on JS, so handles and Map keys skip `bigint`. Each target plugin declares the check as data
+// (spec.checkInt), and the loader refuses a plugin that lacks one.
+inline constexpr const char* kCheckedIntTypes[] = {"i53"};
+inline bool isCheckedIntName(const std::string& n) {
+    for (const char* c : kCheckedIntTypes)
+        if (n == c) return true;
+    return false;
+}
+
 // Collapse a TypeRef to the scalar lattice for the MVP checker; non-scalar/named types are Unknown.
 inline Ty scalarTyOf(const TypeRef& t) {
     if (t.kind != TypeRef::Kind::Named || t.nullable || !t.args.empty()) return Ty::Unknown;
@@ -59,10 +72,55 @@ inline Ty scalarTyOf(const TypeRef& t) {
     return Ty::Unknown;
 }
 
+// P42 R8 (D16): the owning pointer of an AST node. It is `std::unique_ptr` with one addition: COPYING it clones
+// the node, so a whole parse (a CompilationUnit) is a value. The per-process parse cache (parse_cache.hpp) keeps one
+// pristine parse per module and hands every compile its own copy (sema annotates the tree it is given). Moving
+// never allocates and is noexcept, so a vector of nodes still moves (never copies) when it grows: the nodes below
+// an element keep their addresses, which sema's pointer maps rely on (asserted at the end of this file).
+template <class T>
+class Own {
+public:
+    Own() noexcept = default;
+    Own(std::nullptr_t) noexcept {}
+    explicit Own(T* p) noexcept : p_(p) {}
+    template <class U>
+    Own(std::unique_ptr<U>&& p) noexcept : p_(std::move(p)) {}
+    Own(Own&& o) noexcept = default;
+    Own(const Own& o) : p_(o.p_ ? std::make_unique<T>(*o.p_) : nullptr) {}
+    ~Own() = default;
+    Own& operator=(Own&& o) noexcept = default;
+    Own& operator=(const Own& o) {
+        if (this != &o) p_ = o.p_ ? std::make_unique<T>(*o.p_) : nullptr;
+        return *this;
+    }
+    template <class U>
+    Own& operator=(std::unique_ptr<U>&& p) noexcept {
+        p_ = std::move(p);
+        return *this;
+    }
+    Own& operator=(std::nullptr_t) noexcept {
+        p_.reset();
+        return *this;
+    }
+
+    T* get() const noexcept { return p_.get(); }
+    T& operator*() const noexcept { return *p_; }
+    T* operator->() const noexcept { return p_.get(); }
+    explicit operator bool() const noexcept { return static_cast<bool>(p_); }
+    T* release() noexcept { return p_.release(); }
+    void reset(T* p = nullptr) noexcept { p_.reset(p); }
+
+    friend bool operator==(const Own& a, std::nullptr_t) noexcept { return !a.p_; }
+    friend bool operator==(const Own& a, const Own& b) noexcept { return a.p_ == b.p_; }
+
+private:
+    std::unique_ptr<T> p_;
+};
+
 struct Expr;
-using ExprPtr = std::unique_ptr<Expr>;
+using ExprPtr = Own<Expr>;
 struct Stmt;
-using StmtPtr = std::unique_ptr<Stmt>;
+using StmtPtr = Own<Stmt>;
 
 // P37 D — an attribute attached to a declaration: `[Name(args)]`. One usage syntax for both tiers;
 // the resolved DECLARATION picks the tier (Tier 1 `extern attribute` pass-through vs Tier 2
@@ -168,6 +226,13 @@ struct Expr {
     bool callStable = false;
     // Name (set by sema — P40 review r5, part 2): a read of a MODULE value from inside a lambda (see ir::Var).
     bool liveModuleRead = false;
+    // Call `Meta.member` / `Meta.get` written by the `Meta.members` desugaring (P42 D8), for a member or level
+    // known to carry the attribute: its result is `A`, not `A?`.
+    bool metaPresent = false;
+    // P42 D8: the compiler-written result of a desugared intrinsic (`Meta.members<T, A, V>()` becomes a list
+    // literal of `MetaMember(...)` constructions). Only its `typeArgs` were spelled by the user: the D16 scope pass
+    // judges those and nothing below, and the user-name checks skip the subtree (its `_pg_` locals are ours).
+    bool synthesized = false;
 
     ExprPtr lhs;                // operand/object/left/callee/base/cond/scrutinee
     ExprPtr rhs;                // Binary/Range right | IfExpr then
@@ -185,6 +250,10 @@ struct Expr {
     std::string uniqueName;        // Call: the resolved overload's UNIQUE name (FunctionDecl::uniqueName); empty = none
     std::string staticOwner;       // Name/Call: resolves to a static/const member of this enclosing class
                                    // (set by sema so lowering can qualify it as `Owner.member`); empty = none
+    // Member (the callee of a call, set by sema — P42 slice 6): the key (`extensionKey`) of the extension the call
+    // resolved to — `List<i32>.sum` for a specialization, `List.map` for a generic one. Lowering and the scope pass
+    // read it instead of re-deriving the key from the receiver's name, which cannot tell the two apart. Empty = none.
+    std::string extKey;
     std::vector<std::string> preludeKeys; // Extern: manifest prelude keys the text needs (P40 §0 binding `requires`)
 };
 
@@ -262,6 +331,9 @@ struct TargetBinding {
     // `{ "template": …, "requires": [...] }`. Lowering copies them onto the ir::Bound/ir::Extern, and
     // emitting that node records them, so a helper is emitted exactly where its caller is.
     std::vector<std::string> preludeKeys;
+    // P42: a std binding's `"simple"` template (StdBinding::simpleTmpl) — lowering picks it over `code` when
+    // every placeholder it repeats is rereadable. Empty for source arms and plain-string bindings.
+    std::string simpleCode;
 };
 
 
@@ -367,6 +439,61 @@ struct ExtensionDecl {                   // `extension fn Receiver.name<...>(...
     std::vector<TargetBinding> bindings; // per-target FFI arms (a bound method on an existing type, e.g. string)
     std::string originModule;            // module linking (§4.5): see FunctionDecl.originModule
 };
+
+// A type as source spells it, with no spaces (`List<i32>`, `Map<string,List<u8>>`, `(i32)=>bool`, `i32?`).
+inline std::string typeSpelling(const TypeRef& t) {
+    std::string s;
+    auto list = [&](const std::vector<TypeRef>& ts) {
+        for (std::size_t i = 0; i < ts.size(); ++i) s += (i ? "," : "") + typeSpelling(ts[i]);
+    };
+    if (t.kind == TypeRef::Kind::Named) {
+        s = t.name;
+        if (!t.args.empty()) { s += "<"; list(t.args); s += ">"; }
+    } else {
+        s = "(";
+        list(t.args);
+        s += ")";
+        if (t.kind == TypeRef::Kind::Function) s += "=>" + (t.ret.empty() ? std::string("unit") : typeSpelling(t.ret[0]));
+    }
+    if (t.nullable) s += "?";
+    return s;
+}
+inline bool typeMentionsAny(const TypeRef& t, const std::vector<GenericParam>& gs) {
+    if (t.kind == TypeRef::Kind::Named && t.args.empty())
+        for (const auto& g : gs) if (g.name == t.name) return true;
+    for (const auto& a : t.args) if (typeMentionsAny(a, gs)) return true;
+    for (const auto& r : t.ret) if (typeMentionsAny(r, gs)) return true;
+    return false;
+}
+// P42 slice 6: an extension's identity. A receiver with type arguments, none of them one of the extension's type
+// variables, is a SPECIALIZATION (`extension fn List<i32>.sum()`): it is keyed by its full spelling (`List<i32>.sum`),
+// so `List<i64>.sum` and a generic `List<T>.sum` (keyed `List.sum`, by the receiver's name) are three extensions,
+// not duplicates. A call tries the specialization for its receiver first: the more specific one wins. Sema lifts
+// the receiver's type variables into `generics` before anything reads the key, so `List<T>` is never mistaken for
+// a specialization (only a pass that runs before sema sees it unlifted, and there the spelling is still an identity).
+inline std::string extensionKey(const TypeRef& receiver, const std::vector<GenericParam>& generics, const std::string& name) {
+    if (!receiver.args.empty() && !typeMentionsAny(receiver, generics)) {
+        TypeRef r = receiver;
+        r.nullable = false;
+        return typeSpelling(r) + "." + name;
+    }
+    return receiver.name + "." + name;
+}
+inline std::string extensionKey(const ExtensionDecl& e) { return extensionKey(e.receiver, e.generics, e.name); }
+// The receiver part of a key as an identifier fragment: `List<i32>.sum` -> `List_i32`, `List.map` -> `List`.
+inline std::string extensionKeyIdent(const std::string& key) {
+    std::string recv = key.substr(0, key.rfind('.'));
+    std::string out;
+    for (char ch : recv) {
+        const bool word = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
+        if (word) out += ch;
+        else if (ch == '?') out += "_opt"; // `List<i32?>` stays apart from `List<i32>`
+        else if (!out.empty() && out.back() != '_') out += '_';
+    }
+    while (!out.empty() && out.back() == '_') out.pop_back();
+    return out;
+}
+
 struct ValueDecl {                       // top-level `const` / `let`
     bool isConst = false;
     std::string name;
@@ -436,5 +563,21 @@ struct CompilationUnit {
     // an attached-but-unqueried attribute record emits ZERO output).
     std::vector<std::string> metaMaterialized;
 };
+
+// P42 R8: a growing vector must MOVE its elements (see Own): every node type moves without throwing. A new node
+// type joins this list; a new SourcePos / TypeRef / node field also joins the parse cache's restamp walk
+// (parse_cache.cpp), or a cached module's positions would keep the file id of the compile that parsed it.
+static_assert(std::is_nothrow_move_constructible_v<Expr> && std::is_nothrow_move_constructible_v<Stmt> &&
+              std::is_nothrow_move_constructible_v<Param> && std::is_nothrow_move_constructible_v<AttrArg> &&
+              std::is_nothrow_move_constructible_v<AttrUse> && std::is_nothrow_move_constructible_v<Pattern> &&
+              std::is_nothrow_move_constructible_v<MatchArm> && std::is_nothrow_move_constructible_v<FieldInit> &&
+              std::is_nothrow_move_constructible_v<CatchClause> && std::is_nothrow_move_constructible_v<Member> &&
+              std::is_nothrow_move_constructible_v<FunctionDecl> && std::is_nothrow_move_constructible_v<RecordDecl> &&
+              std::is_nothrow_move_constructible_v<ClassDecl> && std::is_nothrow_move_constructible_v<InterfaceDecl> &&
+              std::is_nothrow_move_constructible_v<ExtensionDecl> && std::is_nothrow_move_constructible_v<ValueDecl> &&
+              std::is_nothrow_move_constructible_v<EnumDecl> && std::is_nothrow_move_constructible_v<UnionDecl> &&
+              std::is_nothrow_move_constructible_v<UnionCase> && std::is_nothrow_move_constructible_v<ExternAttrDecl> &&
+              std::is_nothrow_move_constructible_v<ImportDecl> && std::is_nothrow_move_constructible_v<TypeRef>,
+              "an AST node type must be nothrow-move-constructible (a vector of it would copy, i.e. deep-clone, on growth)");
 
 } // namespace mintplayer::polyglot
