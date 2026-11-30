@@ -4,10 +4,12 @@
 #   nochange  the same build again over the existing output
 #   touch     one module (the middle one) gains a line, then the build runs again
 # It prints one table row per build and FAILS (exit 1) when a gate is crossed, for every top count measured:
-#   - the cold build at the largest size takes more than -LimitSeconds (60 s, D17), or
+#   - a cold build at the largest size takes more than -LimitSeconds (60 s, D17; every cold build must pass), or
 #   - best(largest) / best(smallest), scaled to the work, exceeds -MaxRatio (2.3, D17; the sizes double, so a linear
-#     build reads ~2). "best" is the fastest phase measured at that size: every phase is a full build (the CLI
-#     keeps nothing across processes), and the minimum steadies a ratio whose small side can be under a second.
+#     build reads ~2). "best" is the fastest build measured at that size, over every phase and round: every phase
+#     is a full build (the CLI keeps nothing across processes), and the minimum steadies the ratio against runner
+#     noise. One timing per size moved the 50-top ratio by more than 10 % between runs (2.03-2.23 scaled), so
+#     the many-tops shape runs -ManyTopsRounds (2) interleaved rounds: 400, 800, 400, 800.
 # Acceptance for issue #83 is <= 30 s per target (PLAN slice 8): the table shows it, the gate stays at 60 s.
 #
 # The work is the source lines the roots compile: for every root (a file no other file imports, the CLI's own rule),
@@ -18,7 +20,8 @@
 # have grown by had the work grown exactly with N. Both are printed.
 #
 # `-Phases` picks the phases per top count: `-Phases cold,nochange,touch -ManyTopsPhases cold` is CI's shape (the
-# 50-top fixture is timed cold, which is what its gate reads; its rebuild phases would double the leg).
+# 50-top fixture is timed cold, which is what its gates read; its rebuild phases would add no sample the second
+# round does not, at the same cost).
 #
 # `-NuGet <feed dir>` (csharp only) times the same phases through the MSBuild package instead of the bare CLI: the
 # fixture becomes a class library referencing MintPlayer.Polyglot.MSBuild <-NuGetVersion> from that local feed (pack
@@ -33,6 +36,7 @@ param(
     [string[]]$Tops = @('1', '50'),
     [string[]]$Phases = @('cold', 'nochange', 'touch'),
     [string[]]$ManyTopsPhases = @('cold'),
+    [int]$ManyTopsRounds = 2,
     [double]$LimitSeconds = 60,
     [double]$MaxRatio = 2.3,
     [string]$Work,
@@ -133,61 +137,72 @@ function New-NuGetProject([string]$proj) {
 
 foreach ($t in $Tops) {
     $phasesHere = if ($t -gt 1) { $ManyTopsPhases } else { $Phases }
-    foreach ($n in $Sizes) {
-        $proj = Join-Path $Work "n$n-t$t"
-        $genSw = [System.Diagnostics.Stopwatch]::StartNew()
-        & $gen -N $n -Tops $t -Out $proj | Out-Null
-        $genSw.Stop()
-        if ($NuGet) { New-NuGetProject $proj }
-        $lines, $closureLines = Get-ProjectWork $proj
-        foreach ($phase in @('cold', 'nochange', 'touch')) {
-            if ($phase -notin $phasesHere) { continue }
-            if ($phase -eq 'cold') {
-                foreach ($d in @('out', 'obj', 'bin')) { $p = Join-Path $proj $d; if (Test-Path $p) { Remove-Item -Recurse -Force $p } }
+    $rounds = if ($t -gt 1) { [math]::Max(1, $ManyTopsRounds) } else { 1 }
+    $sizeWork = @{} # not $work: PowerShell names ignore case, and -Work is the work directory
+    # Rounds interleave the sizes (400, 800, 400, 800), so a slow stretch of the runner lands on both sides.
+    for ($round = 1; $round -le $rounds; $round++) {
+        foreach ($n in $Sizes) {
+            $proj = Join-Path $Work "n$n-t$t"
+            if (-not $sizeWork.ContainsKey($n)) {
+                $genSw = [System.Diagnostics.Stopwatch]::StartNew()
+                & $gen -N $n -Tops $t -Out $proj | Out-Null
+                $genSw.Stop()
+                if ($NuGet) { New-NuGetProject $proj }
+                $lines, $closureLines = Get-ProjectWork $proj
+                $sizeWork[$n] = @{ Lines = $lines; ClosureLines = $closureLines; Gen = $genSw.Elapsed.TotalSeconds }
             }
-            if ($phase -eq 'touch') {
-                $mid = Join-Path $proj "src/m$([int]($n / 2)).pg"
-                [System.IO.File]::AppendAllText($mid, "fn touched(): i32 => $n`n")
-            }
-            $log = Join-Path $proj "build-$phase.log"
-            $r = Invoke-Timed $proj $log
-            $files = 0
-            $outDir = Join-Path $proj "out"
-            if (Test-Path $outDir) { $files = @(Get-ChildItem -Path $outDir -Recurse -File).Count }
-            $rows.Add([pscustomobject]@{
-                Target = $Target; N = $n; Tops = $t; Phase = $phase; Seconds = [math]::Round($r.Seconds, 2)
-                Rc = $r.Rc; Files = $files; Lines = $lines; ClosureLines = $closureLines
-                GenSeconds = [math]::Round($genSw.Elapsed.TotalSeconds, 1)
-            })
-            if ($r.Rc -ne 0) {
-                $failed = $true
-                Write-Host "[FAIL] $Target N=$n tops=$t $phase exited $($r.Rc); the log's tail:"
-                Get-Content $log -Tail 30 | ForEach-Object { Write-Host "    $_" }
+            foreach ($phase in @('cold', 'nochange', 'touch')) {
+                if ($phase -notin $phasesHere) { continue }
+                if ($phase -eq 'cold') {
+                    foreach ($d in @('out', 'obj', 'bin')) { $p = Join-Path $proj $d; if (Test-Path $p) { Remove-Item -Recurse -Force $p } }
+                }
+                if ($phase -eq 'touch') {
+                    $mid = Join-Path $proj "src/m$([int]($n / 2)).pg"
+                    [System.IO.File]::AppendAllText($mid, "fn touched$round(): i32 => $n`n")
+                }
+                $log = Join-Path $proj "build-$phase-$round.log"
+                $r = Invoke-Timed $proj $log
+                $files = 0
+                $outDir = Join-Path $proj "out"
+                if (Test-Path $outDir) { $files = @(Get-ChildItem -Path $outDir -Recurse -File).Count }
+                $rows.Add([pscustomobject]@{
+                    Target = $Target; N = $n; Tops = $t; Round = $round; Phase = $phase
+                    Seconds = [math]::Round($r.Seconds, 2); Rc = $r.Rc; Files = $files; Lines = $sizeWork[$n].Lines
+                    ClosureLines = $sizeWork[$n].ClosureLines; GenSeconds = [math]::Round($sizeWork[$n].Gen, 1)
+                })
+                if ($r.Rc -ne 0) {
+                    $failed = $true
+                    Write-Host "[FAIL] $Target N=$n tops=$t round $round $phase exited $($r.Rc); the log's tail:"
+                    Get-Content $log -Tail 30 | ForEach-Object { Write-Host "    $_" }
+                }
             }
         }
     }
 }
 
-$rows | Format-Table Target, N, Tops, Phase, Seconds, Rc, Files, Lines, ClosureLines, GenSeconds -AutoSize |
+$rows | Format-Table Target, N, Tops, Round, Phase, Seconds, Rc, Files, Lines, ClosureLines, GenSeconds -AutoSize |
     Out-String -Width 200 | Write-Host
 
-# The gates, per top count, on the cold builds.
+# The gates, per top count.
 $small = $Sizes[0]
 $large = $Sizes[-1]
 foreach ($t in $Tops) {
     $cold = @($rows | Where-Object { $_.Tops -eq $t -and $_.Phase -eq 'cold' -and $_.Rc -eq 0 })
-    $atLarge = $cold | Where-Object { $_.N -eq $large } | Select-Object -First 1
+    # The 60 s gate reads EVERY cold build at the largest size: the slowest one must pass.
+    $atLarge = $cold | Where-Object { $_.N -eq $large } | Sort-Object Seconds -Descending | Select-Object -First 1
     $atSmall = $cold | Where-Object { $_.N -eq $small } | Select-Object -First 1
     if (-not $atLarge) { continue } # its failure is reported above
+    $nCold = @($cold | Where-Object { $_.N -eq $large }).Count
+    $slowest = if ($nCold -gt 1) { " (the slowest of $nCold)" } else { "" }
     if ($atLarge.Seconds -gt $LimitSeconds) {
         $failed = $true
-        Write-Host "[FAIL] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s (limit $LimitSeconds s)"
+        Write-Host "[FAIL] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s$slowest (limit $LimitSeconds s)"
     } else {
-        Write-Host "[PASS] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s (limit $LimitSeconds s)"
+        Write-Host "[PASS] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s$slowest (limit $LimitSeconds s)"
     }
     if ($atSmall -and $large -gt $small) {
-        # The ratio reads the FASTEST build of each size: every phase is a full build (the CLI keeps nothing
-        # across processes), so the minimum steadies a ratio whose small side can be under a second.
+        # The ratio reads the FASTEST build of each size, over every phase and round: every phase is a full build
+        # (the CLI keeps nothing across processes), so the minimum steadies a ratio against runner noise.
         $best = @{}
         foreach ($sz in @($small, $large)) {
             $best[$sz] = ($rows | Where-Object { $_.Tops -eq $t -and $_.N -eq $sz -and $_.Rc -eq 0 } |

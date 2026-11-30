@@ -643,9 +643,11 @@ the rest. The guard legs measure the result in CI; if a profile is needed again,
     target is slower is runner variance. All are under the 60 s gate (~1.4× headroom over the worst). The 50-top
     shape misses the ≤ 30 s acceptance; per D17 that goes to the maintainer, and the cross-root reuse it needs
     is #86 item 3.
-  - The ratio reads the fastest of the phases a shape measures. At one top, the cold, no-change and touch rows are
-    each a full build (the CLI keeps nothing across processes), and a sub-second fast run made the plain cold
-    ratio noisy (2.15 once). The 60 s gate still reads the cold build.
+  - The ratio reads the fastest build of each size, over the phases and rounds a shape measures. At one top, the
+    cold, no-change and touch rows are each a full build (the CLI keeps nothing across processes), and a
+    sub-second fast run made the plain cold ratio noisy (2.15 once). The 50-top shape runs two interleaved rounds
+    (400, 800, 400, 800): with one timing per size, its scaled ratio read 2.03–2.23 across runs. The 60 s gate
+    reads every cold build at 800 modules; the slowest must pass.
   - The LSP issue is #86.
 
 ## Slice 9 — docs

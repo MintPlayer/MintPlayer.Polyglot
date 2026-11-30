@@ -607,9 +607,14 @@ instead. LSP incremental analysis becomes a separate issue (D18): #86.
   covers a larger share of a larger project. The first CI run read a raw 2.24 (C#) and 2.20 (TS) there: the
   fixture, not the compiler, against the 2.3 limit. The runner now gates the raw ratio × 2 / the work ratio, which
   is 2.0 for a linear build at any top count. It prints both. The limit (2.3) and its meaning ("linear is 2.0")
-  are D17's, unchanged. Each side of the ratio is the fastest phase measured at that size. At one top, the cold,
-  no-change and touch rows are each a full build, because the CLI keeps nothing across processes. A fast run's
-  sub-second small side once read 2.15, and the minimum steadies that. The 60 s gate still reads the cold build.
+  are D17's, unchanged. Each side of the ratio is the fastest build measured at that size, over every phase and
+  round. At one top, the cold, no-change and touch rows are each a full build, because the CLI keeps nothing
+  across processes. A fast run's sub-second small side once read 2.15, and the minimum steadies that.
+- **The 50-top shape runs two rounds.** With one timing per size, its scaled ratio read 2.03–2.23 across four
+  runs (raw 2.19–2.41), so one slow build on a shared runner came within 0.07 of the limit. The runner now times
+  it twice per size, interleaved (400, 800, 400, 800), so a slow stretch lands on both sides, and the ratio
+  reads the fastest build of each size. The 60 s gate reads every cold build at 800 modules: the slowest must
+  pass. The second round costs the leg about 55 s, which keeps it inside the five-minute wall beside `coverage`.
 - **Measured** (three CI runs on `ubuntu-22.04`, cold builds of 800 modules):
 
   | Run | C# 1 top | TS 1 top | C# 50 tops | TS 50 tops |
