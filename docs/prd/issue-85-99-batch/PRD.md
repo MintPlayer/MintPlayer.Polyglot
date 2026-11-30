@@ -155,6 +155,28 @@ one semantically correct answer each.
 - **Spike S7** maps the blast radius before the slice starts: which tables need module keys, how `fns_` overload sets
   and `types_` change, and what the LSP's semantic model needs.
 - This is the PR's largest single change (L–XL).
+- **As decided after S7 (maintainer, 2026-11-30: "the semantically correct, robust solution" — identity everywhere).**
+  - **Identity is a declaration key.** Every user declaration (types, union cases, module values; functions and
+    extensions see below) carries the key `Name` + `\x01` + its file id + `\x02` as its internal name, in the
+    declaration and in every reference: `TypeRef`, every name field of the AST and IR, every table. Builtins, std and
+    core keep bare names (the compiler names them). So all 86 tables and every name comparison tell two same-named
+    declarations apart *by construction*: nothing has to remember to compare a separate module field, and a missed
+    spot cannot silently conflate two declarations. `\x01` sorts below every printable character, so orders keyed by
+    name are unchanged; neither byte can reach generated text from a literal (`unicode::mustEscape`).
+  - **A pre-sema resolver** (after linking) assigns the keys and rewrites each reference to the key of the one
+    declaration its module sees (the D16 `scopeVisible` rule), walking scopes lexically so a local that shadows a
+    module value is left alone. Two visible declarations is the D15 error; one declared but not imported is the D16
+    message, reported there.
+  - **Functions and extensions** stay overload sets by bare name, filtered by the caller's visibility (P40 A8); the
+    chosen declaration's identity (name + file) keys their tables, and two same-signature declarations are an error
+    only for a module that sees both.
+  - **Source names return at the boundaries only:** the template engine's value read (so `ident`, `identType` and
+    `identFn` escape the source name), diagnostics, and the LSP model. Finished output is asserted free of key
+    bytes — a leak is an internal error, never silently stripped. Checks on literal names (`main`, reserved and
+    forbidden identifiers, refused class names) compare the source name.
+  - **Name scopes per target** (a manifest fact): TS and Python name things per file, so an output file that would
+    print two declarations under one source name is refused; C# and PHP name things per namespace, which is the
+    whole closure until slice 10's layout, so two user types of one source name are refused there until then.
 
 ### 3.6 C# and PHP output layout (D18, D12, D3) — #91, and D15 on the flat-namespace targets
 

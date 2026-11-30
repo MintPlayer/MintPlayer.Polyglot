@@ -361,6 +361,12 @@ cannot carry `simple`; a non-string `simple` fails the load.
   overload marker `$` → `__`); applied via `{"fn":"mangleName"}` / the decl-context `mangle`.
 - `caseInsensitive: true`: the target matches `keywords` and `functionBuiltins` regardless of case (PHP: a
   class `Finally` is the keyword `finally`); list them lowercase.
+- `functionBuiltins` (`{ suffix, names }`): for a target whose user free functions share one global namespace with
+  the runtime's own functions (PHP), a declared function whose name is in `names` takes `suffix` at its
+  declaration and every call (`identFn`). The list must be **complete**: a missing name is a runtime redeclaration
+  error, not a diagnostic. PHP's list is `get_defined_functions()["internal"]` of a stock PHP 8.5, plus mbstring's
+  `mb_*` functions and a few language constructs; an extra name costs only a suffix (P43, found by `sizeOf`, which
+  is PHP's `sizeof`).
 
 **Function names across modules (P40 review r3).** `decl.mangledName` / `node.mangledCallee` mangle only
 within the declaring module's visible overload set (a module-scoped target — TS, Python — uses them). A target

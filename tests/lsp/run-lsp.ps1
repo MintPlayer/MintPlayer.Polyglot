@@ -88,13 +88,39 @@ function Read-Message($stream, [int]$timeoutMs) {
     return ($json | ConvertFrom-Json)
 }
 
-# Read messages until $predicate matches one (returned), or the session budget runs out ($null).
-function Read-Until($stream, [scriptblock]$predicate) {
+# Every message Read-Until sees, summarized (the last 30), so a failed wait can show what did arrive.
+$script:seen = [System.Collections.Generic.List[string]]::new()
+function Note-Seen($m) {
+    $s = "{0:N1}s " -f ($sessionSw.ElapsedMilliseconds / 1000.0)
+    if ($null -ne $m.method) {
+        $s += $m.method
+        if ($m.method -eq "textDocument/publishDiagnostics") {
+            $d = @($m.params.diagnostics)
+            $s += " " + $m.params.uri + " (" + $d.Count + ")"
+            if ($d.Count -gt 0) { $s += " " + $d[0].message }
+        }
+    } else {
+        $s += "reply id=" + $m.id
+    }
+    $script:seen.Add($s)
+    if ($script:seen.Count -gt 30) { $script:seen.RemoveAt(0) }
+}
+function Show-Seen([string]$why) {
+    Write-Host "       ($why; the last messages received:)"
+    foreach ($s in $script:seen) { Write-Host "         $s" }
+}
+
+# Read messages until $predicate matches one (returned), or the session budget — or $limitMs, when given — runs
+# out ($null).
+function Read-Until($stream, [scriptblock]$predicate, [int]$limitMs = 0) {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($true) {
         $rem = RemainingMs
+        if ($limitMs -gt 0) { $rem = [math]::Min($rem, $limitMs - [int]$sw.ElapsedMilliseconds) }
         if ($rem -le 0) { return $null }
         $msg = Read-Message $stream $rem
         if ($null -eq $msg) { return $null }
+        Note-Seen $msg
         if (& $predicate $msg) { return $msg }
     }
 }
@@ -265,27 +291,37 @@ try {
             jsonrpc = "2.0"; method = "textDocument/didOpen"
             params = @{ textDocument = @{ uri = $appUri; languageId = "polyglot"; version = 1; text = $appSrc } }
         }
-        $appDiag = Read-Until $stdout { param($m) $m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $appUri }
+        $appDiag = Read-Until $stdout { param($m) $m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $appUri } 4000
         Assert ($null -ne $appDiag -and @($appDiag.params.diagnostics).Count -eq 0) "the importer analyzes clean"
+        if ($null -eq $appDiag -or @($appDiag.params.diagnostics).Count -ne 0) {
+            Show-Seen "expected a clean publish for $appUri"
+            # Is the server still answering? A reply here means it skipped the publish rather than stalled.
+            Send-Message $stdin @{
+                jsonrpc = "2.0"; id = 7; method = "textDocument/documentSymbol"; params = @{ textDocument = @{ uri = $appUri } }
+            }
+            $probe = Read-Until $stdout { param($m) $m.id -eq 7 } 3000
+            Write-Host ("       (probe: documentSymbol on the importer " + $(if ($null -ne $probe) { "was answered" } else { "got no reply in 3 s" }) + ")")
+        }
         Send-Message $stdin @{
             jsonrpc = "2.0"; method = "textDocument/didOpen"
             params = @{ textDocument = @{ uri = $libUri; languageId = "polyglot"; version = 1; text = $libSrc } }
         }
-        $libDiag = Read-Until $stdout { param($m) $m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $libUri }
+        $libDiag = Read-Until $stdout { param($m) $m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $libUri } 4000
         Assert ($null -ne $libDiag) "the imported module analyzes on open"
         Send-Message $stdin @{
             jsonrpc = "2.0"; method = "textDocument/didChange"
             params = @{ textDocument = @{ uri = $libUri; version = 2 }; contentChanges = @(@{ text = ($libSrc -replace 'base', 'base2') }) }
         }
         $broken = Read-Until $stdout { param($m)
-            $m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $appUri -and @($m.params.diagnostics).Count -ge 1 }
+            $m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $appUri -and @($m.params.diagnostics).Count -ge 1 } 4000
         Assert ($null -ne $broken) "editing the imported module's unsaved buffer re-analyzes its importer"
+        if ($null -eq $broken) { Show-Seen "expected a publish with diagnostics for $appUri" }
         Send-Message $stdin @{
             jsonrpc = "2.0"; method = "textDocument/didChange"
             params = @{ textDocument = @{ uri = $libUri; version = 3 }; contentChanges = @(@{ text = $libSrc }) }
         }
         $fixed = Read-Until $stdout { param($m)
-            $m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $appUri -and @($m.params.diagnostics).Count -eq 0 }
+            $m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $appUri -and @($m.params.diagnostics).Count -eq 0 } 4000
         Assert ($null -ne $fixed) "restoring the imported module clears the importer's diagnostics"
         Send-Message $stdin @{
             jsonrpc = "2.0"; method = "textDocument/didClose"; params = @{ textDocument = @{ uri = $libUri } }
