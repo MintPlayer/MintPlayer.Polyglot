@@ -11,7 +11,9 @@ fn main() {
   print("u8: ${bytes.sum()}")
   let small: List<i8> = [100i8, 100i8]
   print("i8: ${small.sum()}")
-  let top: i64 = 9223372036854775807
+  // i64 stays exact up to the edge. Its wrap is not printed here: PHP has no i64 wrap (the published SPEC §9
+  // caveat), and the C#/TS/Python wrap is the element type's own `+`, which the i64 conformance programs cover.
+  let top: i64 = 9223372036854775806
   let one: i64 = 1
   let longs: List<i64> = [top, one]
   print("i64: ${longs.sum()}")

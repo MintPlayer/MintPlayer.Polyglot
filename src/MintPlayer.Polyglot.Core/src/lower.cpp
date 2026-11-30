@@ -565,7 +565,11 @@ public:
             f.params.push_back({"self", ext.receiver}); // the receiver becomes the leading `self` parameter
             for (const auto& p : ext.params) f.params.push_back(irParam(p));
             inExtension_ = true; // inside the body, `this` denotes the receiver -> lower to `self`
-            if (ext.exprBody) { f.exprBodied = true; f.exprBody = expr(*ext.exprBody); }
+            // P42 slice 6: a std guard is a free function, and a free function emits a block (the parser gives a
+            // user `fn f() => e` a `return e` body), so an expression-bodied guard gets that body too: C# printed
+            // `sortWith`'s guard as an empty block (CS0161).
+            if (ext.exprBody && stdGuard) f.body.push_back(std::make_unique<ir::Return>(ext.exprBody->pos, expr(*ext.exprBody)));
+            else if (ext.exprBody) { f.exprBodied = true; f.exprBody = expr(*ext.exprBody); }
             else f.body = block(ext.body);
             inExtension_ = false;
             f.tempsUsed = endBody();
