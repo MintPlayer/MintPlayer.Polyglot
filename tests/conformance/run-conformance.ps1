@@ -92,7 +92,9 @@ $expectedRefusers = @(
     # Review round 6 — init-order/constructors half: a property setter + an arithmetic operator (both gates above).
     'init_order_setter_op',
     # Review round 7 — language half: a compound `+=` through a user arithmetic operator (the gate above).
-    'init_order_static_compound'
+    'init_order_static_compound',
+    # P42 R4 (T4.4): an override setter writing through `super.flags = v` (the property-setter gate).
+    'super_property_write'
 )
 
 # Normalize the requested target set; the csharp oracle is always present.

@@ -329,6 +329,10 @@ rules are in SPEC §4.7 ("Member tables").
   member, and several exact cases.
 - **The interface rule is met by the capability pass.** A settable subtype-fit interface member's setter uses
   `as I`, which needs `interfaces:runtimeIdentity` (TS refuses it). A read-only one needs no test and passes.
+- **Python hoists block lambdas at every body node** (a pre-existing gap the tables exposed). A table in a
+  module `let` printed an empty Python lambda, because the hoist pass walked statement lists only. Global and
+  static-field initializers now hoist into a `__pg_init()` helper; expression-bodied members that hoist become
+  block bodies; and a constructor's base-call arguments, field initializers and `init` body share one counter.
 
 ### 3.4 R4 — `super.m()` and `super.prop`
 
@@ -353,6 +357,22 @@ The missing piece was an IR shape:
 - **Still refused:** bare `super` as a value (`super_value.pg` stays); `super` in a static member; `super` to
   an abstract member (C# CS0205); a member found nowhere in the base chain; `super.field` on a stored field
   (an inherited field reads through `this`; TS `super.field` would read `undefined`).
+
+**Settled while building slice 5 (2026-11-30).** The itemized list is in `PLAN.md` slice 5, and the user-visible
+rules are in SPEC §4.4 ("Base-member access through `super`") and §6.2 (property overrides).
+
+- **The IR shape is a marked `this`**, `ir::This{isSuper, enclosingClass}`, not a separate `SuperRef` node.
+  It is the same object, so the passes that treat `this` as stable stay right without change. The rule keys are
+  `SuperCall`, `SuperMember` and `SuperMemberSet` (the last paired with `propertySetters`). A manifest without
+  the first two fails to load, so it can never print `this.` for a base access.
+- **Computed properties gained `open`/`override`**, which the `super.p` examples need. An override keeps the
+  type and the accessor set.
+- **Also refused:** a `private` base member, `super?.`, `super` in an operator, a member of an extern base, and
+  `super.p ??= v`.
+- **The construction rule (P40 r5) follows `super` bodies** instead of refusing them, because the dispatch is
+  static.
+- **A pre-existing PHP bug was fixed.** An inherited computed property was read as a field (`$sub->p`). Lowering
+  now looks a property up through the base chain.
 
 ### 3.5 R5 — one constructor per class
 

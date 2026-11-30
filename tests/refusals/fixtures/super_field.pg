@@ -1,0 +1,9 @@
+// REFUSED (P42 R4): `super.x` on a stored field — an inherited field is read through `this`; TS `super.x` reads
+// undefined (fields live on the instance, not the prototype).
+open class A {
+  var x: i32 = 1
+}
+
+class B : A {
+  fn n(): i32 => super.x
+}

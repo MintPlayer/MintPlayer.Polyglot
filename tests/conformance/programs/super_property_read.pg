@@ -1,0 +1,43 @@
+// P42 R4 (T4.3), ACadSharp PolyLine3D: an override getter adds a flag to the base's value (`super.flags | 4`).
+// Two levels deep, the next override reads the middle one through `super`; a call through the base type still
+// dispatches to the override. `Plain` inherits the property untouched and is read through its own type (PHP
+// spells a computed property as a getter method, so an inherited one must be found up the chain).
+import "std.io"
+
+open class Entity {
+  var raw: i32 = 1
+  open var flags: i32 {
+    get => this.raw * 2
+  }
+}
+
+open class PolyLine3D : Entity {
+  override var flags: i32 {
+    get => super.flags | 4
+  }
+}
+
+class Deeper : PolyLine3D {
+  override var flags: i32 {
+    get => super.flags + 100
+  }
+}
+
+class Plain : Entity {
+  fn hello(): string => "plain"
+}
+
+fn main() {
+  let p = PolyLine3D()
+  print(p.flags)
+  p.raw = 8
+  print(p.flags)
+  let e: Entity = p
+  print(e.flags)
+  let q = Plain()
+  print(q.flags)
+  let d = Deeper()
+  print(d.flags)
+  let viaBase: Entity = d
+  print(viaBase.flags)
+}

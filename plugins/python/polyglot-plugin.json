@@ -3136,6 +3136,94 @@
         }
       }
     },
+    "SuperCall": {
+      "tmpl": [
+        "super(",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.superClass"
+            }
+          ]
+        },
+        ", self).",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.method"
+            }
+          ]
+        },
+        "(",
+        {
+          "map": "node.args",
+          "sep": ", "
+        },
+        ")"
+      ]
+    },
+    "SuperMember": {
+      "tmpl": [
+        "super(",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.superClass"
+            }
+          ]
+        },
+        ", self).",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.field"
+            }
+          ]
+        }
+      ]
+    },
+    "SuperMemberSet": {
+      "line": {
+        "tmpl": [
+          "super(",
+          {
+            "fn": "ident",
+            "args": [
+              {
+                "get": "stmt.superClass"
+              }
+            ]
+          },
+          ", ",
+          {
+            "fn": "ident",
+            "args": [
+              {
+                "get": "stmt.superClass"
+              }
+            ]
+          },
+          ").",
+          {
+            "fn": "ident",
+            "args": [
+              {
+                "get": "stmt.field"
+              }
+            ]
+          },
+          ".fset(self, ",
+          {
+            "emit": "stmt.value"
+          },
+          ")"
+        ]
+      }
+    },
     "Match": {
       "tmpl": [
         "(lambda _m: ",

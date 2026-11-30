@@ -328,6 +328,9 @@ constexpr Coverage kCoverage[] = {
     {"IsTest", nullptr},   {"AsCast", nullptr},   // P37 B: `is` / `as` (instanceof/isinstance everywhere)
     {"NullAssert", nullptr}, // P40 A4: `x!` on a nullable operand (and the `opt!` fail arm) — no stance excuses it
     {"MethodCall", nullptr}, {"Binary", nullptr},
+    // P42 D11: `super.m(…)` / `super.p` — no stance excuses them (a missing rule would print the `this` spelling);
+    // `super.p = v` runs a base property setter, so a target without setters excuses it.
+    {"SuperCall", nullptr}, {"SuperMember", nullptr}, {"SuperMemberSet", "propertySetters"},
     {"MakeCase", "patternMatching"}, // a union-constructor node — only reachable when unions/match are
     {"Match", "patternMatching"}, {"With", "withExpressions"}, {"Await", "async"}, {"Lambda", "closures"},
     {"ForStmt", nullptr}, {"TryStmt", "exceptions"}, {"IndexAssign", nullptr}, {"TupleLet", nullptr},

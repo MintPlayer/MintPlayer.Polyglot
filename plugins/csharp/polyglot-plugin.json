@@ -950,6 +950,56 @@
         ")"
       ]
     },
+    "SuperCall": {
+      "tmpl": [
+        "base.",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.method"
+            }
+          ]
+        },
+        "(",
+        {
+          "map": "node.args",
+          "sep": ", "
+        },
+        ")"
+      ]
+    },
+    "SuperMember": {
+      "tmpl": [
+        "base.",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.field"
+            }
+          ]
+        }
+      ]
+    },
+    "SuperMemberSet": {
+      "line": {
+        "tmpl": [
+          {
+            "emit": "stmt.target"
+          },
+          " ",
+          {
+            "get": "stmt.op"
+          },
+          " ",
+          {
+            "emit": "stmt.value"
+          },
+          ";"
+        ]
+      }
+    },
     "Match": {
       "case": {
         "when": [
@@ -1616,7 +1666,7 @@
                           "line": {
                             "tmpl": [
                               "public ",
-                              { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } },
+                              { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } }, { "case": { "when": [ [ { "eq": [ "decl.isOverride", "true" ] }, "override " ], [ { "eq": [ "decl.isVirtual", "true" ] }, "virtual " ] ] } },
                               {
                                 "type": "decl.returnType"
                               },
@@ -1740,7 +1790,7 @@
                       "line": {
                         "tmpl": [
                           "public ",
-                          { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } },
+                          { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } }, { "case": { "when": [ [ { "eq": [ "decl.isOverride", "true" ] }, "override " ], [ { "eq": [ "decl.isVirtual", "true" ] }, "virtual " ] ] } },
                           {
                             "type": "decl.returnType"
                           },
@@ -1769,7 +1819,7 @@
                       "line": {
                         "tmpl": [
                           "public ",
-                          { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } },
+                          { "case": { "when": [ [ { "eq": [ "decl.isStatic", "true" ] }, "static " ] ] } }, { "case": { "when": [ [ { "eq": [ "decl.isOverride", "true" ] }, "override " ], [ { "eq": [ "decl.isVirtual", "true" ] }, "virtual " ] ] } },
                           {
                             "type": "decl.returnType"
                           },

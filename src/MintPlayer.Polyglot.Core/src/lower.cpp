@@ -451,7 +451,7 @@ public:
         if (evalOnce_.count(&p)) return true;
         switch (p.kind) {
             case ExprKind::IntLit: case ExprKind::FloatLit: case ExprKind::CharLit: case ExprKind::StringLit:
-            case ExprKind::BoolLit: case ExprKind::NullLit: case ExprKind::This:
+            case ExprKind::BoolLit: case ExprKind::NullLit: case ExprKind::This: case ExprKind::Super:
                 return true;
             case ExprKind::Name:
                 return p.callStable || typeNames_.count(p.text) > 0 || enumCases_.count(p.text) > 0;
@@ -722,6 +722,7 @@ private:
     bool inExtension_ = false;  // set while lowering an extension body, so `this` lowers to `self`
     bool inOperator_ = false;   // set while lowering a (non-indexer) operator body; stamps This.insideOperator
     bool inEqOperator_ = false; // set while lowering a user `eq` body; stamps This.insideEqOperator (P37 C5)
+    std::string curClass_;      // the class being lowered; stamps a `super` receiver's enclosingClass (P42 D11)
     std::unordered_set<std::string> moduleGlobals_; // top-level let/const names (PHP `global` fact)
     std::unordered_map<std::string, std::unordered_set<std::string>> extensions_; // receiver type -> method names
     std::unordered_map<std::string, BindingEntry> bindings_; // "Type.member" -> FFI arms
@@ -788,6 +789,17 @@ private:
             for (const auto& base : b->second)
                 if (auto r = findBinding(base, member)) return r;
         return nullptr;
+    }
+    // Is `member` a computed property of `typeName` or of one of its bases? P42 slice 5: an inherited getter read
+    // through a subclass receiver (or through `super`, whose type is the base) is a property access too — PHP
+    // calls it `recv->p()`; keyed by the declaring type alone, `sub.p` read as a missing field there.
+    bool isPropertyOf(const std::string& typeName, const std::string& member) const {
+        if (auto pit = propertyMembers_.find(typeName); pit != propertyMembers_.end() && pit->second.count(member))
+            return true;
+        if (auto b = bases_.find(typeName); b != bases_.end())
+            for (const auto& base : b->second)
+                if (isPropertyOf(base, member)) return true;
+        return false;
     }
     // The bound indexer half (`op` = "get" or "set") of `recv[i]` / `recv[i] = v`: an `operator fn`, never a
     // method of that name (PR #84 review: `Map.get`/`Map.set` are methods, and `m[k]` must not become them).
@@ -983,6 +995,11 @@ private:
     }
 
     ir::Class lowerClass(const ClassDecl& c) {
+        struct ClassScope { // P42 D11: restored on every exit, a nested lowering never leaks the name
+            std::string& slot; std::string saved;
+            ClassScope(std::string& s, const std::string& name) : slot(s), saved(s) { slot = name; }
+            ~ClassScope() { slot = saved; }
+        } classScope(curClass_, c.name);
         ir::Class ic;
         ic.name = c.name;
         ic.pos = c.pos;
@@ -1309,10 +1326,8 @@ private:
                 const bool nullSafe = e.flag && !nsRecv_.count(e.lhs.get());
                 auto mem = std::make_unique<ir::Member>(e.pos, e.type, expr(*e.lhs), e.text, nullSafe);
                 if (nullSafe && mem->object) markAbsentConsumer(*mem->object, "nullSafe"); // a `?.` receiver
-                if (e.lhs->type.kind == TypeRef::Kind::Named) { // is the accessed member a computed property?
-                    auto pit = propertyMembers_.find(e.lhs->type.name);
-                    if (pit != propertyMembers_.end() && pit->second.count(e.text)) mem->isProperty = true;
-                }
+                if (e.lhs->type.kind == TypeRef::Kind::Named && isPropertyOf(e.lhs->type.name, e.text))
+                    mem->isProperty = true; // the accessed member is a computed property (own or inherited)
                 return mem;
             }
             case ExprKind::Match:     return matchExpr(e);
@@ -1518,7 +1533,15 @@ private:
             // The switch is exhaustive on purpose (no `default:`): a new ExprKind is a build error (/we4062,
             // -Werror=switch) until it gets an arm here.
             case ExprKind::Range: return unlowered(e, "range");
-            case ExprKind::Super: return unlowered(e, "super");
+            case ExprKind::Super: {
+                // P42 D11: sema admits `super` only as the receiver of a member call, read or property write
+                // inside an instance member of a derived class (the base-constructor call is hoisted in
+                // lowerClass). It is that same object, so it lowers as a `this` marked isSuper.
+                auto t = std::make_unique<ir::This>(e.pos, e.type);
+                t->isSuper = true;
+                t->enclosingClass = curClass_;
+                return t;
+            }
         }
         return unlowered(e, "unknown"); // an out-of-range enum value
     }
@@ -1769,6 +1792,7 @@ private:
         switch (e.kind) {
             case ExprKind::IntLit: case ExprKind::FloatLit: case ExprKind::CharLit: case ExprKind::StringLit:
             case ExprKind::BoolLit: case ExprKind::NullLit: case ExprKind::Name: case ExprKind::This:
+            case ExprKind::Super: // P42 D11: the same object as `this` (a receiver only; never hoisted to a temp)
                 return true;
             case ExprKind::Member: {
                 if (!e.lhs || e.flag) return false; // a null-safe `?.` read is not a plain field read
@@ -1777,8 +1801,7 @@ private:
                     return true; // a static field `Owner.f`
                 if (e.lhs->type.kind == TypeRef::Kind::Named) {
                     if (findBinding(e.lhs->type.name, e.text)) return false;
-                    auto pit = propertyMembers_.find(e.lhs->type.name);
-                    if (pit != propertyMembers_.end() && pit->second.count(e.text)) return false;
+                    if (isPropertyOf(e.lhs->type.name, e.text)) return false;
                 }
                 return rereadable(*e.lhs);
             }
@@ -1905,7 +1928,7 @@ private:
             if (alsoImmune && alsoImmune(&p)) return true;
             switch (p.kind) {
                 case ExprKind::IntLit: case ExprKind::FloatLit: case ExprKind::CharLit: case ExprKind::StringLit:
-                case ExprKind::BoolLit: case ExprKind::NullLit: case ExprKind::This: return true;
+                case ExprKind::BoolLit: case ExprKind::NullLit: case ExprKind::This: case ExprKind::Super: return true;
                 case ExprKind::Name: return typeNames_.count(p.text) > 0 || enumCases_.count(p.text) > 0;
                 default: return false;
             }

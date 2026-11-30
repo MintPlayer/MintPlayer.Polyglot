@@ -418,6 +418,24 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
   - **The setter texts.** A wrong case gives `"<Owner>.<member>: the value is not a <V>.<Case>"`, and a wrong
     subtype gives `"<Owner>.<member>: the <V>.<Case> payload is not a <Sub>"`. `<Owner>` is the declaring level,
     which under `memberGroups` can be a base class.
+  - **Block lambdas hoist at every body node (CI, 0dedc63).** A table in a module `let` failed on Python with an
+    empty `lambda _pg_o, _pg_v: )` setter. The cause predates P42: Python is the only `expressionOnlyLambdas`
+    target, and `hoistBlockLambdas` walked statement lists only, so a block lambda in any other body position was
+    left in place. The pass now walks every body:
+    - an expression-bodied function, method or getter that hoists anything becomes a block body (`return e`, or
+      an expression statement for `unit`);
+    - a constructor's base-call arguments, instance-field initializers and `init` body share one `__pg_lam`
+      counter, because they emit into the one `__init__` (P41 D3: the counter restarts per target scope);
+    - a global or static-field initializer gets its own list (`item.hoisted`, `decl.superHoisted`), which
+      Python's manifest wraps as `def __pg_init(): …; return <init>` then `name = __pg_init()`. User names with
+      `__` are reserved, so the helper cannot collide.
+
+    The emitter fails with an internal error when a hoisted list was not emitted before its expression, so a
+    manifest that forgets one cannot print a broken lambda. `block_lambda_every_body.pg` pins a module `let`, a
+    static field, an instance field, a base-call argument, an expression-bodied method and a getter.
+  - **The coverage job's sweeps run one process per core (CI).** The serial transpile and diagnostic sweeps took
+    2–3 of the job's 5 minutes, and a slow runner crossed the wall on 0dedc63. Each process now writes its own
+    arm trace, concatenated before the lcov step (the aggregator takes the max per line). No check was dropped.
 
 ## Slice 5 — R4: `super.m()` / `super.prop` (D11)
 
@@ -434,6 +452,39 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
 - `tests/refusals/fixtures/super_method.pg` moves to `tests/conformance/programs/super_method.pg` with a
   real program.
 - Tests: T4.1–T4.11.
+- **Built (2026-11-30).** Settled while building it (PRD §3.4 "Settled while building slice 5"):
+  - **`super` is a marked `this`, not a new receiver node.** It lowers to `ir::This{isSuper, enclosingClass}`.
+    `super` is the same object as `this`, so every pass that treats `this` as stable (eval-once, rereadable,
+    compound-assignment expansion) is right for it unchanged. The emitter picks the rule key from the marked
+    receiver: `SuperCall` and `SuperMember` (expression rules on the `MethodCall`/`Member` paths, plus
+    `node.superClass`), and `SuperMemberSet` (a statement rule: `stmt.op`, `stmt.field`, `stmt.superClass`,
+    `stmt.target`, `stmt.value`). In the coverage contract the first two have no stance that excuses them, so a
+    manifest without them fails to load instead of printing `this.`. `SuperMemberSet` pairs with
+    `propertySetters`, so PHP's `false` excuses it. A compound write expands through the existing path on targets
+    without native compound assignment to a base member.
+  - **Property overrides were added.** D11's examples (ACadSharp `PolyLine3D.Flags`) override a property and
+    reach the base's, but computed properties had no `open`/`override`. They do now. An override keeps the exact
+    type (CS1715) and declares the same accessors, so a getter-only override of a read-write property is refused
+    (it would hide the setter on TS and Python), and so is a setter the base lacks (CS0546). C# emits
+    `virtual`/`override` on the property, and TS emits `override get`/`override set`. Refusals:
+    `property_override_setter.pg`, `property_override_type.pg`, `property_override_not_open.pg`.
+  - **More refusals than D11 listed:** a `private` base member (CS0122, TS2341: `super_private.pg`); `super?.`
+    (`super_null_conditional.pg`); `super` in an operator (C# operators are static); a member declared by an
+    extern class; a static or operator member; calling a property, reading a method, writing a property without
+    a setter; and `super.p ??= v`.
+  - **The construction rule follows `super`.** A `super` access before every field is assigned is an early use
+    of the object, like `this`. `super.m()` dispatches statically, so it is not refused as overridable; the base's
+    body is followed like an own non-open member's, and `super.p = v` follows the base setter's body.
+  - **PHP inherited properties (pre-existing bug).** Lowering recognized a computed property only on its declaring
+    type, so `sub.p` for a getter inherited from a base printed `$sub->p` (a missing field) on PHP instead of
+    `$sub->p()`. `isPropertyOf` now walks the base chain. `super_property_read.pg` found it, and the unit test
+    pins `$p->flags()`.
+  - **Method overrides are still not signature-checked** (as before P42), so `super_generic_base.pg`'s
+    `override fn pick(other: i32)` over `A<T>.pick(other: T)` passes on every target.
+  - **Tests.** T4.1–T4.10 as listed, plus `super_static.pg` and `super_private.pg`. `super_property_write.pg`
+    also covers a block lambda in a setter and `super.flags += 10`, and it is a pinned PHP refuser. T4.11 is
+    `tests_p42_super.cpp`: no gate exists (D11), so it pins the four spellings and PHP's refusal via
+    `propertySetters`.
 
 ## Slice 6 — R6: `std.sequences`, `Set`, `Queue` (D13, D14)
 
@@ -622,7 +673,7 @@ leg time decide whether a sweep samples or covers every pair.
 | T4.8 | refusal `super_static.pg` | `super.m()` in a static member |
 | T4.9 | refusal `super_abstract.pg` | `super.m()` where the base declares `m` abstract |
 | T4.10 | refusals `super_no_member.pg`, `super_field.pg` | a member absent from the base chain; `super.x` on a stored field (TS would read `undefined`) |
-| T4.11 | unit `tests_p42_super.cpp` | per-target spelling goldens for call, read and write; `super:propertySet` is marked only when a write exists (if gated); a Python-configured build refuses the write, a C#+TS build accepts it |
+| T4.11 | unit `tests_p42_super.cpp` | per-target spelling goldens for call, read, write and compound write; the property modifiers; PHP refuses a write through its existing `propertySetters` stance (no `super:propertySet` gate, D11) |
 
 ### R5 — constructors (slice 1)
 

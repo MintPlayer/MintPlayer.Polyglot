@@ -1,0 +1,8 @@
+// REFUSED (P42 R4): `super?.m()` — `super` is never null, so the null-conditional form is a mistake, not a choice.
+open class A {
+  open fn m(): i32 => 1
+}
+
+class B : A {
+  override fn m(): i32 => super?.m() ?? 0
+}

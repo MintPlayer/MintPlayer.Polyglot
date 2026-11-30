@@ -61,6 +61,15 @@ std::string widenedF32Text(const std::string& text) {
     if (s.find_first_of(".eE") == std::string::npos) s += ".0"; // stay a float literal on every target
     return s;
 }
+
+// P42 D11: is `e` the `super` receiver (an ir::This lowered from `super`)?
+bool isSuperReceiver(const ir::Expr* e) {
+    return e && e->kind == ir::ExprKind::This && static_cast<const ir::This&>(*e).isSuper;
+}
+// The super receiver's enclosing class, when `e` is a Member/MethodCall over `super` ("" otherwise).
+std::string superClassOf(const ir::Expr* e) {
+    return isSuperReceiver(e) ? static_cast<const ir::This&>(*e).enclosingClass : std::string();
+}
 } // namespace
 
 std::string IrExprCtx::get(const std::string& path) const {
@@ -188,6 +197,7 @@ std::string IrExprCtx::get(const std::string& path) const {
         if (path == "node.staticField")               return m.staticField ? "true" : "false";
         if (path == "node.staticFieldMutable")        return m.staticFieldMutable ? "true" : "false";
         if (path == "node.staticFieldInitIsLiteral")  return m.staticFieldInitIsLiteral ? "true" : "false";
+        if (path == "node.superClass")                return superClassOf(m.object.get()); // P42 D11 SuperMember
     }
     if (e_.kind == ir::ExprKind::MethodCall) {
         const auto& mc = static_cast<const ir::MethodCall&>(e_);
@@ -197,6 +207,7 @@ std::string IrExprCtx::get(const std::string& path) const {
         if (path == "node.staticType")  return mc.staticType;
         if (path == "node.isExtension") return mc.isExtension ? "true" : "false";
         if (path == "node.args.count")  return std::to_string(mc.args.size());
+        if (path == "node.superClass")  return superClassOf(mc.object.get()); // P42 D11 SuperCall
     }
     if (e_.kind == ir::ExprKind::Lambda) {
         const auto& l = static_cast<const ir::Lambda&>(e_);
@@ -1665,6 +1676,14 @@ std::string StmtCtx::get(const std::string& path) const {
         const auto& ia = static_cast<const ir::IndexAssign&>(s_);
         if (path == "stmt.indices.count") return std::to_string(ia.indices.size());
     }
+    if (s_.kind == ir::StmtKind::Assign) { // P42 D11 SuperMemberSet: `super.p = v` (a property setter)
+        const auto& a = static_cast<const ir::Assign&>(s_);
+        const auto* m = a.target && a.target->kind == ir::ExprKind::Member
+                            ? static_cast<const ir::Member*>(a.target.get()) : nullptr;
+        if (path == "stmt.op")         return a.op;
+        if (path == "stmt.field")      return m ? m->field : std::string();
+        if (path == "stmt.superClass") return m ? superClassOf(m->object.get()) : std::string();
+    }
     if (s_.kind == ir::StmtKind::Let) { // `let (a, b) = t` destructuring targets (#39b)
         const auto& l = static_cast<const ir::Let&>(s_);
         if (path == "stmt.names.count") return std::to_string(l.tupleNames.size());
@@ -1767,6 +1786,11 @@ std::string StmtCtx::emitChild(const std::string& path, const std::string&) cons
             const std::size_t i = static_cast<std::size_t>(std::stoul(path.substr(13)));
             if (i < ia.indices.size()) return emit_(*ia.indices[i]);
         }
+    }
+    if (s_.kind == ir::StmtKind::Assign) { // P42 D11 SuperMemberSet
+        const auto& a = static_cast<const ir::Assign&>(s_);
+        if (path == "stmt.target" && a.target) return emit_(*a.target);
+        if (path == "stmt.value" && a.value)   return emit_(*a.value);
     }
     if (s_.kind == ir::StmtKind::For) {
         const auto& f = static_cast<const ir::For&>(s_);
@@ -2044,7 +2068,16 @@ std::string InterpretedEmitter::emitExpr(const ir::Expr& e) {
         for (const auto& k : static_cast<const ir::Bound&>(e).preludeKeys) requires_.insert(k);
     else if (e.kind == ir::ExprKind::Extern)
         for (const auto& k : static_cast<const ir::Extern&>(e).preludeKeys) requires_.insert(k);
-    if (const char* key = exprRuleKey(e.kind); key[0] != '\0') {
+    const char* key = exprRuleKey(e.kind);
+    // P42 D11: a member call or read on `super` takes its own rule (C# `base.`, PHP `parent::`, Python
+    // `super(C, self).`), never the This-receiver spelling. A bare super never reaches here (sema refuses it).
+    if (e.kind == ir::ExprKind::MethodCall && isSuperReceiver(static_cast<const ir::MethodCall&>(e).object.get()))
+        key = "SuperCall";
+    else if (e.kind == ir::ExprKind::Member && isSuperReceiver(static_cast<const ir::Member&>(e).object.get()))
+        key = "SuperMember";
+    else if (isSuperReceiver(&e))
+        throw std::runtime_error("internal: a bare 'super' reached the emitter (sema admits it only as a receiver)");
+    if (key[0] != '\0') {
         auto it = rules_.find(key);
         if (it != rules_.end()) {
             GenericExprCtx ctx(e, spec(), [this](const ir::Expr& c) { return emitExpr(c); },
@@ -2466,6 +2499,24 @@ void EmitterBase::emitStmt(const ir::Stmt& s) {
     switch (s.kind) {
         case ir::StmtKind::Assign: {
             const auto& a = static_cast<const ir::Assign&>(s);
+            // P42 D11: `super.p = v` runs the base class's property setter. Its shape is per-target data (Python
+            // has no `super(...).p = v`: it calls the base property's `fset`), so it is the SuperMemberSet rule.
+            // A target without one excuses it by `propertySetters: false`, and the capability pass refuses the
+            // setter's declaration there first — reaching here without the rule is an internal error, never a
+            // silent `this`-shaped store.
+            if (a.target && a.target->kind == ir::ExprKind::Member &&
+                isSuperReceiver(static_cast<const ir::Member&>(*a.target).object.get())) {
+                const engine::RuleTable* rules = ruleTable();
+                const DeclHooks* hooks = declHooks();
+                if (rules && hooks)
+                    if (auto it = rules->find("SuperMemberSet"); it != rules->end()) {
+                        StmtCtx ctx(s, *hooks, [this](const ir::Expr& e) { return emitExpr(e); });
+                        runDeclRule(it->second, ctx, ctx, rules);
+                        return;
+                    }
+                throw std::runtime_error("internal: 'super." + static_cast<const ir::Member&>(*a.target).field +
+                                         " = ...' reached a target with no SuperMemberSet rule");
+            }
             // P40: an expanded compound `t = t op v` folds back to the idiomatic `t op= v` exactly when the
             // Binary rule rendered the plain infix `t op v` (or `t op (v)`) — then the native compound means
             // the same thing. Any masking/helper/concat spelling (TS `(t + v | 0)`, PHP `t . v`) stays expanded.

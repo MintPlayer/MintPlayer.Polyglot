@@ -1,0 +1,41 @@
+// P42 R4 (T4.5): `super.m()` inside lambdas inside an override — an expression lambda, a block lambda (a hoisted
+// def on Python) and a unit block lambda calling the base twice. Python spells the two-argument
+// `super(C, self)`: zero-argument `super()` raises RuntimeError inside a nested function (spike S6). PHP's
+// `parent::` works in closures; C# `base.` and TS `super.` work in lambdas and arrow functions.
+import "std.io"
+
+open class Counter {
+  var hits: i32 = 0
+  open fn label(n: i32): string => "c${n}"
+  open fn bump(by: i32) {
+    this.hits = this.hits + by
+  }
+}
+
+class Wrapped : Counter {
+  override fn label(n: i32): string {
+    let f = (k: i32) => super.label(k) + "!"
+    let g: (i32) => string = (k: i32) => {
+      let inner = super.label(k * 10)
+      return "[" + inner + "]"
+    }
+    return f(n) + g(n)
+  }
+  override fn bump(by: i32) {
+    let twice = () => {
+      super.bump(by)
+      super.bump(by)
+    }
+    twice()
+  }
+}
+
+fn main() {
+  let w = Wrapped()
+  print(w.label(2))
+  w.bump(3)
+  print(w.hits)
+  let c: Counter = w
+  c.bump(1)
+  print(c.hits)
+}

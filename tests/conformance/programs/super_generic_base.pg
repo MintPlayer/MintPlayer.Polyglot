@@ -1,0 +1,28 @@
+// P42 R4 (T4.6): `class IntBox : Box<i32>` calling `super.m()` — the base is the instantiated generic, so
+// `super.pick(other)` takes and returns an i32 (T bound to i32 through the base clause).
+import "std.io"
+
+open class Box<T> {
+  var item: T
+  constructor(item: T) {
+    this.item = item
+  }
+  open fn show(): string => "Box(${this.item})"
+  open fn pick(other: T): T => other
+}
+
+class IntBox : Box<i32> {
+  constructor(v: i32) {
+    super(v)
+  }
+  override fn show(): string => "Int" + super.show()
+  override fn pick(other: i32): i32 => super.pick(other) + this.item
+}
+
+fn main() {
+  let b = IntBox(5)
+  print(b.show())
+  print(b.pick(10))
+  let asBase: Box<i32> = b
+  print(asBase.pick(1))
+}

@@ -1,0 +1,27 @@
+// P42 R4 (T4.1), moved from the refusals (P40 D6 refused `super.m()`): an override calls `super.m(x)` and adds to
+// its result. The base body still dispatches virtually on `this` (describe() reaches Dog's speak), and `super`
+// also reaches a base method the class does not override.
+import "std.io"
+
+open class Animal {
+  var name: string = "animal"
+  open fn speak(times: i32): string => this.name + "x${times}"
+  open fn tag(): string => "A"
+  fn describe(): string => this.tag() + ":" + this.speak(1)
+}
+
+class Dog : Animal {
+  override fn speak(times: i32): string => super.speak(times + 1) + " woof"
+  override fn tag(): string => "D" + super.tag()
+  fn baseView(): string => super.describe()
+}
+
+fn main() {
+  let d = Dog()
+  print(d.speak(2))
+  print(d.tag())
+  print(d.describe())
+  let a: Animal = d
+  print(a.speak(0))
+  print(d.baseView())
+}

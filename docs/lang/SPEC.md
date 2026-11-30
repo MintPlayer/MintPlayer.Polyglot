@@ -433,6 +433,54 @@ class. `abstract` on anything but a method, an abstract method with a body or in
 constructing an abstract class are refused. A **static** member is never `open`, `override` or `abstract`
 (statics are not dispatched virtually; C# CS0112).
 
+**Base-member access through `super`** (P42 D11). Inside an instance member of a class that extends a base,
+`super.m(…)` calls the base's body of `m`, `super.p` reads a base computed property, and `super.p = v` runs its
+setter. The base's body runs, never an override: the dispatch is static. The member is looked up from the
+base up the chain, so it may be declared two levels up.
+
+```pg
+open class Entity {
+  var stored: i32 = 0
+  open fn describe(): string => "entity"
+  open var flags: i32 {
+    get => this.stored
+    set(v) { this.stored = v }
+  }
+}
+class Line : Entity {
+  override fn describe(): string => "line/" + super.describe()
+  override var flags: i32 {
+    get => super.flags | 4
+    set(v) { super.flags = v & 255 }
+  }
+}
+```
+
+| | C# | TS | Python | PHP |
+|---|---|---|---|---|
+| `super.m(a)` | `base.m(a)` | `super.m(a)` | `super(C, self).m(a)` | `parent::m($a)` |
+| `super.p` | `base.p` | `super.p` | `super(C, self).p` | `parent::p()` |
+| `super.p = v` | `base.p = v` | `super.p = v` | `super(C, C).p.fset(self, v)` | refused (no property setters) |
+
+`C` is the class whose body holds the `super`. Python always spells the two-argument form, because the
+zero-argument `super()` raises `RuntimeError` inside a lambda. A compound write (`super.p += 1`) is native on
+C#; the other targets expand it into a base read and a base write. `super` works inside a lambda in the
+member, and in a 3-level chain.
+
+Refused, each with a diagnostic naming the member:
+- a bare `super` value (`let s = super`);
+- `super` in a static member, in an operator (C# operators are static), or in a class with no base;
+- `super?.m()` (`super` is never null);
+- a member found nowhere in the base chain, one declared by an `extern class`, and a static or operator member;
+- a stored field (`super.x`): an inherited field reads through `this`, and TS `super.x` would read `undefined`;
+- a `private` base member (C# CS0122, TS2341);
+- an `abstract` member, which has no body to run (C# CS0205);
+- calling a property, reading a method, writing a property with no setter, and `super.p ??= v`.
+
+`super(…)` as the first statement of a constructor is still the base-constructor call (§4.2). A `super`
+access counts as a use of the object under construction, like `this`: before every field is assigned it is
+refused, and the base body it reaches is checked by the construction rule above.
+
 An **interface body holds bodiless, non-static method signatures only** — no fields, properties,
 initializers, operators, or default method bodies (express field-like needs as a getter method). The
 checker **enforces conformance**: a class or record declaring `: I` must implement every method `I` (and
@@ -964,6 +1012,14 @@ a static property / static getter; Python and PHP emit a static method that ever
 `Cfg::level()`). A static property **setter** is native on C#/TS and refused on Python (capability
 `propertySetters:static` — a class-level assignment would bypass any descriptor) and on PHP (no setters).
 
+An instance computed property may be **`open`**, and a subclass may **`override`** it (P42 slice 5), so an
+override can extend the base's accessors through `super.p` (§4.4). The override keeps the base property's
+exact type (C# CS1715) and declares the same accessors: a setter only when the base has one (C# CS0546), and
+always when the base has one. A getter-only override would hide the inherited setter on TS and Python, so it is
+refused, and the message shows the forwarding setter `set(v) { super.p = v }`. An override of a non-`open`
+property, or of a stored field, is refused. C# emits `virtual` / `override` on the property; TS marks both
+accessors `override`; Python and PHP override by name.
+
 ### 6.3 Extension functions
 
 ```pg
@@ -1286,10 +1342,9 @@ miscompile.
   attribute cannot exist (P37 §D.1). If a specific transform is ever wanted, it becomes a fixed
   first-party compiler lowering — never a user-programmable macro.
 - **Finalizers / GC hooks** — no `~T()`, no `GC.*`. Deterministic disposal is `use` (§5.2) — that's all.
-- **Base-member access through `super`** — `super.m()`, `super.field` and a bare `super` value are refused
-  (P40 D6). The only `super` is the base-constructor call `super(…)` as a top-level statement of a
-  constructor. (PHP's `parent::` access differs from the other targets' `super.`/`base.`; supporting it
-  would need its own IR node, so it waits for real demand.)
+- **`super` as a value, and `super.field`** — a bare `super` and a stored base field read through `super`
+  are refused. `super.m()`, `super.p` and `super.p = v` are supported since P42 (§4.4); P40 D6 refused
+  them until the IR had a base receiver.
 - **`decimal`** — no `decimal` type or literal (a big-decimal std type may be opted in later).
 - **`unsafe` / pointers** — no `unsafe`, `*T`, `&`-address-of, `stackalloc`, raw `Span`.
 - **`dynamic` / runtime code-gen** — no `dynamic`, `Reflection.Emit`, `Expression.Compile`.

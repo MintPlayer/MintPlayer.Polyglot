@@ -1074,6 +1074,10 @@ private:
     TypeRef currentThis_ = tUnknown();
     std::string currentClass_;  // enclosing type name while checking a member body; survives into static
                                 // methods (where currentThis_ is Unknown) so its statics/consts resolve unqualified
+    // P42 R4 (D11): the member whose body is being checked, for `super.m()` / `super.p`. A static member has no base
+    // instance, and an operator is static on C# (`base` is unavailable there).
+    bool inStaticMember_ = false;
+    bool inOperatorMember_ = false;
     bool inActual_ = false; // checking a target-gated `actual` body — the only place `extern` is allowed
     bool inAsync_ = false;  // checking an `async fn`/method body — the only place `await` is allowed (§4.7)
     bool inCtor_ = false;   // checking a class constructor body — the only place a `let` instance field is written
@@ -1819,6 +1823,58 @@ private:
     }
     // Methods named `name` on the type or its base-CLASS chain. Interface bases are excluded — an
     // interface's own signature must never satisfy (or be overridden as) a class member.
+    // Every computed property `name` declared up the class chain of `typeName` (interfaces excluded).
+    void gatherProperties(const std::string& typeName, const std::string& name, std::vector<const MemberInfo*>& out) const {
+        auto it = types_.find(typeName);
+        if (it == types_.end()) return;
+        for (const auto& m : it->second.members)
+            if (m.name == name && m.kind == MemberKind::Property) out.push_back(&m);
+        for (const auto& b : it->second.bases)
+            if (!interfaceNames_.count(b)) gatherProperties(b, name, out);
+    }
+    // P42 slice 5 (D11): `override var p: T { get … [set(v) …] }` replaces an open computed property of a base class,
+    // the nearest declaration up the chain. Some level must be `open`/`abstract` (an override stays overridable, as
+    // in C#). The type must match exactly, and the override declares the same accessors as the property it
+    // replaces: C# cannot add a setter in an override (CS0546), and on TS and Python a getter-only override hides
+    // the base setter (a TS accessor pair without `set` throws on assignment; a Python property without a setter
+    // raises AttributeError) — so keeping the base setter is spelled `set(v) { super.p = v }`.
+    void checkPropertyOverride(const Member& m, const std::vector<TypeRef>& bases) {
+        for (const auto& b : bases) {
+            if (b.kind != TypeRef::Kind::Named || b.name.empty() || interfaceNames_.count(b.name)) continue;
+            MemberHit hit = findMemberOn(b, m.name);
+            if (!hit.m) break;
+            const std::string shown = "'" + hit.owner + "." + m.name + "'";
+            if (hit.m->kind != MemberKind::Property) {
+                diags_.error(m.namePos, "'override' on property '" + m.name + "': " + shown + " is not a computed "
+                                        "property — only a computed property overrides one");
+                return;
+            }
+            std::vector<const MemberInfo*> chain;
+            gatherProperties(b.name, m.name, chain);
+            bool open = false;
+            for (const MemberInfo* c : chain) if (c->isOpen) open = true;
+            if (!open) {
+                diags_.error(m.namePos, "'" + m.name + "' overrides a base-class member that is not 'open'/'abstract'");
+                return;
+            }
+            const TypeRef baseType = memberTypeOf(hit, hit.m->type, m.namePos);
+            if (knownType(baseType) && !sameSigType(m.type, baseType))
+                diags_.error(m.namePos, "the override of property '" + m.name + "' has type '" + showTy(m.type) +
+                                        "', but " + shown + " has type '" + showTy(baseType) +
+                                        "' — an override keeps the type (C# CS1715)");
+            const Member* d = superDecl(hit);
+            const bool baseSetter = d && d->hasSetter;
+            if (baseSetter && !m.hasSetter)
+                diags_.error(m.namePos, "the override of property '" + m.name + "' declares no setter, but " + shown +
+                                        " has one — a getter-only override would hide it on TS and Python; keep it "
+                                        "with 'set(v) { super." + m.name + " = v }'");
+            else if (!baseSetter && m.hasSetter)
+                diags_.error(m.namePos, "the override of property '" + m.name + "' adds a setter that " + shown +
+                                        " does not have — an override declares the same accessors (C# CS0546)");
+            return;
+        }
+        diags_.error(m.namePos, "'override' on '" + m.name + "' has no base-class member to override");
+    }
     void gatherMethods(const std::string& typeName, const std::string& name, std::vector<const MemberInfo*>& out) const {
         auto it = types_.find(typeName);
         if (it == types_.end()) return;
@@ -1988,7 +2044,9 @@ private:
                                                              : "PHP refuses a static/instance clash") + ")");
                             break;
                         }
-                        const bool bothMethods = m.kind == MemberKind::Method && hit.m->kind == MemberKind::Method;
+                        // P42 slice 5: an open computed property is overridden like an open method
+                        const bool bothMethods = (m.kind == MemberKind::Method && hit.m->kind == MemberKind::Method) ||
+                                                 (m.kind == MemberKind::Property && hit.m->kind == MemberKind::Property);
                         diags_.error(m.namePos, "'" + m.name + "' redeclares a member inherited from '" + hit.owner + "' — " +
                                                     (bothMethods && hit.m->isOpen
                                                          ? std::string("mark it 'override'")
@@ -1998,6 +2056,7 @@ private:
                     }
                     continue;
                 }
+                if (m.kind == MemberKind::Property) { checkPropertyOverride(m, bases); continue; } // P42 slice 5
                 bool inBaseClass = false, baseOpen = false, inInterface = false;
                 for (const auto& b : bases) {
                     if (b.kind != TypeRef::Kind::Named || b.name.empty()) continue;
@@ -2286,6 +2345,9 @@ private:
         if (recordFields) checkCallSiteDefaults(*recordFields, "record '" + typeName + "'");
         for (auto& m : members) {
             pushGenerics(m.generics);
+            inStaticMember_ = m.kind == MemberKind::Const;
+            for (const auto& mod : m.modifiers) if (mod == "static") inStaticMember_ = true;
+            inOperatorMember_ = m.kind == MemberKind::Operator;
             // P40 review r3 2(j): EVERY member's defaults (not only extern/bound ones) — they were never checked.
             (void)externType;
             if (m.kind == MemberKind::Method || m.kind == MemberKind::Constructor || m.kind == MemberKind::Operator)
@@ -2397,6 +2459,8 @@ private:
             }
             popGenerics(m.generics);
         }
+        inStaticMember_ = false;
+        inOperatorMember_ = false;
         currentThis_ = tUnknown();
         currentClass_.clear();
         popGenerics(generics);
@@ -3207,7 +3271,14 @@ private:
                         if (!userCompound && s.op != "??=") checkCompoundValue(s, local->type, "assignment to '" + nm + "'");
                     }
                 } else if (s.target) {
-                    const TypeRef tt = checkExpr(*s.target);
+                    // P42 R4: `super.p = v` writes through the base's property setter (a stored field is refused).
+                    const bool superTarget = s.target->kind == ExprKind::Member && s.target->lhs &&
+                                             s.target->lhs->kind == ExprKind::Super;
+                    if (superTarget && s.op == "??=")
+                        diags_.error(s.pos, "'??=' on 'super." + s.target->text + "' is not supported — read it, test "
+                                            "it for null and assign explicitly");
+                    const TypeRef tt = superTarget ? (s.target->type = checkSuperMember(*s.target, true))
+                                                   : checkExpr(*s.target);
                     // review r6 #4: a property setter, a user indexer's `set` and a compound user operator run their
                     // bodies here
                     auto noteSetter = [&](const MemberInfo* m, const std::string& owner) {
@@ -4481,9 +4552,10 @@ private:
                 return tUnknown(); // unknown, so the enclosing expression does not cascade
             case ExprKind::Super:
                 if (allowedSupers_.count(&e)) return tUnknown(); // the hoisted base-constructor `super(…)`
-                diags_.error(e.pos, "'super' is only supported as a base-constructor call 'super(…)' at the top "
-                                    "level of a constructor — 'super.m()' and bare 'super' are refused (Polyglot "
-                                    "has no portable base-member access; PHP's parent:: differs)");
+                // P42 R4: a receiver `super.m(…)` / `super.p` is checked by its Member/Call; anything reaching here
+                // is `super` used as a value (or a `super(…)` call outside a constructor's first statement).
+                diags_.error(e.pos, "'super' is not a value — it is only a receiver ('super.m(…)', 'super.p') or the "
+                                    "base-constructor call 'super(…)' as the first statement of a constructor");
                 return tUnknown();
             case ExprKind::Call:      return nullSafeCallResult(e, checkCall(e));
             case ExprKind::Member:    return checkMember(e);
@@ -5426,7 +5498,157 @@ private:
         checkNullableExternArgs(typeName, args, pos);
     }
 
+    // ---- P42 R4 (D11): `super.m(…)`, `super.p`, `super.p = v` ----
+    // `super` is a receiver only: the enclosing class's direct base class, as this class sees it (`: A<i32>` gives
+    // `A<i32>`). The member is then found by the ordinary base-walking lookup from there and must be a body the
+    // base actually has: not a stored field, not abstract, not static, not an extern binding.
+    TypeRef superReceiver(Expr& sup, const std::string& member, SourcePos pos) {
+        const std::string what = "'super." + member + "'";
+        sup.type = tUnknown();
+        if (currentClass_.empty() || !userClassNames_.count(currentClass_)) {
+            diags_.error(pos, what + " is only valid inside a class that extends a base class");
+            return tUnknown();
+        }
+        if (inStaticMember_) {
+            diags_.error(pos, what + " in a static member of '" + currentClass_ + "' — a static member has no base "
+                              "instance; call the base class's static member by its name");
+            return tUnknown();
+        }
+        if (inOperatorMember_) {
+            diags_.error(pos, what + " inside an operator of '" + currentClass_ + "' — C# operators are static, so "
+                              "there is no `base`; move the base call into a method");
+            return tUnknown();
+        }
+        auto it = types_.find(currentClass_);
+        if (it != types_.end())
+            for (const auto& b : it->second.baseRefs)
+                if (b.kind == TypeRef::Kind::Named && !interfaceNames_.count(b.name) && types_.count(b.name)) {
+                    sup.type = b;
+                    return b;
+                }
+        diags_.error(pos, what + ": class '" + currentClass_ + "' has no base class");
+        return tUnknown();
+    }
+    // The source declaration behind a member hit (members are unique by name within a class, #53).
+    const Member* superDecl(const MemberHit& hit) const {
+        for (const auto& c : unit_->classes)
+            if (c.name == hit.owner)
+                for (const auto& m : c.members)
+                    if (m.name == hit.m->name) return &m;
+        return nullptr;
+    }
+    // Has the member no body to run? An interface member, an `abstract` one, or a bodiless method.
+    bool superTargetAbstract(const MemberHit& hit) const {
+        if (interfaceNames_.count(hit.owner)) return true;
+        const Member* d = superDecl(hit);
+        if (!d) return false;
+        if (hasModifier(d->modifiers, "abstract")) return true;
+        return d->kind == MemberKind::Method && !d->hasBody;
+    }
+    // Validates the member a `super` access reaches. `use` is "call", "read" or "write". False = refused (reported).
+    bool superTargetOk(const MemberHit& hit, const std::string& member, const std::string& use, SourcePos pos) {
+        const std::string what = use == "call" ? "'super." + member + "(…)'" : "'super." + member + "'";
+        const std::string base = currentClass_.empty() ? std::string() : " in the base chain of '" + currentClass_ + "'";
+        if (!hit.m) {
+            diags_.error(pos, what + ": no member '" + member + "'" + base);
+            return false;
+        }
+        const MemberInfo& m = *hit.m;
+        const std::string shown = "'" + hit.owner + "." + member + "'";
+        if (hit.ownerExtern) {
+            diags_.error(pos, what + ": " + shown + " is declared by the extern class '" + hit.owner + "' — `super` "
+                              "reaches members declared in Polyglot source only");
+            return false;
+        }
+        if (m.isStatic || m.kind == MemberKind::Const) {
+            diags_.error(pos, what + ": " + shown + " is static — call it as '" + hit.owner + "." + member + "'");
+            return false;
+        }
+        if (m.kind == MemberKind::Field || m.isRecordField) {
+            diags_.error(pos, what + ": " + shown + " is a stored field — an inherited field is " +
+                              (use == "write" ? "written" : "read") + " through 'this' ('this." + member +
+                              "'); TS `super." + member + "` would " + (use == "write" ? "not reach it" : "read undefined"));
+            return false;
+        }
+        if (m.kind == MemberKind::Operator) {
+            diags_.error(pos, what + ": " + shown + " is an operator member; use its operator instead");
+            return false;
+        }
+        if (const Member* d = superDecl(hit); d && hasModifier(d->modifiers, "private")) {
+            diags_.error(pos, what + ": " + shown + " is private to '" + hit.owner + "' — a subclass cannot reach it "
+                              "(C# CS0122, TS2341)");
+            return false;
+        }
+        if (m.kind == MemberKind::Method && use != "call") {
+            diags_.error(pos, what + ": " + shown + " is a method — call it ('super." + member + "(…)')");
+            return false;
+        }
+        if (m.kind == MemberKind::Property && use == "call") {
+            diags_.error(pos, what + ": " + shown + " is a property — read it into a local and call that");
+            return false;
+        }
+        if (superTargetAbstract(hit)) {
+            diags_.error(pos, what + ": " + shown + " is abstract — the base has no body to run (C# CS0205)");
+            return false;
+        }
+        if (use == "write" && !findPropertySetter(hit)) {
+            diags_.error(pos, what + " = …: " + shown + " has no setter");
+            return false;
+        }
+        return true;
+    }
+    bool findPropertySetter(const MemberHit& hit) const {
+        const Member* d = superDecl(hit);
+        return d && d->kind == MemberKind::Property && d->hasSetter;
+    }
+    // `super.p` read, or (write = true) the target of `super.p = v`.
+    TypeRef checkSuperMember(Expr& e, bool write) {
+        TypeRef recv = superReceiver(*e.lhs, e.text, e.pos);
+        if (e.flag) diags_.error(e.pos, "'super?." + e.text + "': `super` is never null — write 'super." + e.text + "'");
+        if (!knownType(recv)) return tUnknown();
+        MemberHit hit = findMemberOn(recv, e.text);
+        if (!superTargetOk(hit, e.text, write ? "write" : "read", e.pos)) return tUnknown();
+        if (!write) noteDirectCall("m:" + hit.owner + "." + e.text, hit.owner + "." + e.text, e.pos);
+        if (auto it = memberDefId_.find(hit.owner + "." + e.text); it != memberDefId_.end()) recordRef(e.pos, e.text, it->second);
+        return memberTypeOf(hit, hit.m->type, e.pos);
+    }
+
+    // `super.m(args)`: the base's own body, never an override's — so the direct-call note names the declaring level.
+    TypeRef checkSuperCall(Expr& e, const std::vector<TypeRef>& argTypes) {
+        const std::string& method = e.lhs->text;
+        TypeRef recv = superReceiver(*e.lhs->lhs, method, e.lhs->pos);
+        if (e.lhs->flag) diags_.error(e.pos, "'super?." + method + "(…)': `super` is never null — write 'super." + method + "(…)'");
+        if (!knownType(recv)) return tUnknown();
+        MemberHit hit = findMemberOn(recv, method);
+        if (!superTargetOk(hit, method, "call", e.pos)) return tUnknown();
+        const MemberInfo* m = hit.m;
+        noteDirectCall("m:" + hit.owner + "." + method, hit.owner + "." + method, e.pos);
+        callBodyKey_[&e] = "m:" + hit.owner + "." + method;
+        if (auto it = memberDefId_.find(hit.owner + "." + method); it != memberDefId_.end()) recordRef(e.lhs->pos, method, it->second);
+        std::vector<TypeRef> ps = memberParamsOf(hit, e.pos);
+        {
+            std::unordered_set<std::string> open;
+            for (const auto& g : hit.gen) if (!hit.binds.count(g) && !genericsInScope_.count(g)) open.insert(g);
+            for (const auto& g : m->generics) open.insert(g);
+            instantiateLambdaArgs(ps, e.args, open);
+        }
+        const std::string what = "method '" + hit.owner + "." + method + "'";
+        std::vector<TypeRef> psInst = ps;
+        if (!m->generics.empty()) {
+            std::unordered_set<std::string> mg(m->generics.begin(), m->generics.end());
+            std::unordered_map<std::string, TypeRef> mb;
+            for (std::size_t i = 0; i < psInst.size() && i < argTypes.size(); ++i) unifyGeneric(mg, psInst[i], argTypes[i], mb);
+            for (auto& p : psInst) p = substGeneric(p, mg, mb);
+        }
+        checkArgs(psInst, argTypes, e.args, what, e.pos, m->required);
+        checkNumericBounds(m->numericParams, m->generics, ps, argTypes, what, e.pos);
+        checkGenericBounds(m->boundSpecs, m->generics, ps, argTypes, what, e.pos);
+        TypeRef r = inferResult(m->generics, ps, argTypes, memberTypeOf(hit, m->type, e.pos));
+        return m->isAsync ? awaitable(r) : r;
+    }
+
     TypeRef checkMember(Expr& e) {
+        if (e.lhs->kind == ExprKind::Super) return checkSuperMember(e, false);
         // Enum case access: `EnumName.Case`. P42 D22: an undeclared case (`Color.Purple`) used to pass as the enum
         // and emit a read of a missing member (a C# compile error, `undefined` on TS, an AttributeError on Python).
         if (e.lhs->kind == ExprKind::Name && enumNames_.count(e.lhs->text)) {
@@ -5604,6 +5826,7 @@ private:
                     return tUnknown();
                 }
             }
+            if (e.lhs->lhs->kind == ExprKind::Super) return checkSuperCall(e, argTypes);
             TypeRef recv = checkExpr(*e.lhs->lhs);
             { // P40 A4 (S7 hole): a maybe-null receiver — unless an extension declares a nullable receiver
                 bool extTakesNull = false;

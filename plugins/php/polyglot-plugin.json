@@ -738,6 +738,39 @@
         }
       }
     },
+    "SuperCall": {
+      "tmpl": [
+        "parent::",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.method"
+            }
+          ]
+        },
+        "(",
+        {
+          "map": "node.args",
+          "sep": ", "
+        },
+        ")"
+      ]
+    },
+    "SuperMember": {
+      "tmpl": [
+        "parent::",
+        {
+          "fn": "ident",
+          "args": [
+            {
+              "get": "node.field"
+            }
+          ]
+        },
+        "()"
+      ]
+    },
     "Index": {
       "case": {
         "when": [

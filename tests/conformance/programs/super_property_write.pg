@@ -1,0 +1,54 @@
+// P42 R4 (T4.4): an override setter writes through the base setter (`super.flags = mark(v)`), two levels deep
+// (Arc's setter runs Line's, which runs Entity's), and a compound `super.flags += 10` reads the base getter and
+// writes the base setter. Python spells the write `super(C, C).flags.fset(self, v)` (spike S6). Line's setter
+// holds a block lambda, which Python hoists into the setter body. Pinned PHP refuser: PHP has no property setters.
+import "std.io"
+
+open class Entity {
+  var stored: i32 = 0
+  open var flags: i32 {
+    get => this.stored
+    set(v) { this.stored = v }
+  }
+}
+
+open class Line : Entity {
+  override var flags: i32 {
+    get => super.flags
+    set(v) {
+      let mark: (i32) => i32 = (x: i32) => {
+        let y = x | 1
+        return y
+      }
+      super.flags = mark(v)
+    }
+  }
+}
+
+class Arc : Line {
+  override var flags: i32 {
+    get => super.flags + 1000
+    set(v) { super.flags = v * 2 }
+  }
+  fn bump() {
+    super.flags += 10
+  }
+}
+
+fn main() {
+  let l = Line()
+  l.flags = 4
+  print(l.flags)
+  print(l.stored)
+  let a = Arc()
+  a.flags = 4
+  print(a.stored)
+  print(a.flags)
+  let e: Entity = a
+  e.flags = 1
+  print(e.flags)
+  a.bump()
+  print(a.stored)
+  a.flags += 2
+  print(a.stored)
+}

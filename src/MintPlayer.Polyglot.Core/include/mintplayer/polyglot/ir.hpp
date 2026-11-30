@@ -100,6 +100,14 @@ struct This : Expr {
     // P37 C5: inside a user `eq` operator body. C# ignores it (eq emits as instance `override Equals`,
     // `this` stays); TS consumes it (eq emits as the static null-tolerant `T.eq(lhs, rhs)` -> `lhs`).
     bool insideEqOperator = false;
+    // P42 D11 (slice 5): `super` as the receiver of a member call or read (`super.m(…)`, `super.p`) or of a
+    // property write (`super.p = v`). Lowered as a `this` so every IR walker treats it as the receiver it is
+    // (captures, purity); the emitter never prints it bare — a Member/MethodCall over it, or an Assign to such a
+    // Member, routes to the SuperMember/SuperCall/SuperMemberSet rule, so a plugin without those rules is
+    // refused at load instead of silently emitting `this.m()`. `enclosingClass` is the class whose body holds
+    // the `super` (Python's two-argument `super(C, self)`, which also works inside a hoisted lambda).
+    bool isSuper = false;
+    std::string enclosingClass;
     explicit This(SourcePos p, Type t) : Expr(ExprKind::This, p, std::move(t)) {}
 };
 struct Unary : Expr {

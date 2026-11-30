@@ -328,6 +328,8 @@ bool mentionsThis(const std::vector<StmtPtr>& b) {
 bool mentionsThis(const Expr* e) {
     if (!e) return false;
     if (e->kind == ExprKind::This) return true;
+    // P42 D11: `super.m()` / `super.p` reach the same object (the base-constructor `super(…)` call is not a use)
+    if (e->kind == ExprKind::Member && e->lhs && e->lhs->kind == ExprKind::Super) return true;
     if (mentionsThis(e->lhs.get()) || mentionsThis(e->rhs.get()) || mentionsThis(e->extra.get()) || mentionsThis(e->block))
         return true;
     for (const auto& a : e->args) if (mentionsThis(a.get())) return true;
@@ -414,6 +416,11 @@ private:
             return;
         }
         if (e->kind == ExprKind::This) { if (!allAssigned(in)) earlyThis(e->pos, in); return; }
+        // P42 D11: a base member reached through `super` may call an override that reads this class's fields
+        if (e->kind == ExprKind::Member && e->lhs && e->lhs->kind == ExprKind::Super) {
+            if (!allAssigned(in)) earlyThis(e->pos, in);
+            return;
+        }
         if (e->kind == ExprKind::Lambda) { if (!allAssigned(in) && mentionsThis(e)) earlyThis(e->pos, in); return; }
         use(e->lhs.get(), in); use(e->rhs.get(), in); use(e->extra.get(), in);
         for (const auto& a : e->args) use(a.get(), in);
@@ -612,6 +619,7 @@ private:
             reported_ = false;
             Ctx cx;
             cx.selfIsThis = true;
+            cx.home = &k;
             for (const auto& p : ctor.params) cx.locals.insert(p.name);
             body(ctor.body, ctor.exprBody.get(), cx, {});
         }
@@ -629,6 +637,7 @@ private:
         std::map<std::string, std::vector<Bound>> lambdas; // a local/param -> the lambdas bound to it
         std::set<std::string> opaque;                // a local/param holding a derived value with no known body
         std::set<std::string> locals;                // the body's params and locals
+        const ClassDecl* home = nullptr;             // P42 D11: the class declaring the body (`super` is its base)
     };
     using Via = std::vector<std::string>;
 
@@ -676,6 +685,24 @@ private:
     }
     bool isSelf(const Expr* e, const Ctx& cx) const {
         return e && ((e->kind == ExprKind::This && cx.selfIsThis) || (e->kind == ExprKind::Name && cx.selfNames.count(e->text)));
+    }
+    // P42 D11: `super` as a receiver in a body run on the object: the object itself, with the member looked up from
+    // the declaring class's base and dispatched statically (the base's body runs, never an override — so it is not
+    // refused as overridable; its body is followed like any own non-open member's).
+    bool isSuperSelf(const Expr* e, const Ctx& cx) const {
+        return e && e->kind == ExprKind::Super && cx.selfIsThis && cx.home;
+    }
+    const Member* superMember(const Ctx& cx, const std::string& name) const {
+        const ClassDecl* b = cx.home ? baseOf(cx.home) : nullptr;
+        return b ? lookupOn(b, name) : nullptr;
+    }
+    // The class declaring `m` (a member of the class under construction or of one of its bases).
+    const ClassDecl* ownerOf(const Member& m) const {
+        std::set<std::string> seen;
+        for (const ClassDecl* k = &c_; k && seen.insert(k->name).second; k = baseOf(k))
+            for (const auto& x : k->members)
+                if (&x == &m) return k;
+        return nullptr;
     }
 
     // Which own fields may hold a lambda capturing the object during construction: a function-holding field that
@@ -726,7 +753,7 @@ private:
     }
     bool reaches(const Expr* e, const Ctx& cx) const {
         if (!e) return false;
-        if (isSelf(e, cx)) return true;
+        if (isSelf(e, cx) || isSuperSelf(e, cx)) return true;
         if (e->kind == ExprKind::Name && !derived(e, cx).empty()) return true;
         if (reaches(e->lhs.get(), cx) || reaches(e->rhs.get(), cx) || reaches(e->extra.get(), cx) || reaches(e->block, cx))
             return true;
@@ -843,6 +870,7 @@ private:
                     const Ctx& cx, const Via& via) {
         Ctx nc;
         nc.selfIsThis = true;
+        nc.home = ownerOf(m);
         for (const auto& p : m.params) nc.locals.insert(p.name);
         if (!m.setterParam.empty()) nc.locals.insert(m.setterParam);
         if (call)
@@ -907,6 +935,12 @@ private:
             expr(v, cx, via, "uses {X} as a value");
             return;
         }
+        if (t->kind == ExprKind::Member && isSuperSelf(t->lhs.get(), cx)) { // `super.p = v`: the base's setter body
+            expr(v, cx, via, "passes {X} to the setter of 'super." + t->text + "'");
+            if (const Member* m = superMember(cx, t->text); m && !reported_ && m->kind == MemberKind::Property && m->hasSetter)
+                memberBody(*m, m->setterBody, nullptr, nullptr, cx, plus(via, "'super." + m->name + "'"));
+            return;
+        }
         if (t->kind == ExprKind::Index && isSelf(t->lhs.get(), cx)) { // its own indexer's `set`
             for (const auto& a : t->args) expr(a.get(), cx, via, "passes {X} to the indexer of 'this'");
             expr(v, cx, via, "passes {X} to the indexer of 'this'");
@@ -930,6 +964,11 @@ private:
         std::string childRole = "uses {X} as a value";
         switch (e->kind) {
             case ExprKind::Member:
+                if (isSuperSelf(e->lhs.get(), cx)) { // `super.p`: the base's getter body, statically dispatched
+                    if (const Member* m = superMember(cx, e->text); m && m->kind == MemberKind::Property)
+                        memberBody(*m, m->body, m->init.get(), nullptr, cx, plus(via, "'super." + m->name + "'"));
+                    return;
+                }
                 if (isSelf(e->lhs.get(), cx)) { // its own member: a field read, or a computed property's getter
                     if (const Member* m = lookupOn(&c_, e->text); m && m->kind == MemberKind::Property) {
                         if (overridable(*m)) { report(*e, e->text, via); return; }
@@ -1014,6 +1053,13 @@ private:
         }
         const Expr* recv = lhs->lhs.get();
         const std::string& n = lhs->text;
+        if (isSuperSelf(recv, cx)) { // `super.m(…)`: the base's own body runs on the object (sema: never abstract)
+            if (const Member* m = superMember(cx, n); m && m->kind == MemberKind::Method)
+                memberBody(*m, m->body, m->exprBody.get(), &e, cx, plus(via, "'super." + n + "'"));
+            else if (!derivedArgs.empty() && !reported_)
+                refuseArgs("'super." + n + "', whose body is not known here");
+            return;
+        }
         if (isSelf(recv, cx)) {
             const Member* own = lookupOn(&c_, n);
             if (e.calleeIsField && !(own && own->kind == MemberKind::Property)) { // a function-typed field called: refused when it may hold a derived lambda

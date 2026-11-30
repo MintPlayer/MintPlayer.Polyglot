@@ -191,7 +191,7 @@ pass on comes from `spec` properties instead:
 | `typeOnlyImports` | `[]` | declaration kinds (`union`, `interface`) exported as a TYPE only: a named import moves them from `item.names`/`item.allNames` to `item.typeNames` (TS `import type { … }`). P40 review r7 |
 | `unboundImports` | `[]` | declaration kinds (`union`, `unionCase`, `interface`) not exported under their name at all: dropped from a named import (TS union cases; a Python union and its cases). P40 review r7 |
 | `forbidsShadowedLocals` | `false` | a nested-scope local may not reuse an outer local's name → the scope-legalization pass runs (C#, CS0136) |
-| `expressionOnlyLambdas` | `false` | lambdas are expression-only → block lambdas hoist to local functions (Python) |
+| `expressionOnlyLambdas` | `false` | lambdas are expression-only → block lambdas hoist to local functions (Python). P42: every body hoists. Inside a function the defs join its statements (an expression body that hoists becomes a block body). A body with no statement list of its own puts them in a list the manifest must emit before the expression: `item.hoisted` on a global (`module.globals.<i>`), and on a class `decl.staticInitFields.<i>.hoisted`, `decl.instanceInitFields.<i>.hoisted` and `decl.superHoisted` (the base-call arguments). Each is a `stmts` path with a `.count`. Python wraps a global or static initializer in `def __pg_init(): …; return <init>`. If an initializer's list is non-empty and its rule did not emit the list first, the emitter fails with an internal error rather than print the lambda |
 | `exprStmt` | absent | `{"discardPrefix": "_ = ", "parenIfStarts": ["{"]}` (P40 review r4). `discardPrefix` is written before an expression statement whose value is dropped and that is not an invocation, construction or await (a bound property read such as `s.len()`, a map lookup, a union-case literal — also the body of such a lambda flowing into `(…) => unit`, which lowering turns into a one-statement block): C# admits only statement expressions (CS0201). `parenIfStarts` lists tokens an expression statement may not begin with; a statement printing so is parenthesized (JS `{`). |
 | `nativeCoalesceAssign` | `false` | the target has a native `t ??= v` that stores only when `t` is null (C# 8, ES2021, PHP 7.4). Off (Python), lowering expands it to `if t == null { t = v }`, evaluating the target's receiver and indices once (P40 review r4) |
 | `assignmentOrder` | **required** | `"targetFirst"` when a plain `t = v` evaluates the target's receiver and indices before the value (C#, JS), `"valueFirst"` when the value runs first (Python, PHP). On a valueFirst target, lowering evaluates the target parts a side-effecting value could change into temps ahead of it, so `xs[j] = incJ()` writes the slot named before the value ran (P40 review r5). Missing or any other value fails the load |
@@ -204,7 +204,7 @@ paired capability. Core constructs (no capability can excuse them — a rule is 
 
 > `Int`, `Float`, `Bool`, `Null`, `Str`, `Char`, `Var`, `This`, `Extern`, `Call`, `Member`,
 > `MethodCall`, `Index`, `Cond`, `ListLit`, `Tuple`, `New`, `Unary`, `Cast`, `Interp`, `Binary`, `IsTest`, `AsCast`, `NullAssert`,
-> `ForStmt`, `Program`, `Type`, `EnumDecl`, `RecordDecl`, `ClassDecl`, `MethodDecl`, `FunctionDecl`
+> `SuperCall`, `SuperMember`, `ForStmt`, `Program`, `Type`, `EnumDecl`, `RecordDecl`, `ClassDecl`, `MethodDecl`, `FunctionDecl`
 
 Capability-paired constructs (rule **or** a declared `"false"`/`"emulated"` stance):
 
@@ -216,6 +216,7 @@ Capability-paired constructs (rule **or** a declared `"false"`/`"emulated"` stan
 | `Lambda` | `closures` |
 | `TryStmt` | `exceptions` |
 | `InterfaceDecl` | `interfaces` |
+| `SuperMemberSet` | `propertySetters` |
 
 So PHP, which ships no `Match` rule, declares `"patternMatching": false` — and a `.pg` `match` under
 `--target php` is a clean refusal. Python declares `"interfaces": "emulated"` (duck typing: no
@@ -521,7 +522,11 @@ That's the whole catalog — 18 names. Any other `{"fn": …}` fails the load.
   widened loop-variable type for targets whose multi-declarator needs it (C#). `stmt.inclusiveMayWrap`
   (P40 review B6) is `true` for a `..=` range whose end is not a literal provably below the loop type's
   maximum: a target whose counter is fixed-width must not step it past the end (C# drives the loop with a
-  wider counter from `tables.rangeWideType`; PHP stops once a 64-bit counter overflows to a float). Every other statement
+  wider counter from `tables.rangeWideType`; PHP stops once a 64-bit counter overflows to a float).
+  `SuperMemberSet` (P42 D11) renders `super.p = v`, a base property setter: `stmt.op`, `stmt.field`,
+  `stmt.superClass` (the class whose body holds the `super`), `{"emit": "stmt.target"}` (the `SuperMember`
+  read spelling) and `{"emit": "stmt.value"}`. The expression rules `SuperCall` / `SuperMember` render
+  `super.m(…)` / `super.p` with the `MethodCall` / `Member` paths plus `node.superClass`. Every other statement
   (let/assign/if/while/return/throw/use/break/continue/yield) is the shared engine walking your
   spec data: `blockStyle`, `stmtEnd`, `throwKeyword`, `rethrow`, and the `localDecl`/`yield` tables.
 - **Declaration rules** (decl flavor): `Program` (paths on `module.…` — `module.enums`,

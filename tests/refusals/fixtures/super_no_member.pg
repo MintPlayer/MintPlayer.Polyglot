@@ -1,0 +1,8 @@
+// REFUSED (P42 R4): `super.q()` names a member no class up the base chain declares.
+open class A {
+  fn m(): i32 => 1
+}
+
+class B : A {
+  fn n(): i32 => super.q()
+}
