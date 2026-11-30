@@ -197,10 +197,11 @@ constructors, sequences, `i53`, 800-module builds; `docs/prd/issue-83-dwg-librar
 The `scale / typescript` and `scale / csharp` legs now block every PR.
 
 **P43** (issues #85, #86, #89–#99 in one PR: literal typing, C# names, bounded generics, union cases across modules,
-merged imports, a shared std directory, Python packages, cross-root reuse and the LSP loop;
-`docs/prd/issue-85-99-batch/`) is designed on branch `issue-85-99-batch`; decisions D1–D17 are pending.
+merged imports, a shared std directory, Python packages, cross-root reuse and the LSP loop, plus module-scoped
+names and a directory = namespace / file = class layout on C# and PHP; `docs/prd/issue-85-99-batch/`) is designed
+on branch `issue-85-99-batch` (PR #100), with D1–D18 locked in a grilling round on 2026-11-30.
 
-**Next step:** P43 (ratify D1–D17, then spikes S1–S6 and slices 1–14), issue #74, P23 verification, or the P22 tail.
+**Next step:** P43 (spikes S1–S7, then slices 1–15), issue #74, P23 verification, or the P22 tail.
 
 To verify a build: `pwsh scripts/build-and-test.ps1` (build → unit tests → differential C#/TS/Python
 conformance), or the **`/build-and-test`** skill.

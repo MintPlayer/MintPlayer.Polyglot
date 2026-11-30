@@ -3,24 +3,25 @@
 > **GitHub:** #85, #86, #89, #90, #91, #92, #93, #94, #95, #96, #97, #98, #99. Almost all of them came from porting
 > ACadSharp to `.pg` for Mercator's DWG library (MintPlayer.Spark), on Polyglot 0.10.8.
 > **Maintainer request (2026-11-30):** fix them in as few PRs as possible, preferably one. The language spec may
-> change: Polyglot has two real consumers, so there is no backward-compatibility constraint (see the memory note
-> "no backward compat").
-> **Provenance:** a 6-agent read-only investigation. The evidence, with file:line references, is in
-> [ANALYSIS.md](./ANALYSIS.md). Slices, spikes and the test matrix are in [PLAN.md](./PLAN.md).
+> change: Polyglot has two real consumers, so there is no backward-compatibility constraint. In the grilling round,
+> the maintainer asked for **the most robust and semantically correct option over the quickest one**.
+> **Provenance:** a 6-agent read-only investigation, with the evidence in [ANALYSIS.md](./ANALYSIS.md), and then a
+> grilling round on 2026-11-30 that locked every decision (§2). Slices, spikes and the test matrix are in
+> [PLAN.md](./PLAN.md).
 
-- **Status:** Draft v1.0, 2026-11-30. Investigation complete. **Decisions D1–D17 (§2) gate coding.** ⚑ marks the
-  ones that need the maintainer's call; the others are recommendations to ratify.
-- **Branch:** `issue-85-99-batch`, off `master` at `5e40f0d`. **One PR.** It is large but cohesive: the 13 issues
-  reduce to nine pieces of shared machinery (§3).
+- **Status:** v2.0, 2026-11-30. **Decisions D1–D18 are locked** (§2).
+- **Branch:** `issue-85-99-batch`, PR #100. **One PR.** It is large: the grilling round brought in module-scoped
+  names (D15) and a new C#/PHP output layout (D18), which together are the PR's largest change.
 
 ---
 
 ## 1. Problem
 
 Twelve of the thirteen issues share one shape: **a valid `.pg` program builds with exit code 0, and the generated
-code then does not compile or misbehaves.** That is the "never a miscompile" line of PRD §3. The thirteenth (#86) is
-performance: an 800-module library with 50 roots builds in 41 s (C#) and 32 s (TS), against #83's 30 s acceptance,
-and the language server re-analyzes everything on every keystroke.
+code then does not compile or misbehaves.** That crosses the PRD §3 line "never a miscompile". The thirteenth (#86)
+is about performance:
+- An 800-module library with 50 roots builds in 41 s on C# and 32 s on TS, against #83's 30 s acceptance.
+- The language server re-analyzes everything on every keystroke.
 
 | # | Symptom | Class |
 |---|---|---|
@@ -38,27 +39,31 @@ and the language server re-analyzes everything on every keystroke.
 | #90 | std helper files follow the import graph: duplicate classes, churn | duplicate identity + churn |
 | #86 | cross-root sema repeated; the LSP has no debounce, no importers-only analysis, no eviction | performance |
 
-## 2. Decisions — ratify before coding
+## 2. Decisions — locked 2026-11-30
 
-| D | Issue | Decision | Recommendation |
-|---|---|---|---|
-| D1 | #89 #97 | How an unsuffixed integer literal gets its type when there is no slot | **One Core rule:** an unsuffixed literal takes the type of its *context*, which now also covers the other arm of `if`/`match`, the left side of `??`, and the sibling elements of a list literal. A suffixed literal keeps its own type. Non-literal arms of different widths widen losslessly; otherwise it is an error. |
-| D2 | #89 | How C# spells a narrow-int conditional | Cast the whole expression on its IR type: `((short)(c ? 1 : 0))`. This applies to `Cond`, the native `??`, and a switch expression whose type is `i8`/`u8`/`i16`/`u16`. It is manifest data (the existing `wrapInt` table). The alternative, casting each literal, is noisier. |
-| D3 | #91 | How C# reaches a module `let` | **Always qualify it:** `Lib.greeting`, using a new `node.isModuleGlobal` IR fact. Delete the conditional `using static` line. Qualifying always (not only across files) also removes member-versus-global mis-binding. |
-| D4 | #96 | The C# scope legalizer | Rename **every** nested binder that collides with a name declared anywhere in an enclosing scope (the C# rule), not just `for` binders. Rebuild it on one generic IR walker. Rename only on a collision, so code without one emits byte-identical output. |
-| D5 | #99 | What the runtime-global check applies to | **Scope bindings only.** Members are always qualified: enum cases, record fields, class and interface members, union case parameters. A **union case name** counts as a binding only on a target that binds it, which is existing manifest data (a target that lists `unionCase` in `unboundImports` does not bind it). Report each case at its own position. |
-| D6 ⚑ | #92 | `(Name)(…)` and reserved words | Parser: `(Name)` followed by a group that is itself a primitive cast (`(i32)x`) is a cast. `(f)(x)` stays a call. `Parser::expect` reports "`'actual'` is a reserved word" at every identifier site. **⚑ Also make `expect`/`actual` contextual keywords** (they appear only in modifier position, and `actual` is a natural parameter name). That is a spec change. The fallback is a better message only. |
-| D7 ⚑ | #95 | Union cases across modules | **Importing a union brings its cases**, for construction and for patterns. A case is also importable by name, which fixes "no export 'Circle'". **⚑ No qualified `Shape.Circle(…)` spelling** in this PR: emission is flat on every target, and a qualified form would also need pattern grammar. Instead, `Shape.Circle` gets a diagnostic that names the bare spelling. |
-| D8 | #98 | Several import statements from one module | Their names are **merged**. Every statement's names are validated. The emitter merges them into one import per module (deterministic output). |
-| D9 | #93 | Native `T?` from an extern binding | **Allowed** when `T` has at least one bound that is a reference-type declaration: a class, abstract class, record or union. It stays refused for an unbound `T`, and for a `T` whose bounds are only an interface, an enum or a marker (`INumber`/`IMapKey`). `satisfiesBound` also refuses a nullable type argument for a class-bound `T` (`Registry<Named?>`), because native `T?` would then hide absent versus present-null. |
-| D10 | #94 | A bounded `T` in a generic body | **A bounded `T` exposes the members, operators and indexers of its bounds.** It is an error when no bound declares the member, or when two bounds of `A & B` declare it ambiguously. `x.anything` on an **unbounded** `T` is an error. `T` is assignable to its bound. This turns silent Unknowns into checks, so the end gate re-checks the corpus. |
-| D11 ⚑ | #90 | Where the std files (and the C# shared prelude) go | **One copy per target per build**, in the target's **shared directory**. By default that is the common directory of all the outputs that target writes in the build. It can be overridden by a new top-level pgconfig key, `"sharedOutput"`, a template that accepts `%(TargetLanguage)`. The C# `__polyglot_prelude` moves there too. **⚑ The key name and the default.** |
-| D12 | #90 | Std file content | A std file may depend only on **target-wide** options. A per-include option that would change a std file's bytes (today: the PHP namespace) is a build error that names the option. The sink's byte-compare stays as the guard. |
-| D13 ⚑ | #85 | Python output becomes a package | Every output directory, from the shared directory down, gets an empty `__init__.py`. Imports are dotted relative (`from .util import f`, `from ..io.reader import R`). The entry runs as `python -m pkg.main`. **⚑ Python and PHP both declare `crossDirImports`** (PHP gets a relative `__DIR__` path template). D11 then holds on all three std-file targets, and the "closure split across directories" refusal disappears for them. |
-| D14 ⚑ | #86 | What #86 delivers in this PR | (a) **LSP:** debounce, importers-only analysis, an O(1) buffer map, parse-cache eviction, the `sources_` leak. (b) `--timings`. (c) **CLI cross-root reuse:** one check per *connected component* of roots that share modules, then lower and emit per root (ANALYSIS F option A), gated on spikes S1/S2. The per-module checked-state cache (option B) is **not** in this PR; it is filed as its own issue if wanted. Incremental text sync is not in this PR. |
-| D15 ⚑ | #86 | Namespace of one build | Roots that **share a module** are checked as one namespace. Two such roots may then not each declare an unrelated top-level `Foo`. That is already true on C#, where everything lands in one assembly; it becomes a rule on TS, Python and PHP too. Roots that share nothing stay independent. Each error is attributed to the roots whose closure contains the file. |
-| D16 | #86 | Link names across roots | If spike S3 confirms that clashing free functions get different link names from different roots (ANALYSIS F blocker 2), D14(c) fixes that by construction, and it ships as a miscompile fix with a regression test. |
-| D17 | #86 | LSP debounce policy | 200 ms of quiet, fixed on the server. Every request that reads the model (definition, hover, references, rename, completion, semantic tokens, document symbols) **first flushes** the dirty documents it depends on. That way a stale model is never served. |
+The grilling round answered D6, D7, D9, D11, D12, D13, D14, D15 and D18. The rest are the recommendations, which have
+one semantically correct answer each.
+
+| D | Issue | Decision |
+|---|---|---|
+| D1 | #89 #97 | An unsuffixed integer literal takes the type of its **context**. That now also covers the other arm of `if`/`match`, the left side of `??`, and the sibling elements of a list literal. A suffixed literal keeps its own type. Non-literal arms of different widths **widen losslessly** (`i16` with `i32` gives `i32`). When no lossless common type exists (`i64` with `u64`), it is an error. |
+| D2 | #89 | C# casts a narrow-int `Cond`, native `??` or switch expression **as a whole**, on its IR type: `((short)(c ? 1 : 0))`. This is manifest data (the `wrapInt` table). |
+| D3 | #91 | A module-level `let` is read through **its module's class** (D18), qualified whenever the reader is another module. The conditional `using static` line goes away. |
+| D4 | #96 | The C# legalizer renames **every** nested binder that collides with a name declared anywhere in an enclosing scope, on one generic IR walker. It renames only on a collision, so code without one emits byte-identical output. |
+| D5 | #99 | The runtime-global check applies to **scope bindings only**. A union case name counts as a binding only on a target that binds it (one without `unionCase` in `unboundImports`). Each case is reported at its own position. |
+| D6 | #92 | **A keyword is a valid name wherever a name is the only possible meaning:** after `.` (`file.open()`), and as the name in a member, field or enum-case declaration (`fn open()`, `var in: i32`). It stays reserved in binding positions (parameters, locals, top-level names), and `Parser::expect` reports "`'actual'` is a reserved word". Separately, `(Name)` followed by a primitive cast group (`(i32)x`) is a cast, and `(f)(x)` stays a call. Every target must escape a keyword-named member (Python `in_`, C# `@in`). |
+| D7 | #95 | **Importing a union brings its cases**, which may be written **bare (`Circle(r)`) or qualified (`Shape.Circle(r)`)**, in expressions and in patterns. A case is also importable by name. A bare case that two visible unions share is an error that asks for the qualified form. |
+| D8 | #98 | Several import statements from one module **merge their names**. Every statement's names are validated. The emitter writes one import per module. |
+| D9 | #93 | Native `T?` from an extern binding is allowed when `T` is **known to be a reference type**: a bound is a class, abstract class, record or union, or the bound list carries the new **`class` marker** (`T: class`, `T: class & ITableEntry`). C# emits `where T : class, …`; TS, Python and PHP erase it. `satisfiesBound` refuses a value-type argument (a primitive or an enum) for a `class`-marked `T`, and a nullable argument (`Registry<Named?>`) for any reference-bound `T`. It stays refused for an interface-only bound without the marker, and the diagnostic suggests `class`. The marker is chosen so that a future `struct` feature changes nothing. |
+| D10 | #94 | **A bounded `T` exposes its bounds' members, operators and indexers** inside a generic body. Reading a member on an unbounded `T` is an error. `T` is assignable to its bound. With `T: A & IB`, the member class `A` declares wins over the same member in `IB`. Only two interfaces declaring it with conflicting types is an ambiguity error. |
+| D11 | #90 | **One copy of each std file (and of the C# shared prelude) per target per build**, in the target's **shared directory**. That directory comes **from the config, never from the module graph**: the output template's leading directory part, up to the first macro that varies per module (`%(Filename)`, `%(Directory)`, `%(RecursiveDir)`; `%(TargetLanguage)` is allowed). With several include rules, it is the common directory of their leading parts. Without a pgconfig, it is `--out`. A new top-level `sharedOutput` key overrides it. An empty leading part means the pgconfig's own directory. By construction it is an ancestor of every output. |
+| D12 | #90 | The C#/PHP **`namespace` option becomes target-wide**: it is the root namespace. Std files are emitted in the root namespace and, for namespace purposes, act as modules in the root source folder. A root-folder type that has the same name as a std type the build uses is refused by D18's same-folder rule. A std file depends only on target-wide options. |
+| D13 | #85 | **Python output is a package.** Every output directory from the shared directory down gets an empty `__init__.py`. Imports are dotted relative (`from .util import f`, `from ..io.reader import R`). The entry runs as `python -m <pkg>.main`. Every directory name from the shared directory down, and every module stem, must be a Python identifier, which a manifest-declared rule enforces as a build error. **Python and PHP declare `crossDirImports`**. For PHP this is required by D11: a subfolder module has to reach the std files. |
+| D14 | #86 | (a) **LSP:** debounce, importers-only analysis, an O(1) buffer map, parse-cache eviction, the `sources_` leak. (b) **`--timings`**. (c) **`compileMany`:** one link and check per *connected component* of roots that share modules, then lower and emit per root. **Stop point:** if spike S1 shows the time is not in link, sema and lower, revisit before building (c). The per-module checked-state cache (ANALYSIS F option B) is not in this PR. |
+| D15 | #86 | **Names are module-scoped.** A declaration is visible only in its own module and in the modules that import it. Two modules may declare the same name, and it is an error only where **one module sees both**. That replaces "the modules of one closure share one namespace" (SPEC.md:1578, sema.cpp:1448). D14(c) therefore needs no new language rule: checking a component once is purely a speed-up. |
+| D16 | #86 | Link names become **module-local** (D15 + D18), so they are stable whichever root emits a shared module. Spike S3's case becomes a regression test. |
+| D17 | #86 | LSP debounce: 200 ms of quiet, fixed on the server. Every request that reads the model first flushes the dirty documents it depends on, so a stale model is never served. Incremental text sync is not in this PR. |
+| D18 | D15 on C# and PHP | **Directory = namespace, file = class** (Kotlin's `FileNameKt` approach). Types go into `<root namespace>.<Relative.Source.Dir>`. Module-level functions and lets go into **a static class per module** (PHP: a final class with static methods and static properties), named after the file. A cross-module reference gets a `using`/`use` line or the qualified name, derived from the import edges. The only refusal left is **two modules in one folder declaring the same type name**, and only on C# and PHP, through a manifest fact. The per-module class's exact spelling is settled in the slice; it must never collide with a type in its folder. The shared `PolyglotProgram` class, and its CS0102 collisions, disappear. |
 
 ## 3. Design by machinery
 
@@ -68,163 +73,192 @@ and the language server re-analyzes everything on every keystroke.
   literals, including under a unary minus, and falls back to `coerce()`.
 - **`unifyArms(arms)`.** Used by `IfExpr`, `match`, the native `??` and a slot-less `ListLit`:
   1. If some arms are unsuffixed literals and the others have a type, retype the literals to that type.
-  2. Join the rest with `joinArmType`/`isLosslessWiden`.
+  2. Join the rest with `joinArmType`/`isLosslessWiden`. If no lossless join exists, report an error.
   3. Stamp the result on the node.
-- #97 by itself is the native `??` branch calling `checkConvert(e.rhs, res, "'??' fallback")`, which keeps the
-  nullable chain for `a ?? b ?? 0`. It then gets `0n` and `-1n` on TS through the existing `Int` rule.
+- **#97.** The native `??` branch calls `checkConvert(e.rhs, res, "'??' fallback")`, keeping the nullable chain for
+  `a ?? b ?? 0`. TS then gets `0n` and `-1n` through the existing `Int` rule.
 - **C# manifest.** The `Cond`, coalesce and switch-expression rules wrap in `wrapInt` when `node.type` is a narrow
-  int. No target names go into the Core.
+  int.
 
-### 3.2 Names in the emitted code (D3, D4, D5) — #91, #96, #99
+### 3.2 Legalizer and runtime globals (D4, D5) — #96, #99
 
-- **#91.** Add `ir::Var::isModuleGlobal`, set where `liveModuleRead` is copied (lower.cpp ~1209–1223) and exposed to
-  templates. The C# `Var` rule emits `<option.class>.<name>`. The `using static` line is deleted.
 - **#96.** `CsScopeLegalizer` becomes a scope-stack pass, still gated on `forbidsShadowedLocals`:
   - Each scope's directly declared names are collected regardless of declaration order, seeded with the parameters.
   - Every nested binder whose name appears in an enclosing set gets `name__cs<N>` and a rename map over its scope.
   - The walker covers every construct listed in ANALYSIS B (#96), `LocalFunc` included.
   - It replaces the four hand-written visitors.
-- **#99.** `NameCollector` tags each name as a Binding or a Member. Only Bindings are checked against `globals`.
-  Union case names follow `unboundImports`. Diagnostics use `EnumCase.pos`/`UnionCase.pos`. The reserved and
-  forbidden checks are unchanged.
+- **#99.**
+  - `NameCollector` tags each name as a Binding or a Member, and only Bindings are checked against `globals`.
+  - Union case names follow `unboundImports`.
+  - Diagnostics use `EnumCase.pos`/`UnionCase.pos`.
+  - The keyword-as-member-name escaping from D6 is verified in the same slice.
 
 ### 3.3 Bounded type parameters (D9, D10) — #93, #94
 
-- **`genericBounds_`.** A map from a type-parameter name to its resolved bounds. It is pushed and popped with
-  `genericsInScope_`, so method-level parameters shadow class-level ones.
-- **#93.** `nullableTypeParamIn`/`memberTypeOf` refuse only a `T` with **no reference bound**. No manifest change is
-  needed, because every binding is already faithful under a class bound (ANALYSIS C).
-- **#94.** `resolveMemberReceiver(recv)` maps a bounded `T` to the bound that declares the member, keeping that
-  bound's type arguments. `findMemberOn` substitutes them as it does today. It is used in:
+- **`genericBounds_`.** A map from a type-parameter name to its resolved bounds plus the `class` marker. It is pushed
+  and popped with `genericsInScope_`, so method-level parameters shadow class-level ones.
+- **Parser.** A bound list accepts `class` as one of its `&`-joined items.
+- **`isReferenceTypeParam(T)`.** True when a bound is a class, abstract class, record or union, or when the `class`
+  marker is present. `nullableTypeParamIn`/`memberTypeOf` refuse only a `T` for which it is false.
+- **C# manifest.** The `generics` where-clause emits `class` first when the marker is present.
+- **`resolveMemberReceiver(recv)`** (#94). It maps a bounded `T` to the bound that declares the member, the class
+  bound first. It is used in:
   - `checkMember`;
   - the method branch of `checkCall`;
   - the binary, unary and compound operator paths;
   - indexers.
 
-  The receiver stays typed `T`, and only the result takes the member's type. Extension lookup still comes first.
-  The `refuseTypeParamOperator` path is reconciled with the comment at sema.cpp:5171 (spike S6).
+  The receiver stays typed `T`, and only the result takes the member's type. A member on an unbounded `T` is an
+  error. The `refuseTypeParamOperator` path is reconciled with the comment at sema.cpp:5171 (spike S6).
 
 ### 3.4 Front end (D6, D7, D8) — #92, #95, #98
 
-- **#92.**
-  - `isCastAhead` becomes `castAheadAt(k)`. It returns true for `(Name)` when `peek(3)` is `(` and `castAheadAt(3)`
-    holds.
-  - `Parser::expect(Identifier, what)` adds "`'<text>'` is a reserved word" when the current token is a keyword.
-  - If D6 is ratified, `expect`/`actual` move to the contextual set, next to `from`/`as`/`is`.
-- **#95.**
-  - `validateImportNames` exports case names.
-  - `ScopeChecker`/`scopeVisible` treat a case as visible when its union is imported (through a case-to-owner map),
-    for both construction and patterns.
-  - The diagnostic at sema.cpp:4736 names the bare case spelling.
-  - The slice checks that an import naming only a case emits no empty import line on TS or Python.
+- **#92, the cast.** `isCastAhead` becomes `castAheadAt(k)`. `(Name)` followed by a `(` is a cast when
+  `castAheadAt(3)` holds.
+- **#92, names.**
+  - The member-name sites (parser.cpp:398 for declarations, 1158 after `.`, field and enum-case declarations) accept
+    any keyword token as a name.
+  - The binding sites keep `Identifier`, and `Parser::expect` adds the reserved-word message.
+  - Every target's member-name rendering must escape a target keyword; verify this per target.
+- **#95** (after D15):
+  - Case names are exported.
+  - Importing a union makes its cases visible, for construction and for patterns.
+  - Sema rewrites `Shape.Circle(…)` and `Shape.Dot` to the plain case. In patterns, the parser accepts a qualified
+    constructor pattern (grammar.ebnf:370).
+  - A bare case that two visible unions share is an error that asks for the qualified form.
+  - An import that names only a case emits no empty import line on TS or Python.
 - **#98.**
-  - `scopeVisible` accumulates over all edges to the same file before refusing.
+  - `scopeVisible` accumulates over all edges to the same file before it refuses.
   - `validateImportNames` runs for every statement.
-  - `buildImports` merges the edges for the same module.
+  - `buildImports` merges per module.
 
-### 3.5 Shared output directory and Python packages (D11, D12, D13) — #90, #85
+### 3.5 Module-scoped names (D15, D16) — #86's semantics, and the base for D7 and D18
 
-- **The host computes `sharedDir[target]` before compiling.** It is the `sharedOutput` template, or else the common
-  directory of every routed output of that target. The include-rule routing already works without compiling.
-- **Core.** compiler.cpp:3617–3623 stops collapsing a std origin to `""`. It passes the std origin through to
-  `moduleOutputDir`, and the host answers with `sharedDir`. Relative specifiers then come out of the existing
-  `relativeSpecifier`.
+- **Today.** Sema is one flat namespace per closure: 41 tables keyed by bare name (`types_`, `fns_`, `values_`, …;
+  ANALYSIS F). The P40 D16 `ScopeChecker` already knows which names each module may see, through its own
+  declarations, its import edges, the lib prelude and `std.core`.
+- **The change.** Declarations are keyed by (declaring module, name). Name resolution in a module looks only at the
+  declarations visible to that module. A duplicate is an error at the point where one module sees two declarations of
+  the same name in the same space (types, values or functions). For functions, two declarations from different
+  modules are one overload set only where both are visible.
+- **Link names.** `uniqueName`/`linkName` become functions of the declaring module and its own visible set (P41 D4),
+  which closes D16.
+- **Spike S7** maps the blast radius before the slice starts: which tables need module keys, how `fns_` overload sets
+  and `types_` change, and what the LSP's semantic model needs.
+- This is the PR's largest single change (L–XL).
+
+### 3.6 C# and PHP output layout (D18, D12, D3) — #91, and D15 on the flat-namespace targets
+
+- **The namespace** of a module is `<root namespace>.<Relative.Source.Dir>`. Its segments come from the folder names,
+  and a segment that is not a valid identifier on the target is a build error.
+- **Functions and lets** of a module go into its per-module static class. A call from another module is qualified,
+  or reached through a `using static`/`use function` derived from the import edge. A module `let` read is
+  `<ModuleClass>.<name>`, which closes #91.
+- **A new manifest fact** (for example `namespaceGranularity: "directory"`) tells the Core that two same-named types in
+  one folder collide. The Core refuses that, by data only.
+- **The C# entry** (`isEntry`, lower.cpp:639) is hosted in the entry module's class.
+
+### 3.7 The shared directory and Python packages (D11, D12, D13) — #90, #85
+
+- **The host computes `sharedDir[target]` from the config** (D11), before compiling.
+- **Core.** compiler.cpp:3617–3623 passes std origins through to `moduleOutputDir`, and the host answers with
+  `sharedDir`. Relative specifiers come from the existing `relativeSpecifier`.
 - **PHP manifest.** Declares `crossDirImports` and a relative `require_once __DIR__ . '/<rel>'`.
 - **Python manifest.**
-  - Declares `crossDirImports` and a dotted relative specifier style. A new manifest property says how a relative
-    path is spelled (slash or dotted), so no target name enters the Core.
-  - The host writes `__init__.py` into every output directory from `sharedDir` down, records them in the outputs
-    record (cleanup and `build --check` own them), and reserves the `__init__` stem.
-- **Runners.** The conformance runner runs Python as `python -X utf8 -m <pkg>.<entry>`, with the working directory set
-  to the package's parent.
-- **Ownership.** One pgconfig owns its shared directory. If two configured projects write the same file with
-  different bytes, the build fails, as the sink does today.
-- **Synergy with D14(c).** Once a build knows all its roots and checks components together, emitting each std module
-  once per target follows by construction.
+  - Declares `crossDirImports`.
+  - A new relative-specifier style property (dotted versus slash) keeps target names out of the Core.
+  - The identifier rule for directory names and module stems.
+- **The host** writes `__init__.py` from `sharedDir` down, records it in the outputs record (cleanup and
+  `build --check` own it), and reserves the `__init__` stem.
+- **The conformance runner** runs Python with `-m`, and its poison check allows `__init__.py`.
 
-### 3.6 Incremental analysis (D14–D17) — #86
+### 3.8 Incremental analysis (D14, D17) — #86
 
 **CLI.**
-1. `--timings` puts scoped phase timers into `compileImpl` (link, sema, scope check, capability check, lower, emit,
-   sink) and prints `parseCacheStats()`.
-2. `compileMany(roots, target)`:
-   - groups the roots into connected components over the shared-module graph;
-   - links one unit per component, then runs one `check` and one `ScopeChecker`;
-   - lowers and emits per root, slicing by origin;
-   - recomputes the per-root facts (import graph, imported std, user origins, file options, prelude reach) from the
-     module graph.
-3. **Proof of equivalence.** Golden tests compare the output with N independent compiles, byte for byte, on all four
-   targets. The only allowed difference is the link-name fix (D16).
-4. The 50-top scale leg is tightened to the 30 s acceptance.
+1. `--timings` puts scoped phase timers into `compileImpl` and prints `parseCacheStats()`.
+2. `compileMany(roots, target)` groups the roots into connected components. Per component it runs one link, one
+   check and one scope check, then lowers and emits per root.
+3. With D15, the output is byte-identical to N independent compiles. Golden tests prove that on all four targets.
+4. The 50-top scale leg is tightened to 30 s.
 
 **LSP.**
-- A reader thread parses framed messages into a mutex-guarded queue. All state stays on the main thread, which uses
-  `wait_for` for the debounce.
-- `didChange` marks the document dirty. A flush re-analyzes the dirty documents and the open documents whose closure
-  (`sources_[uri].files`) contains them.
-- A canonical-path-to-buffer map replaces the `fs::equivalent` scan.
-- `didClose` and a watched-file delete evict parse-cache entries that no open closure still uses, through new
-  `evictParseCache`/`pruneParseCache` functions. `didClose` also erases `sources_`.
+- A reader thread feeds a queue, and all state stays on the main thread.
+- A 200 ms debounce, with a flush before every request that reads the model.
+- Importers-only re-analysis.
+- A canonical-path buffer map.
+- `evictParseCache`/`pruneParseCache` on `didClose` and on watched-file deletes.
+- `sources_` is erased on `didClose`.
 
 ## 4. Spec and documentation changes
 
 - **SPEC.md:**
-  - The contextual-literal rule (near :38 and :73).
-  - The cast disambiguation, and the reserved-word list (contextual `expect`/`actual` if D6).
-  - Union cases across modules (near :1587).
-  - Merged import statements.
-  - A bounded `T` in a generic body (near :547–555).
-  - The native-`T?` rule (:557–564): "refused while V is a type parameter with no reference bound".
-  - Runtime-global shadowing applies to scope bindings only.
-  - §11: the std files live in the shared directory.
-  - Python output is a package.
-  - One namespace per connected component of roots (D15).
+  - Contextual literals (near :38 and :73).
+  - Casts; keywords as member names; the reserved-word list.
+  - **Module-scoped names**, which replace the "one namespace" text at :1578. The SPEC promised them as "a later
+    step", and this is that step.
+  - Union cases across modules, bare or qualified (near :1587).
+  - Merged imports.
+  - A bounded `T` and the `class` marker (near :547–564).
+  - Runtime globals checked against bindings only.
+  - §11: the shared directory.
+  - C# and PHP namespaces and per-module classes.
+  - Python packages.
 - **PRD §3.C:** a note that the #93 refusal is narrowed. Nothing is relaxed.
 - **docs/plugin-authoring.md:**
   - `forbidsShadowedLocals` now covers every binder.
   - `identifiers.globals` applies to bindings only.
-  - The new relative-specifier style property.
+  - Keyword-named member escaping.
+  - The relative-specifier style property.
   - `crossDirImports` on Python and PHP.
-  - `node.isModuleGlobal`.
+  - The namespace-granularity fact.
+  - The `class` marker in `generics`.
+- **grammar.ebnf:** the bound list (`class`), member names, and qualified constructor patterns.
 - **docs/prd/PLAN.md:** the P43 entry. **CLAUDE.md:** the status line.
 
 ## 5. Release notes (draft)
 
-**For `.pg` authors.** Code that used to emit broken output now compiles. Some code that was silently accepted now
-fails to compile:
-- A member read or call through an **unbounded** type parameter is an error. Through a bounded one it is checked
-  against the bound (D10).
-- Two roots of one build that share a module may not each declare an unrelated top-level name of the same spelling
-  (D15).
-- If D6 is ratified, `expect` and `actual` become usable as names.
+**For `.pg` authors.**
+- Two modules may now declare the same name. It is an error only where one module sees both.
+- Union cases can be constructed and matched in any module that imports the union, bare or as `Shape.Circle(…)`.
+- `T: class` declares a reference-type parameter.
+- A keyword can name a member (`file.open()`, `fn open()`).
+
+Some code that was silently accepted now fails to compile:
+- reading a member through an **unbounded** type parameter;
+- a member that no bound declares;
+- two modules in one folder declaring the same type name, when building for C# or PHP.
 
 **For consumers of the output.**
-- TS, Python and PHP std files, and the C# shared prelude, move to the shared directory: by default the common
-  directory of the target's outputs, or the `sharedOutput` setting.
-- Python output is a package: every output directory has an `__init__.py`, imports are relative, and the entry runs
-  with `python -m`.
-- C# reads module lets as `Lib.x`; the `using static` line is gone.
+- **C# and PHP:**
+  - Namespaces follow source folders under a target-wide root `namespace`; the per-include `namespace` override is
+    gone.
+  - Module functions and lets live in a static class per module, named after the file.
+  - The shared `PolyglotProgram` class and its `using static` line are gone.
+- **TS, Python and PHP std files, and the C# prelude,** live in the shared directory: the output template's leading
+  directory part, or `sharedOutput`.
+- **Python output is a package:** `__init__.py` files, relative imports, and the entry run with `python -m`.
 
 **For plugin authors.**
-- A new relative-specifier style property.
+- New manifest properties: the relative-specifier style, the namespace-granularity fact, and the `class` marker in
+  `generics`.
 - `forbidsShadowedLocals` renames every colliding binder.
 - `identifiers.globals` is checked against bindings only.
+- Member names must escape target keywords.
 
 ## 6. Out of scope, filed separately if wanted
 
-- **Per-module checked-state cache** (#86 option B). It is the long-haul destination for the LSP, and is built on
-  D14(c)'s front-end/back-end seam. This needs the maintainer's word: the one-PR rule forbids a silent "phase 2".
-- **Incremental text sync** in the LSP. Its value is low once debounce and importers-only analysis exist.
-- **Name collisions in the shared C# `Lib` class** (CS0102 for same-named lets or functions in two modules). This
-  bug already exists.
-- **Case names unique per closure** (a case name declared twice anywhere is an error). This would be needed only if
-  a qualified `Shape.Circle` spelling is adopted later.
+- **A per-module checked-state cache** (#86 option B). It is the long-haul destination for the LSP, and it builds on
+  D15 and D14(c). It needs the maintainer's word, because the one-PR rule forbids a silent "phase 2".
+- **Incremental text sync** in the LSP.
+- **Value types (`struct`).** D9's `class` marker is designed to stay correct once they exist.
 
 ## 7. Risks
 
-- **D10 turns Unknown into real checks.** A corpus program that reads members through a `T` may now be refused. The
-  end gate re-checks every `.pg` program on CI.
-- **D14(c) is the largest slice** (L). It is gated on S1, which shows where the 41 s goes, and on S2, the prototype.
-  If S1 shows emit or the sink dominating, the plan changes before any code is written.
-- **D13 changes how every Python program runs.** The runners and goldens change in the same slice.
-- **The LSP reader thread** is the first `std::thread` in the CLI. The POSIX CI leg must link it (CMake `Threads`).
+- **D15 and D18 are the largest changes.** They touch sema's name tables and change the shape of every C# and PHP
+  output, so every C# and PHP golden is regenerated. Mercator's C# code needs `using` lines per folder. Spike S7
+  bounds D15 before the slice starts.
+- **D10 turns Unknown into real checks.** A corpus program that reads members through a `T` may now be refused. CI
+  re-checks every `.pg` program at the end gate.
+- **D14(c)** is gated on S1 and S2.
+- **D13** changes how every Python program runs. The runners and goldens change in the same slice.
+- **The LSP reader thread** is the CLI's first `std::thread`. The POSIX CI leg must link it (CMake `Threads`).

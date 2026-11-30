@@ -3722,7 +3722,7 @@ bundle size weigh most) and settled in a grilling round that added D21–D23.
   unbound one is refused at its use site, not at load. `docs/plugin-authoring.md` lists them under §3.3 "The
   P42 bindings".
 
-## P43 — Issue batch #85–#99: thirteen issues in one PR — 🚧 designed (2026-11-30; PRD `docs/prd/issue-85-99-batch/`, 6-agent investigation, D1–D17 pending)
+## P43 — Issue batch #85–#99: thirteen issues in one PR — 🚧 designed (2026-11-30; PRD `docs/prd/issue-85-99-batch/`, 6-agent investigation + grilling round, D1–D18 locked, PR #100)
 
 The maintainer asked for issues #85, #86 and #89–#99 to be fixed in as few PRs as possible, preferably one. Most of
 them came from Mercator's ACadSharp port on 0.10.8. Twelve share one shape: a valid `.pg` builds with exit code 0 and
@@ -3753,3 +3753,14 @@ matrix are in its `PLAN.md`.
   - LSP debounce with flush-on-request, importers-only analysis and parse-cache eviction.
 
   A per-module checked-state cache is out of scope.
+- **Decided in the grilling round (the maintainer asked for the most robust and semantically correct options):**
+  - **Module-scoped names (D15).** Two modules may declare the same name, and it is an error only where one module
+    sees both. This replaces SPEC's "one namespace per closure" and makes cross-root checking a pure speed-up.
+  - **On C# and PHP, directory = namespace and file = class (D18).** The root `namespace` becomes target-wide, and
+    there is a static class per module for functions and lets.
+  - **Smaller rules:**
+    - union cases may be bare or qualified (`Shape.Circle`);
+    - keywords are allowed as member names;
+    - a `T: class` marker declares a reference-type parameter, chosen so that future structs change nothing;
+    - the shared directory comes from the output template's leading directory part, never from the module graph;
+    - Python output gets explicit `__init__.py` files and relative imports.
