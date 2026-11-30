@@ -92,6 +92,9 @@ public:
         : ix_(ix), spelledOnly_(spelledOnly), exclude_(exclude) {}
 
     std::set<std::string> reached;
+    // P43 D16 (slice 14): every function or extension call with the file of the declaration sema bound — a name that
+    // several modules declare is resolved through it (crossModuleReferences), never dropped as ambiguous.
+    std::set<std::pair<std::string, int>> calls;
 
     // Mark a referenced name. A prelude declaration enters the worklist once; a union case reaches its union.
     void mark(const std::string& n) {
@@ -320,6 +323,8 @@ private:
                 const auto& c = static_cast<const ir::Call&>(e);
                 mark(c.callee);
                 mark(c.mangledCallee);
+                if (spelledOnly_ && c.isFree && c.declFile)
+                    calls.insert({c.mangledCallee.empty() ? c.callee : c.mangledCallee, c.declFile});
                 if (c.calleeExpr) expr(*c.calleeExpr);
                 for (const auto& a : c.args) expr(*a);
                 for (const auto& t : c.typeArgs) type(t);
@@ -330,6 +335,8 @@ private:
                 if (m.object) expr(*m.object);
                 mark(m.staticType);
                 if (m.isExtension) mark(m.method);
+                if (spelledOnly_ && m.isExtension && m.declFile)
+                    calls.insert({m.freeName.empty() ? m.method : m.freeName, m.declFile});
                 for (const auto& a : m.args) expr(*a);
                 break;
             }
@@ -574,6 +581,9 @@ struct ClosureIndex::Impl {
     // Types and values are one flat namespace (§4.5); FUNCTIONS are not — two modules may each declare a `run` —
     // so a name declared by more than one module is ambiguous and is never added here.
     std::unordered_map<std::string, std::pair<std::string, std::string>> owner;
+    // P43 D16 (slice 14): (emitted function name, declaring file) -> its module. A call carries the file of the
+    // declaration it binds, so a name two modules declare still finds its one module.
+    std::map<std::pair<std::string, int>, std::string> fnByFile;
 
     Impl(const ir::Module& mod, const SlotsByOrigin& s)
         : m(mod), slots(s), user(buildIndex(mod, [](const std::string& o) { return !ir::isPreludeOrigin(o); })),
@@ -591,6 +601,7 @@ struct ClosureIndex::Impl {
                 const std::string emitted = d.mangledName.empty() ? d.name : d.mangledName;
                 note(emitted, d.originModule, emitted);
                 if (emitted != d.name) note(d.name, d.originModule, std::string()); // overloads' source name: none alone
+                if (!ir::isPreludeOrigin(d.originModule) && d.pos.fileId) fnByFile[{emitted, d.pos.fileId}] = d.originModule;
             }
         };
         ownFn(m.functions); ownFn(m.extensions);
@@ -633,6 +644,10 @@ std::map<std::string, std::set<std::string>> crossModuleReferences(const Closure
         if (auto it = ix.owner.find(n);
             it != ix.owner.end() && it->second.first != fileOrigin && !it->second.second.empty())
             out[it->second.first].insert(it->second.second);
+    for (const auto& [name, file] : w.calls) // P43 D16: a name several modules declare, by the call's own binding
+        if (!ix.owner.count(name))
+            if (auto it = ix.fnByFile.find({name, file}); it != ix.fnByFile.end() && it->second != fileOrigin)
+                out[it->second].insert(name);
     return out;
 }
 

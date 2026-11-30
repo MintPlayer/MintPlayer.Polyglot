@@ -116,7 +116,12 @@ public:
                 unionCases_[u.name].insert(c.name);
                 for (const auto& f : c.params) caseFields_[c.name].push_back(f.name);
             }
-        for (const auto& e : unit.extensions) extParams_[extensionKey(e)] = &e.params; // P42 slice 6: the key (ast.hpp)
+        // P42 slice 6: the key (ast.hpp); P43 D15 (slice 14): every extension table is keyed by the declaration's IDENTITY
+        // (extensionId: two modules may each declare `i32.twice`), and a call carries the identity sema chose.
+        for (const auto& e : unit.extensions) {
+            extParams_[extensionId(e)] = &e.params;
+            extIdsByKey_[extensionKey(e)].push_back(extensionId(e));
+        }
         for (const auto& r : unit.records) recordParams_[r.name] = &r.fields; // review r5 #11: omitted positional defaults
         // P40 B3: a std (prelude) extension written in .pg — a guard over unchecked primitives — is emitted
         // under a reserved `_pg_` name. On the targets where an extension is a free function (TS/Python/PHP)
@@ -138,16 +143,18 @@ public:
         // extension of one member, or names that themselves hold `__`) are refused here, never emitted. Compared
         // ASCII case-folded: PHP function names are case-insensitive, so `String.charAt` beside `string.charAt` would
         // meet there, and a library compiles for every target.
-        // folded emitted name -> {the declaration that claimed it, the name as emitted}
-        std::map<std::string, std::pair<std::string, std::string>> freeNameOwner;
+        // (scope, folded emitted name) -> {the declaration that claimed it, the name as emitted}
+        std::map<std::pair<int, std::string>, std::pair<std::string, std::string>> freeNameOwner;
         // P43 D15: compared as PRINTED — a receiver's declaration key (declkey.hpp) leaves with the output, so two
-        // receivers that print alike meet on one name like any other spelling (closure-wide, as a library compiles
-        // for every target, PHP's global functions included).
-        auto claimFreeName = [&](const std::string& emitted, const std::string& owner, const SourcePos& pos) {
+        // receivers that print alike meet on one name like any other spelling.
+        // P43 D16 (slice 14): a user extension's free name lives in its module's file (TS/Python) or class (C#/PHP,
+        // D18), so it is claimed in that module's scope (`scope` = its file id) — another module never renames or
+        // refuses it. The std guards and statics keep one scope (-1): a file may import several std modules' guards.
+        auto claimFreeName = [&](int scope, const std::string& emitted, const std::string& owner, const SourcePos& pos) {
             std::string folded = declkey::strip(emitted);
             for (char& ch : folded)
                 if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-            auto [it, fresh] = freeNameOwner.emplace(folded, std::make_pair(owner, emitted));
+            auto [it, fresh] = freeNameOwner.emplace(std::make_pair(scope, folded), std::make_pair(owner, emitted));
             if (fresh || it->second.first == owner) return;
             const std::string& prior = it->second.second;
             failures_.push_back({pos, "", owner + " and " + it->second.first +
@@ -165,45 +172,56 @@ public:
             if (e.bindings.empty() && ir::isPreludeOrigin(e.originModule) && (!e.body.empty() || e.exprBody)) {
                 const std::string key = extensionKey(e);
                 const std::string fn = "_pg_" + extensionKeyIdent(key) + "__" + e.name;
-                claimFreeName(fn, "the extension '" + key + "'", e.pos);
+                claimFreeName(-1, fn, "the extension '" + key + "'", e.pos);
                 extEmitName_[key] = fn;
                 freeFns_.insert(fn);
                 freeFnFile_[fn] = e.pos.fileId; // P43 D18
             }
-        for (const auto& e : unit.extensions) extFile_[extensionKey(e)] = e.pos.fileId; // P43 D18
+        for (const auto& e : unit.extensions) extFile_[extensionId(e)] = e.pos.fileId; // P43 D18
         // P40 review r6 (part 2): where an extension is a free function in the module scope (TS/Python/PHP), a user
         // extension whose name is also another extension's (`i32.twice` and `string.twice`) or a top-level
         // function's, value's or type's (`let twice = 7`) would be a second declaration of that one name (TS
         // "Identifier 'twice' has already been declared", a Python rebinding). Such an extension is emitted as a
         // free function under `<name>$<Receiver>` (mangled per target like an overload: `twice__i32`); the
         // targets with real extension methods keep the plain name (`node.method` / `decl.name`).
+        // P43 D16 (slice 14): only the declaring MODULE's own declarations count — its file (TS/Python) or class
+        // (C#/PHP, D18) is where the name lives, so the name is a function of that module alone and stays the same
+        // whichever root emits it. A clash with a name the module IMPORTS is resolved in the importer, which imports
+        // that name under an alias (aliasClashingImports, compiler.cpp), as an imported overload never renames the
+        // importer's own declarations either.
         {
-            std::unordered_map<std::string, int> extCount;
-            std::unordered_set<std::string> taken;
+            std::map<std::pair<int, std::string>, int> extCount; // (module, name) -> its own extensions of that name
+            std::map<int, std::unordered_set<std::string>> taken; // module -> the printed names of its own declarations
             for (const auto& e : unit.extensions)
-                if (e.bindings.empty() && !extEmitName_.count(extensionKey(e))) ++extCount[e.name];
+                if (e.bindings.empty() && !extEmitName_.count(extensionKey(e))) ++extCount[{e.pos.fileId, e.name}];
             // P43 D15: a value, type or case is named by its declaration key; the clash is with the printed name.
-            auto take = [&](const std::string& n) { taken.insert(declkey::strip(n)); };
-            for (const auto& f : unit.functions) take(f.name);
-            for (const auto& v : unit.values) take(v.name);
-            for (const auto& c : unit.classes) take(c.name);
-            for (const auto& r : unit.records) take(r.name);
-            for (const auto& i : unit.interfaces) take(i.name);
-            for (const auto& en : unit.enums) take(en.name);
-            for (const auto& u : unit.unions) { take(u.name); for (const auto& c : u.cases) take(c.name); }
+            auto take = [&](int file, const std::string& n) { taken[file].insert(declkey::strip(n)); };
+            for (const auto& f : unit.functions) take(f.pos.fileId, f.name);
+            for (const auto& v : unit.values) take(v.pos.fileId, v.name);
+            for (const auto& c : unit.classes) take(c.pos.fileId, c.name);
+            for (const auto& r : unit.records) take(r.pos.fileId, r.name);
+            for (const auto& i : unit.interfaces) take(i.pos.fileId, i.name);
+            for (const auto& en : unit.enums) take(en.pos.fileId, en.name);
+            for (const auto& u : unit.unions) {
+                take(u.pos.fileId, u.name);
+                for (const auto& c : u.cases) take(u.pos.fileId, c.name);
+            }
             for (const auto& e : unit.extensions) {
                 const std::string key = extensionKey(e);
                 if (!e.bindings.empty() || extEmitName_.count(key)) continue;
-                if (extCount[e.name] > 1 || taken.count(e.name)) {
+                const int file = e.pos.fileId;
+                const auto own = taken.find(file);
+                const bool takenHere = own != taken.end() && own->second.count(e.name);
+                if (extCount[{file, e.name}] > 1 || takenHere) {
                     // P42 slice 6 (PR #84 review): the spelling ident is not injective (`List<A_B>` and `List<A<B>>`
                     // are both `List_A_B`), so two specializations can meet on one free name: a duplicate on TS, a
                     // silent rebinding on Python. They are claimed like the std guards, and a collision is refused.
                     const std::string fn = e.name + "$" + extensionKeyIdent(key);
-                    claimFreeName(fn, "the extension '" + key + "'", e.pos);
-                    extFreeName_[key] = fn;
+                    claimFreeName(file, fn, "the extension '" + key + "'", e.pos);
+                    extFreeName_[extensionId(e)] = fn;
                     // P43 D18: as a class member that overloads by receiver (C#), only a value, type or function of
                     // that name clashes (a field and a method may not share one; a same-signature method is CS0111)
-                    if (taken.count(e.name)) extMemberName_[key] = fn;
+                    if (takenHere) extMemberName_[extensionId(e)] = fn;
                 }
             }
         }
@@ -220,7 +238,7 @@ public:
                 bool isStatic = false;
                 for (const auto& mod : mem.modifiers) if (mod == "static") isStatic = true;
                 const std::string fn = "_pg_" + c.name + "__" + mem.name;
-                claimFreeName(fn, std::string(isStatic ? "the static '" : "the method '") + c.name + "." + mem.name + "'",
+                claimFreeName(-1, fn, std::string(isStatic ? "the static '" : "the method '") + c.name + "." + mem.name + "'",
                               mem.namePos.fileId != 0 ? mem.namePos : mem.pos);
                 if (isStatic) staticRedirect_[c.name + "." + mem.name] = fn;
                 else instanceRedirect_[c.name + "." + mem.name] = {fn, &mem.params};
@@ -249,7 +267,7 @@ public:
         // A bound extension method (`extension fn string.toUpper() { actual… }`): a method on an existing
         // type — keyed like any member binding, so a call `s.toUpper()` lowers to the substituted template.
         for (const auto& e : unit.extensions)
-            if (!e.bindings.empty()) bindings_[extensionKey(e)] = {&e.bindings, &e.params};
+            if (!e.bindings.empty()) bindings_[extensionId(e)] = {&e.bindings, &e.params};
         // Bound constructors on an `extern class` (its `init` has binding arms): `Type(args)` lowers to a
         // substituted ctor template instead of a plain `new Type(...)`.
         for (const auto& c : unit.classes)
@@ -571,7 +589,7 @@ public:
             ir::Function f;
             f.pos = ext.pos; // P38: ExtensionDecl has no namePos (ast.hpp) — the decl start is the anchor
             f.name = ext.name;
-            const std::string extKey = extensionKey(ext);
+            const std::string extKey = extensionId(ext); // P43 D15 (a std guard's identity is its key)
             const auto en = extEmitName_.find(extKey);
             const bool stdGuard = en != extEmitName_.end(); // P40 review B10: a plain free function, not an extension
             if (stdGuard) { f.name = en->second; f.mangledName = en->second; }
@@ -759,7 +777,8 @@ private:
     std::unordered_map<std::string, BindingEntry> indexerBindings_; // "Type.get"/"Type.set" -> a bound `operator fn`'s arms
     std::unordered_map<std::string, BindingEntry> ctorBindings_; // "Type" -> ctor FFI arms
     std::unordered_map<std::string, const std::vector<Param>*> recordParams_; // record -> positional fields (defaults, r5 #11)
-    std::unordered_map<std::string, const std::vector<Param>*> extParams_; // "Recv.method" -> extension params (defaults)
+    std::unordered_map<std::string, const std::vector<Param>*> extParams_; // extensionId -> extension params (defaults)
+    std::unordered_map<std::string, std::vector<std::string>> extIdsByKey_; // extensionKey -> its declarations' identities
     std::unordered_map<std::string, std::string> extEmitName_;    // "Recv.method" -> emitted name (std .pg guards)
     std::unordered_map<std::string, std::string> extFreeName_;    // "Recv.method" -> free-function name (r6: a shared name)
     std::unordered_map<std::string, std::string> extMemberName_;  // P43 D18: the same, only where a value/type/fn clashes
@@ -1438,9 +1457,16 @@ private:
                     const TypeRef& rt = eff(*e.lhs->lhs); // receiver type, resolved by sema (P43 D10: its bound for a T)
                     // P42 slice 6: the extension sema resolved (a specialization keys by its spelled receiver, which
                     // the receiver's name alone cannot tell apart); a lowering run without sema falls back to the name.
-                    const std::string extKey = !e.lhs->extKey.empty() ? e.lhs->extKey : rt.name + "." + e.lhs->text;
+                    // P43 D15: the key sema resolved is the declaration's identity (extensionId); without one, the
+                    // name's only declaration, if it has exactly one.
+                    std::string extKey = e.lhs->extKey;
+                    if (extKey.empty()) {
+                        extKey = rt.name + "." + e.lhs->text;
+                        if (auto ids = extIdsByKey_.find(extKey); ids != extIdsByKey_.end() && ids->second.size() == 1)
+                            extKey = ids->second.front();
+                    }
                     const bool isExt = rt.kind == TypeRef::Kind::Named && extParams_.count(extKey) > 0;
-                    if (isExt && extKey != rt.name + "." + e.lhs->text) // a bound specialization
+                    if (isExt) // a bound extension: a specialization's, or a user module's own (its identity, D15)
                         if (auto b = bindings_.find(extKey); b != bindings_.end())
                             return makeBound(e.type, e.pos, e.lhs->lhs.get(), b->second, &e.args);
                     if (rt.kind == TypeRef::Kind::Named) { // bound std/core method (List.add / List.removeAll / inherited)
@@ -1523,7 +1549,9 @@ private:
                     return mc;
                 }
                 auto call = std::make_unique<ir::Call>(e.pos, e.type, callee, /*isPrint=*/false); // print is now std.io.print, a normal free fn
-                call->isFree = freeFns_.count(callee) > 0; // a top-level fn (vs a function-valued local)
+                // a top-level fn (vs a function-valued local). P43 D16 (slice 14): as sema resolved it — a name match
+                // over the unit took a local `f` for another module's `fn f` (skipping its legalized rename).
+                call->isFree = unit_->checked ? !e.overloadName.empty() : freeFns_.count(callee) > 0;
                 if (call->isFree) call->declFile = e.declFile; // P43 D18
                 call->mangledCallee = e.overloadName.empty() ? callee : e.overloadName; // TS overload target
                 call->linkCallee = e.linkName; // C#: the module class's link name (P40 review r3 2(e))
@@ -2227,14 +2255,59 @@ struct ScopeLegalizer {
     std::vector<Frame> frames;
     int seq = 0;
     std::unordered_set<std::string> moduleValues; // top-level `let`/`const` names an escaping binder may shadow
+    // P43 D16 (slice 14): per declaring module — its own values and the other modules' values its code reads. A value
+    // of a module it never reads is no binding of its file, so it never renames the module's locals.
+    std::map<std::string, std::unordered_set<std::string>> moduleValuesOf;
+
+    static void readsIn(ir::ExprPtr& e, std::unordered_set<std::string>& out) {
+        if (!e) return;
+        if (e->kind == ir::ExprKind::Var)
+            if (const auto& v = static_cast<const ir::Var&>(*e); v.declFile != 0) out.insert(declkey::strip(v.name));
+        ir::forEachChild(*e, [&](ir::ExprPtr& c) { readsIn(c, out); }, [&](std::vector<ir::StmtPtr>& b) { readsIn(b, out); });
+    }
+    static void readsIn(std::vector<ir::StmtPtr>& body, std::unordered_set<std::string>& out) {
+        for (auto& s : body)
+            if (s)
+                ir::forEachChild(*s, [&](ir::ExprPtr& c) { readsIn(c, out); },
+                                 [&](std::vector<ir::StmtPtr>& b) { readsIn(b, out); });
+    }
+    static void readsIn(ir::Function& f, std::unordered_set<std::string>& out) {
+        readsIn(f.body, out);
+        readsIn(f.exprBody, out);
+        for (auto& p : f.params) readsIn(p.defaultValue, out);
+    }
+    static void readsIn(ir::Method& mm, std::unordered_set<std::string>& out) {
+        readsIn(mm.body, out);
+        readsIn(mm.exprBody, out);
+        readsIn(mm.setterBody, out);
+        for (auto& p : mm.params) readsIn(p.defaultValue, out);
+    }
+    void enter(const std::string& origin) { moduleValues = moduleValuesOf[origin]; }
 
     void run(ir::Module& m) {
         // P43 D15: a module value's name is its declaration key; a local is printed beside its SOURCE name.
-        for (const auto& g : m.globals) moduleValues.insert(declkey::strip(g.name));
-        for (auto& f : m.functions)  function(f);
-        for (auto& f : m.extensions) function(f);
-        for (auto& r : m.records) for (auto& mm : r.methods) method(mm);
+        for (auto& g : m.globals) {
+            moduleValuesOf[g.originModule].insert(declkey::strip(g.name));
+            readsIn(g.hoisted, moduleValuesOf[g.originModule]);
+            readsIn(g.init, moduleValuesOf[g.originModule]);
+        }
+        for (auto& f : m.functions) readsIn(f, moduleValuesOf[f.originModule]);
+        for (auto& f : m.extensions) readsIn(f, moduleValuesOf[f.originModule]);
+        for (auto& r : m.records) for (auto& mm : r.methods) readsIn(mm, moduleValuesOf[r.originModule]);
         for (auto& c : m.classes) {
+            auto& into = moduleValuesOf[c.originModule];
+            for (auto& mm : c.methods) readsIn(mm, into);
+            for (auto& p : c.initParams) readsIn(p.defaultValue, into);
+            readsIn(c.superHoisted, into);
+            for (auto& a : c.superArgs) readsIn(a, into);
+            readsIn(c.initBody, into);
+            for (auto& fl : c.fields) { readsIn(fl.hoisted, into); readsIn(fl.init, into); }
+        }
+        for (auto& f : m.functions)  { enter(f.originModule); function(f); }
+        for (auto& f : m.extensions) { enter(f.originModule); function(f); }
+        for (auto& r : m.records) { enter(r.originModule); for (auto& mm : r.methods) method(mm); }
+        for (auto& c : m.classes) {
+            enter(c.originModule);
             for (auto& mm : c.methods) method(mm);
             // The constructor: its parameters, then the base-call arguments and the body as one scope.
             top(names(c.initParams), [&] {
@@ -2250,7 +2323,7 @@ struct ScopeLegalizer {
             // A field initializer declares no local, but a lambda in it may nest colliding ones.
             for (auto& fl : c.fields) top({}, [&] { block(fl.hoisted); expr(fl.init); });
         }
-        for (auto& g : m.globals) top({}, [&] { block(g.hoisted); expr(g.init); });
+        for (auto& g : m.globals) { enter(g.originModule); top({}, [&] { block(g.hoisted); expr(g.init); }); }
     }
 
     static std::vector<std::string> names(const std::vector<ir::Param>& ps) {

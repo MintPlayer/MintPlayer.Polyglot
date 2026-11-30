@@ -613,7 +613,7 @@ public:
             pushScope();
             for (const auto& p : d.params) declare(p.name, p.type, false, p.pos);
             checkCallSiteDefaults(d.params, "extension '" + extensionKey(d) + "'");
-            bodyKey_ = "ext:" + extensionKey(d); // review r5 #4: followed from an initializer's call
+            bodyKey_ = "ext:" + extensionId(d); // review r5 #4: followed from an initializer's call (its identity, D15)
             if (d.exprBody) { checkExpr(*d.exprBody); noteReturnedLambdas(*d.exprBody); checkConvert(d.exprBody, d.returnType, "extension body"); }
             else checkBlock(d.body);
             bodyKey_.clear();
@@ -672,23 +672,43 @@ private:
         return true;
     }
 
+    // Could one argument list make both `a` and `b` applicable (mayApply)? Each position is checked on its own, as
+    // mayApply does, with the witness argument taken from either parameter — the more specific one is the one that
+    // fits both, if any does — at the smallest arity both accept.
+    bool overloadsOverlap(const FnSig& a, const FnSig& b) const {
+        const std::size_t arity = std::max(a.required, b.required);
+        if (arity > a.params.size() || arity > b.params.size()) return false;
+        for (std::size_t i = 0; i < arity; ++i) {
+            bool fits = false;
+            for (const TypeRef* w : {&a.params[i], &b.params[i]}) {
+                std::vector<TypeRef> one(i, TypeRef{}); // open (category 0) at every other position
+                one.push_back(*w);
+                FnSig ta = a, tb = b;
+                ta.required = tb.required = i + 1;
+                if (mayApply(ta, one) && mayApply(tb, one)) { fits = true; break; }
+            }
+            if (!fits) return false;
+        }
+        return true;
+    }
+
     // C# puts a module's free functions into the module's class (P43 D18) and resolves overloads natively. A call
     // names that class, so C# sees exactly the declaring module's overloads — which agrees with sema only when
     // sema's choice is the ONLY applicable same-named declaration of that module: C# prefers an exactly inferred
-    // generic over a conversion (`show<T>(Disk)` beats `show(Shape)`). A name with such a call gets signature link
-    // names on all of that module's declarations of it (`show__Shape`, `show__T`); every other name keeps its plain
-    // name — another module declaring the same name never changes a library's C# API.
+    // generic over a conversion (`show<T>(Disk)` beats `show(Shape)`). A name two of whose declarations in one module
+    // could both apply to one call gets signature link names on all of that module's declarations of it
+    // (`show__Shape`, `show__T`); every other name keeps its plain name.
+    // P43 D16 (slice 14): decided from the declaring module's own declarations alone, never from the calls — a call
+    // in an IMPORTING module used to decide it, so a library's C# API changed with whichever root emitted it.
     void assignLinkNames(CompilationUnit& u) {
         std::set<std::pair<std::string, int>> clash; // (name, declaring file)
-        for (const auto& cs : callSites_) {
-            auto f = fns_.find(cs.name);
-            const int file = cs.chosen.fileId;
-            if (f == fns_.end() || clash.count({cs.name, file})) continue;
-            int applicable = 0;
-            for (const auto& sig : f->second)
-                if (!sig.prelude && sig.pos.fileId == file && mayApply(sig, cs.args)) ++applicable;
-            if (applicable > 1) clash.insert({cs.name, file});
-        }
+        for (const auto& [name, set] : fns_)
+            for (std::size_t i = 0; i < set.size(); ++i) {
+                if (set[i].prelude) continue;
+                for (std::size_t j = i + 1; j < set.size(); ++j)
+                    if (!set[j].prelude && set[j].pos.fileId == set[i].pos.fileId && overloadsOverlap(set[i], set[j]))
+                        clash.insert({name, set[i].pos.fileId});
+            }
         // P40 review r5 #13: declarations alone can clash too — two that C# sees as ONE signature (CS0111) whether or
         // not anything calls them: type parameters differing only in name (`same<T>(T)` / `same<U>(U)`) and reference
         // types differing only in nullability (`describe(string)` / `describe(string?)`). A lone declaration, or two
@@ -1087,17 +1107,35 @@ private:
     // P42 D22: enum -> each case's value, in declaration order (C#'s rule: an implicit value is the previous + 1,
     // starting at 0 — the same computation lowering does). `E.isDefined(n)` desugars over these.
     std::unordered_map<std::string, std::vector<long long>> enumValues_;
-    std::unordered_map<std::string, FnSig> extensions_;        // extensionKey (ast.hpp) -> extension sig
+    std::unordered_map<std::string, FnSig> extensions_;        // extensionId (ast.hpp) -> extension sig
+    // P43 D15 (slice 14): extensionKey -> the identities of every extension declared under it, in declaration order.
+    std::unordered_map<std::string, std::vector<std::string>> extensionIds_;
+    // The extension of `key` the module `fromFile` sees (D16): its own, or one it imports. -1 = no module filter.
+    std::unordered_map<std::string, FnSig>::const_iterator visibleExtension(const std::string& key, int fromFile) const {
+        auto ids = extensionIds_.find(key);
+        if (ids == extensionIds_.end()) return extensions_.end();
+        for (const auto& id : ids->second) {
+            auto it = extensions_.find(id);
+            if (it == extensions_.end()) continue;
+            const int declFile = it->second.pos.fileId;
+            if (fromFile < 0 || !modules_ || !modules_->visible || declFile == fromFile ||
+                modules_->visible(fromFile, declFile, key.substr(key.rfind('.') + 1)))
+                return it;
+        }
+        return extensions_.end();
+    }
     // P42 slice 6: the extension a call on `recv` resolves to — the specialization for the receiver's exact type
     // arguments (`List<i32>.sum`) first, then the generic one (`List.sum`). end() when neither exists.
-    std::unordered_map<std::string, FnSig>::const_iterator findExtension(const TypeRef& recv, const std::string& method) const {
+    // P43 D15: of the module `fromFile`'s view; the iterator's key is the chosen declaration's identity.
+    std::unordered_map<std::string, FnSig>::const_iterator findExtension(const TypeRef& recv, const std::string& method,
+                                                                        int fromFile) const {
         if (recv.kind != TypeRef::Kind::Named || recv.name.empty()) return extensions_.end();
         if (!recv.args.empty()) {
             TypeRef r = recv;
             r.nullable = false;
-            if (auto it = extensions_.find(typeSpelling(r) + "." + method); it != extensions_.end()) return it;
+            if (auto it = visibleExtension(typeSpelling(r) + "." + method, fromFile); it != extensions_.end()) return it;
         }
-        return extensions_.find(recv.name + "." + method);
+        return visibleExtension(recv.name + "." + method, fromFile);
     }
     std::unordered_set<std::string> genericsInScope_;
     // P43 D9/D10: each type parameter in scope with its bound list, innermost last — a method's own `T` shadows its
@@ -1560,7 +1598,8 @@ private:
         for (const TypeRef* b : order) {
             std::string decl;
             if (MemberHit h = findMemberOn(*b, member); h.m) decl = h.owner + "." + member;
-            else if (auto x = findExtension(*b, member); use == BoundUse::Call && x != extensions_.end()) decl = "ext:" + x->first;
+            else if (auto x = findExtension(*b, member, pos.fileId); use == BoundUse::Call && x != extensions_.end())
+                decl = "ext:" + x->first;
             else continue;
             if (!found) {
                 found = b;
@@ -1864,11 +1903,25 @@ private:
         for (const auto& d : u.unions) { typeDeclPos_[d.name] = d.pos; for (const auto& c : d.cases) typeDeclPos_[c.name] = d.pos; }
         for (const auto& e : u.extensions) {
             std::string key = extensionKey(e); // P42 slice 6: `List<i32>.sum` beside `List.sum` (ast.hpp)
-            if (extensions_.count(key)) diags_.error(e.pos, "duplicate extension '" + key + "'");
             // P42 S3a: an extension named like a member of its receiver (a field, property, method or bound extern
             // member, inherited ones included) could never run: sema resolved the call to the extension and
             // lowering to the member, so `xs.count(f)` emitted `xs.length` and dropped `f` on all four targets.
             // Refused here, at the declaration, so the two passes cannot disagree.
+            // P43 D15 (slice 14): two modules may each declare one key; it is a duplicate where one module sees both.
+            const std::string id = extensionId(e);
+            if (extensions_.count(id)) diags_.error(e.pos, "duplicate extension '" + key + "'");
+            else
+                for (const auto& other : extensionIds_[key]) {
+                    const int otherFile = extensions_.at(other).pos.fileId;
+                    if (otherFile == e.pos.fileId || !modules_ || !modules_->seenTogether ||
+                        modules_->seenTogether(otherFile, e.pos.fileId, e.name)) {
+                        std::string where;
+                        if (otherFile != e.pos.fileId && modules_ && modules_->describe)
+                            where = " (also declared in module '" + modules_->describe(otherFile) + "')";
+                        diags_.error(e.pos, "duplicate extension '" + key + "'" + where);
+                        break;
+                    }
+                }
             if (std::string owner = memberOwner(e.receiver.name, e.name); !owner.empty())
                 diags_.error(e.pos, "extension '" + key + "' collides with the member '" + e.name + "' of '" +
                                         (owner == e.receiver.name ? showTy(e.receiver) : owner) +
@@ -1880,7 +1933,8 @@ private:
             sig.required = requiredCount(e.params); // P40 slice 7: trailing defaults are filled at the call
             sig.receiver = e.receiver;
             for (const auto& g : e.generics) sig.generics.push_back(g.name); // for inference from receiver/args
-            extensions_[key] = std::move(sig); // keyed by receiver type + method
+            sig.pos = e.pos; // its module (visibleExtension)
+            if (extensions_.emplace(id, std::move(sig)).second) extensionIds_[key].push_back(id);
         }
     }
 
@@ -6427,13 +6481,13 @@ private:
             TypeRef recv = checkExpr(*e.lhs->lhs);
             { // P40 A4 (S7 hole): a maybe-null receiver — unless an extension declares a nullable receiver
                 bool extTakesNull = false;
-                if (auto ext = findExtension(recv, method); ext != extensions_.end())
+                if (auto ext = findExtension(recv, method, e.pos.fileId); ext != extensions_.end())
                     extTakesNull = ext->second.receiver.nullable;
                 if (!extTakesNull) requireNonNullReceiver(recv, method, e.lhs->flag, e.lhs->pos);
             }
             // P43 D10 (#94): a method (or an extension) of a bounded type parameter's bound; the receiver stays `T`.
             // An extension declared on the type parameter itself (`fn <T> T.m()`) is found directly, as before.
-            if (findExtension(recv, method) == extensions_.end()) {
+            if (findExtension(recv, method, e.pos.fileId) == extensions_.end()) {
                 bool isTypeParam = false;
                 TypeRef via;
                 if (memberViaBound(recv, method, e.lhs->pos, BoundUse::Call, via, isTypeParam)) {
@@ -6446,8 +6500,8 @@ private:
             // An extension method augments any receiver type (scalar or nominal); check it first so a
             // `type 'T' has no method` error doesn't fire for a method an extension actually supplies.
             if (recv.kind == TypeRef::Kind::Named) {
-                if (auto it = findExtension(recv, method); it != extensions_.end()) {
-                    const std::string& key = it->first;
+                if (auto it = findExtension(recv, method, e.pos.fileId); it != extensions_.end()) {
+                    const std::string& key = it->first; // P43 D15: the chosen declaration's identity (extensionId)
                     e.lhs->extKey = key; // P42 slice 6: lowering and the scope pass read the resolved key
                     noteDirectCall("ext:" + key, key, e.pos); // review r5 #4
                     callBodyKey_[&e] = "ext:" + key; // review r7: the lambdas it returns
@@ -6660,7 +6714,15 @@ private:
             noteFunctionValueRun(*e.lhs, name, e.pos); // review r6 #4: the call runs the lambda the local holds
             // P40 review r6: a local that shadows a top-level function of the same name is called through its
             // VALUE — lowering otherwise took the name for the free function (C# `MainModule.f()`).
-            if (fns_.count(name)) e.calleeIsField = true;
+            // P43 D16 (slice 14): a function this module SEES — another module's `fn f` that it does not import never
+            // changes how its own code is emitted.
+            if (auto fs = fns_.find(name); fs != fns_.end())
+                for (const auto& sig : fs->second)
+                    if (!modules_ || !modules_->visible || sig.pos.fileId == e.pos.fileId ||
+                        modules_->visible(e.pos.fileId, sig.pos.fileId, name)) {
+                        e.calleeIsField = true;
+                        break;
+                    }
             return callFunctionValue(ft, argTypes, e, "'" + name + "'");
         }
         if (auto t = types_.find(name); t != types_.end()) { // construction
@@ -7014,6 +7076,7 @@ void check(CompilationUnit& unit, DiagnosticBag& diags, SemanticModel* model, co
            const ModuleVisibility* modules) {
     Checker checker(diags, model, req, modules);
     checker.run(unit);
+    unit.checked = true;
 }
 
 } // namespace mintplayer::polyglot

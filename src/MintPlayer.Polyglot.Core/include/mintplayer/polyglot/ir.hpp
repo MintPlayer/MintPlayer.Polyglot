@@ -783,6 +783,7 @@ struct ModuleImport {
     // Python. (`path` == `package` + separator + `module`; for a slash/esm style `package` is the folder part.)
     std::string package;
     std::string module;
+    std::string canon; // P43 D16 (slice 14): the imported module's canonical path (a std module's name) — compiler-side
     std::string names;
     std::string allNames; // P40 B3: a bare `import "./mod"` — every name the module emits, joined (else empty)
     // Review r7: the names of `names`/`allNames` that are TYPES ONLY on this target (manifest `typeOnlyImports`),

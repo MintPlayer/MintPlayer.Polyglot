@@ -2508,7 +2508,7 @@ private:
                     const std::string& rt = e->lhs->type.name;
                     auto mm = members_.find(rt);
                     if (mm == members_.end() || !mm->second.count(e->text)) // P42 slice 6: the key sema resolved
-                        judge(exts_, e->extKey.empty() ? rt + "." + e->text : e->extKey, e->text, e->pos);
+                        judge(exts_, e->extKey.empty() ? rt + "." + e->text : extensionIdKey(e->extKey), e->text, e->pos);
                 }
                 break;
             default: break;
@@ -2670,7 +2670,8 @@ std::string fnSigKey(const std::string& name, const std::vector<Param>& ps) {
 // by two different lib entries is left to collide in sema (a prelude must be internally consistent).
 void mergeUnshadowed(CompilationUnit& unit, CompilationUnit& staging);
 void linkLibModules(CompilationUnit& unit, const LibConfig& lib, ModuleResolver* resolver, DiagnosticBag& diags,
-                    SourceMap* src, std::set<std::string>* ambient = nullptr) {
+                    SourceMap* src, std::set<std::string>* ambient = nullptr,
+                    std::map<std::string, std::set<std::string>>* libEdges = nullptr) {
     if (lib.libs.empty()) return;
 
     CompilationUnit staging;
@@ -2689,6 +2690,10 @@ void linkLibModules(CompilationUnit& unit, const LibConfig& lib, ModuleResolver*
     // D16: the lib entries themselves are ambient (visible to every user module) — not what THEY import.
     if (ambient)
         for (const auto& imp : libScope.edges[""]) ambient->insert(imp.canon);
+    if (libEdges) // P43 D16 (slice 14): what the lib modules import in turn (std.io -> std.binary)
+        for (const auto& [importer, imps] : libScope.edges)
+            if (!importer.empty())
+                for (const auto& imp : imps) (*libEdges)[importer].insert(imp.canon);
     mergeUnshadowed(unit, staging);
 }
 
@@ -2936,13 +2941,18 @@ void mergeUnshadowed(CompilationUnit& unit, CompilationUnit& staging) {
 // imported it. Not ambient: user code still imports its names to spell them; only the desugared code reaches them.
 // Each module gets its own fileId (src), so D21 gives it its own output file when the emitted code reaches it.
 void linkImplicitStd(CompilationUnit& unit, const std::string& module, ModuleResolver* resolver, DiagnosticBag& diags,
-                     SourceMap* src) {
+                     SourceMap* src, std::map<std::string, std::set<std::string>>* edges = nullptr) {
     CompilationUnit staging;
     ImportDecl d;
     d.path = module;
     staging.imports.push_back(std::move(d));
-    linkModules(staging, resolver, diags, src);
+    ScopeRec linked;
+    linkModules(staging, resolver, diags, src, nullptr, &linked);
     if (diags.hasErrors()) return;
+    if (edges) // P43 D16 (slice 14): what the module imports in turn (its own importer, the staging entry, is no module)
+        for (const auto& [importer, imps] : linked.edges)
+            if (!importer.empty())
+                for (const auto& imp : imps) (*edges)[importer].insert(imp.canon);
     mergeUnshadowed(unit, staging);
 }
 
@@ -2993,14 +3003,25 @@ struct MetaTableScan {
             stmts(m.setterBody);
         }
     }
-    bool run(const CompilationUnit& u) {
-        for (const auto& f : u.functions) { params(f.params); stmts(f.body); }
-        for (const auto& x : u.extensions) { params(x.params); stmts(x.body); expr(x.exprBody.get()); }
-        for (const auto& v : u.values) expr(v.init.get());
-        for (const auto& r : u.records) { params(r.fields); members(r.members); }
-        for (const auto& c : u.classes) members(c.members);
-        for (const auto& i : u.interfaces) members(i.members);
-        return found;
+    bool run(const CompilationUnit& u) { return !users(u).empty(); }
+    // P43 D16 (slice 14): the modules (declaration origins) whose own bodies call it — std.meta is, in effect, an import
+    // of exactly these, so what a module's file names of std.meta never depends on another module.
+    std::set<std::string> users(const CompilationUnit& u) {
+        std::set<std::string> out;
+        auto one = [&](const std::string& origin, const auto& scan) {
+            if (out.count(origin)) return;
+            found = false;
+            scan();
+            if (found) out.insert(origin);
+        };
+        for (const auto& f : u.functions) one(f.originModule, [&] { params(f.params); stmts(f.body); });
+        for (const auto& x : u.extensions) one(x.originModule, [&] { params(x.params); stmts(x.body); expr(x.exprBody.get()); });
+        for (const auto& v : u.values) one(v.originModule, [&] { expr(v.init.get()); });
+        for (const auto& r : u.records) one(r.originModule, [&] { params(r.fields); members(r.members); });
+        for (const auto& c : u.classes) one(c.originModule, [&] { members(c.members); });
+        for (const auto& i : u.interfaces) one(i.originModule, [&] { members(i.members); });
+        found = !out.empty();
+        return out;
     }
 };
 
@@ -3655,22 +3676,55 @@ std::string embeddedModuleSource(const std::string& name) {
 // front end behind both `compile()` (which then lowers/emits) and `analyze()` (which returns the checked
 // AST for tooling). Bails between passes on the first error. `model`/`req` are forwarded to `check` so the
 // LSP path can request a semantic model; `compile` passes nullptr and pays nothing.
+// P43 D16 (slice 14): every module's imports (std ones included, and what std modules import in turn), and the
+// modules every module sees without an import (the lib prelude, std.core). A module's downward closure is what its
+// output may depend on (PLAN slice 14, rule R1).
+struct ModuleEdges {
+    std::map<std::string, std::set<std::string>> edges; // importer canon ("" = the entry) -> imported canons
+    std::set<std::string> ambient;
+    // `from` and everything it reaches through imports, plus the ambient modules and theirs.
+    std::set<std::string> closureOf(const std::string& from) const {
+        std::set<std::string> seen;
+        std::vector<std::string> work{from};
+        for (const auto& a : ambient) work.push_back(a);
+        while (!work.empty()) {
+            const std::string c = std::move(work.back());
+            work.pop_back();
+            if (!seen.insert(c).second) continue;
+            if (auto it = edges.find(c); it != edges.end())
+                for (const auto& n : it->second) work.push_back(n);
+        }
+        return seen;
+    }
+};
+
 bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfig& lib, DiagnosticBag& diags,
                  SemanticModel* model, const SemanticRequest* req, SourceMap* src, ImportGraph* graph = nullptr,
-                 std::set<std::string>* importedStd = nullptr) {
+                 std::set<std::string>* importedStd = nullptr, ModuleEdges* edgesOut = nullptr) {
     ScopeRec scope;
     scope.userModules.insert(""); // the entry
     std::set<std::string> ambient;
+    std::map<std::string, std::set<std::string>> libEdges;
     int coreFile = 0;
     {
         PhaseTimer timer("link"); // P43 S1
         coreFile = linkCoreModule(unit, diags, src); if (diags.hasErrors()) return false; // Error/Iterable (no import)
         linkModules(unit, resolver, diags, src, graph, &scope); if (diags.hasErrors()) return false; // imported std + user modules
-        linkLibModules(unit, lib, resolver, diags, src, &ambient); if (diags.hasErrors()) return false; // ambient prelude (not recorded)
+        linkLibModules(unit, lib, resolver, diags, src, &ambient, &libEdges); if (diags.hasErrors()) return false; // ambient prelude (not recorded)
         // P42 D8: the `Meta.members` desugaring constructs std.meta's classes, imported or not.
-        if (!scope.fileOf.count("std.meta") && MetaTableScan{}.run(unit)) {
-            linkImplicitStd(unit, "std.meta", resolver, diags, src);
+        // P43 D16 (slice 14): the modules that call it import std.meta, in effect (ModuleEdges).
+        const std::set<std::string> metaUsers = MetaTableScan{}.users(unit);
+        if (!scope.fileOf.count("std.meta") && !metaUsers.empty()) {
+            linkImplicitStd(unit, "std.meta", resolver, diags, src, &libEdges);
             if (diags.hasErrors()) return false;
+        }
+        if (edgesOut) {
+            for (const auto& [importer, imps] : scope.edges)
+                for (const auto& imp : imps) edgesOut->edges[importer].insert(imp.canon);
+            for (const auto& [importer, imps] : libEdges) edgesOut->edges[importer].insert(imps.begin(), imps.end());
+            for (const auto& u : metaUsers) edgesOut->edges[u].insert("std.meta");
+            edgesOut->ambient = ambient;
+            edgesOut->ambient.insert(kCoreModuleName);
         }
     }
     if (importedStd) { // P42: what the USER side asks for — a module only another std module imports is not in it
@@ -4066,6 +4120,7 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
         if (b == baseByCanon.end()) continue; // imported module contributed no emitted decls
         ir::ModuleImport mi;
         fill(mi, ri.fromCanon, b->second);
+        mi.canon = ri.fromCanon;
         if (ri.isNamespace) { mi.isNamespace = true; mi.ns = ri.nsAlias; }
         else {
             std::string joined;
@@ -4100,6 +4155,7 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
     for (const auto& entry : rest) {
         ir::ModuleImport mi;
         fill(mi, entry.first, baseByCanon.at(entry.first));
+        mi.canon = entry.first;
         appendMissing(mi, entry.first);
         splitTypeOnly(mi, entry.first);
         if (mi.names.empty() && mi.typeNames.empty()) continue; // P43 #95: nothing with a binding left
@@ -4234,11 +4290,18 @@ struct LayoutInfo {
     // such as `_pg_Shape__m` — is not one of these, and is only stripped.
     std::set<std::string> qualifiable;
     std::vector<std::string> stdTypes; // the std types the target emits as namespace members (root namespace)
+    std::map<std::string, std::string> stdTypeModule; // each of them -> the std module declaring it
     // The std types a file of namespace `here` names by their qualified name (none in the root namespace).
-    std::vector<std::string> stdTypeImportsFor(const std::string& here) const {
+    // P43 D16 (slice 14): only those of the std modules in `closure` — what the file's module imports, directly or
+    // through what it imports, and the ambient ones — never another root's std imports. Null = every one.
+    std::vector<std::string> stdTypeImportsFor(const std::string& here, const std::set<std::string>* closure) const {
         std::vector<std::string> out;
         if (here == rootNs) return out;
-        for (const auto& t : stdTypes) out.push_back(rootNs.empty() ? t : rootNs + spec->separator + t);
+        for (const auto& t : stdTypes) {
+            if (closure)
+                if (auto mod = stdTypeModule.find(t); mod != stdTypeModule.end() && !closure->count(mod->second)) continue;
+            out.push_back(rootNs.empty() ? t : rootNs + spec->separator + t);
+        }
         return out;
     }
     std::string nsOfFile(int fid) const {
@@ -4421,8 +4484,10 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
         if (declkey::isKey(keyed)) info.qualifiable.insert(keyed);
         else if (fid > 0 && fid < static_cast<int>(sources.files.size()) &&
                  sources.files[fid].rfind("std.", 0) == 0 && what != "the module class" &&
-                 std::find(info.stdTypes.begin(), info.stdTypes.end(), keyed) == info.stdTypes.end())
+                 std::find(info.stdTypes.begin(), info.stdTypes.end(), keyed) == info.stdTypes.end()) {
             info.stdTypes.push_back(keyed);
+            info.stdTypeModule[keyed] = sources.files[fid];
+        }
         const std::string ns = info.nsOfFile(fid);
         nsShown[fold(ns)] = ns;
         const std::string name = declkey::strip(keyed);
@@ -4613,19 +4678,153 @@ static bool emittedNameByte(char c) {
 }
 // The bare (keyless: std, or a function) names a file's import lines bring in — finishEmit counts each as one more
 // declaration printed under its spelling. The lists are joined text (`a, b`, an overload's `f$i32 as f`).
+// The names one joined import list binds in the importing file: each item's name, or its alias (`a as b` binds `b`).
+static std::vector<std::string> boundImportNames(const std::string& list) {
+    std::vector<std::string> out;
+    for (std::size_t p = 0; p < list.size();) {
+        const std::size_t q = list.find(", ", p);
+        std::string item = list.substr(p, q == std::string::npos ? std::string::npos : q - p);
+        if (const std::size_t as = item.find(" as "); as != std::string::npos) item = item.substr(as + 4);
+        if (!item.empty()) out.push_back(item);
+        if (q == std::string::npos) break;
+        p = q + 2;
+    }
+    return out;
+}
 static std::set<std::string> bareImportedNames(const std::vector<ir::ModuleImport>& imports) {
     std::set<std::string> out;
     for (const auto& mi : imports)
         for (const std::string* list : {&mi.names, &mi.allNames, &mi.typeNames})
-            for (std::size_t i = 0; i < list->size();) {
-                if (!emittedNameByte((*list)[i])) { ++i; continue; }
-                std::size_t j = i;
-                while (j < list->size() && emittedNameByte((*list)[j])) ++j;
-                const std::string tok = list->substr(i, j - i);
-                if (tok != "as" && !declkey::has(tok)) out.insert(tok);
-                i = j;
-            }
+            for (const auto& n : boundImportNames(*list))
+                if (!declkey::has(n)) out.insert(n);
     return out;
+}
+
+// P43 D16 (slice 14, R2): on a target whose file is one namespace that its imports bind names in (manifest
+// `namespaceGranularity: "file"`: TS, Python), a function or extension name a module emits is a function of that
+// module alone (lowering's extension names, sema's overload names), so an importer can meet one name twice: two
+// modules' `twice`, or an imported `twice` beside its own `twice`. The clash is resolved in the IMPORTER, as an
+// imported overload never renames the importer's own declarations: each imported name that another binding of
+// the file shares is imported under an alias (`twice as twice$geom`; the target's rules mangle the `$` as they do
+// an overload's), and every reference of this file to that declaration names the alias. Types and values are
+// declaration keys: two of them in one file are the D15 error (finishEmit), never aliased.
+static void aliasClashingImports(ir::Module& m, const std::function<int(const std::string&)>& fileIdOfOrigin) {
+    std::map<std::string, int> uses; // a name bound in the file -> how many bindings share it
+    auto own = [&](const std::string& n) { if (!n.empty()) ++uses[declkey::strip(n)]; };
+    for (const auto& d : m.functions) own(d.mangledName.empty() ? d.name : d.mangledName);
+    for (const auto& d : m.extensions) own(d.mangledName.empty() ? d.name : d.mangledName);
+    for (const auto& d : m.globals) own(d.name);
+    for (const auto& d : m.records) own(d.name);
+    for (const auto& d : m.classes) own(d.name);
+    for (const auto& d : m.interfaces) own(d.name);
+    for (const auto& d : m.enums) own(d.name);
+    for (const auto& d : m.unions) own(d.name);
+    for (const auto& mi : m.imports) {
+        if (mi.isNamespace) { own(mi.ns); continue; }
+        std::set<std::string> once; // one module's list binds a name once
+        for (const std::string* list : {&mi.names, &mi.allNames, &mi.typeNames})
+            for (const auto& n : boundImportNames(*list))
+                if (once.insert(declkey::strip(n)).second) ++uses[declkey::strip(n)];
+    }
+    // (declaring file, imported name) -> the alias; the aliased items move to an import of their own.
+    std::map<std::pair<int, std::string>, std::string> alias;
+    std::vector<ir::ModuleImport> extra;
+    auto spellIdent = [](const std::string& s) {
+        std::string out;
+        for (char ch : s) {
+            const bool word = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' ||
+                              static_cast<unsigned char>(ch) >= 0x80;
+            out += word ? ch : '_';
+        }
+        return out;
+    };
+    for (auto& mi : m.imports) {
+        if (mi.isNamespace) continue;
+        const int fid = fileIdOfOrigin(mi.canon);
+        std::string moved;
+        auto take = [&](std::string& list, bool dropOnly) {
+            std::string keep;
+            for (std::size_t p = 0; p < list.size();) {
+                const std::size_t q = list.find(", ", p);
+                const std::string item = list.substr(p, q == std::string::npos ? std::string::npos : q - p);
+                const bool plain = item.find(" as ") == std::string::npos && !declkey::has(item);
+                if (plain && uses[item] > 1 && fid) {
+                    std::string& a = alias[{fid, item}];
+                    if (a.empty()) {
+                        a = item + "$" + spellIdent(mi.module);
+                        for (int k = 2; uses.count(a); ++k) a = item + "$" + spellIdent(mi.module) + std::to_string(k);
+                        uses[a] = 1;
+                        if (!moved.empty()) moved += ", ";
+                        moved += item + " as " + a;
+                    }
+                    if (dropOnly) { if (q == std::string::npos) break; p = q + 2; continue; }
+                } else {
+                    if (!keep.empty()) keep += ", ";
+                    keep += item;
+                }
+                if (q == std::string::npos) break;
+                p = q + 2;
+            }
+            list = keep;
+        };
+        take(mi.names, false);
+        take(mi.allNames, true);
+        if (moved.empty()) continue;
+        ir::ModuleImport a;
+        a.path = mi.path;
+        a.package = mi.package;
+        a.module = mi.module;
+        a.canon = mi.canon;
+        a.names = moved;
+        extra.push_back(std::move(a));
+    }
+    if (alias.empty()) return;
+    // An import left with nothing to bind drops out; each aliased group follows its module's import.
+    std::vector<ir::ModuleImport> out;
+    for (auto& mi : m.imports) {
+        const std::string canon = mi.canon;
+        const bool empty = !mi.isNamespace && mi.names.empty() && mi.allNames.empty() && mi.typeNames.empty();
+        if (!empty) out.push_back(std::move(mi));
+        for (auto& e : extra)
+            if (!e.canon.empty() && e.canon == canon) { out.push_back(std::move(e)); e.canon.clear(); }
+    }
+    m.imports = std::move(out);
+    // Every reference of this file's own code to an aliased declaration: a call, a function used as a value, an
+    // extension called as a free function.
+    std::function<void(ir::ExprPtr&)> expr;
+    std::function<void(std::vector<ir::StmtPtr>&)> body = [&](std::vector<ir::StmtPtr>& b) {
+        for (auto& s : b)
+            if (s) ir::forEachChild(*s, expr, body);
+    };
+    expr = [&](ir::ExprPtr& e) {
+        if (!e) return;
+        if (e->kind == ir::ExprKind::Call) {
+            auto& c = static_cast<ir::Call&>(*e);
+            if (c.isFree && c.declFile)
+                if (auto it = alias.find({c.declFile, c.mangledCallee.empty() ? c.callee : c.mangledCallee}); it != alias.end())
+                    c.mangledCallee = it->second;
+        } else if (e->kind == ir::ExprKind::MethodCall) {
+            auto& mc = static_cast<ir::MethodCall&>(*e);
+            if (mc.isExtension && mc.declFile)
+                if (auto it = alias.find({mc.declFile, mc.freeName.empty() ? mc.method : mc.freeName}); it != alias.end())
+                    mc.freeName = it->second;
+        }
+        ir::forEachChild(*e, expr, body);
+    };
+    auto params = [&](std::vector<ir::Param>& ps) { for (auto& p : ps) expr(p.defaultValue); };
+    for (auto& f : m.functions) { params(f.params); body(f.body); expr(f.exprBody); }
+    for (auto& f : m.extensions) { params(f.params); body(f.body); expr(f.exprBody); }
+    for (auto& g : m.globals) { body(g.hoisted); expr(g.init); }
+    auto method = [&](ir::Method& mm) { params(mm.params); body(mm.body); expr(mm.exprBody); body(mm.setterBody); };
+    for (auto& r : m.records) for (auto& mm : r.methods) method(mm);
+    for (auto& c : m.classes) {
+        for (auto& mm : c.methods) method(mm);
+        params(c.initParams);
+        body(c.superHoisted);
+        for (auto& a : c.superArgs) expr(a);
+        body(c.initBody);
+        for (auto& fl : c.fields) { body(fl.hoisted); expr(fl.init); }
+    }
 }
 // P43 D18: on a module-layout target, `layout` and `here` (this file's namespace) qualify each standalone reference to a
 // type, case or module class of ANOTHER namespace from the global namespace — never a member (after `.`, `::`, `->`,
@@ -4727,7 +4926,9 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
 
     ImportGraph importGraph; // §4.5: user cross-module import edges, keyed by importer ("" = entry)
     std::set<std::string> importedStd; // P42: the std modules a user module or the lib config imports
-    if (!runFrontEnd(unit, resolver, lib, diags, nullptr, nullptr, &result.sources, &importGraph, &importedStd)) {
+    ModuleEdges moduleEdges;           // P43 D16 (slice 14): each module's downward closure (ModuleEdges::closureOf)
+    if (!runFrontEnd(unit, resolver, lib, diags, nullptr, nullptr, &result.sources, &importGraph, &importedStd,
+                     &moduleEdges)) {
         result.diagnostics = diags.items();
         return result;
     }
@@ -4870,7 +5071,8 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         if (layout.spec) { // P43 D18
             module.moduleNamespace = layout.nsOfFile(entryFileId);
             module.moduleClass = layout.classOfFile(entryFileId);
-            module.stdTypeImports = layout.stdTypeImportsFor(module.moduleNamespace);
+            const std::set<std::string> closure = moduleEdges.closureOf("");
+            module.stdTypeImports = layout.stdTypeImportsFor(module.moduleNamespace, &closure);
         }
         module.originInfo = lib.originInfo;      // P38: off => byte-identical
         module.sourceFiles = result.sources.files;
@@ -5076,7 +5278,12 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             const int fid = importOrigin.empty() ? entryFileId : fileIdOfOrigin(importOrigin);
             m.moduleNamespace = fid ? layout.nsOfFile(fid) : layout.rootNs;
             m.moduleClass = fid ? layout.classOfFile(fid) : std::string();
-            m.stdTypeImports = layout.stdTypeImportsFor(m.moduleNamespace);
+            // P43 D16 (slice 14): a module's file names the std types of its own downward closure (a std file and the
+            // prelude file are in the root namespace, which names none)
+            const bool userFile = importOrigin.empty() || moduleEdges.edges.count(importOrigin) ||
+                                  (fid && !ir::isStdOrigin(importOrigin) && importOrigin != kPreludeBasename);
+            const std::set<std::string> closure = userFile ? moduleEdges.closureOf(importOrigin) : std::set<std::string>();
+            m.stdTypeImports = layout.stdTypeImportsFor(m.moduleNamespace, userFile ? &closure : nullptr);
             m.moduleIsStd = ir::isStdOrigin(importOrigin);
         }
         m.originInfo = lib.originInfo;      // P38: off => byte-identical
@@ -5094,6 +5301,10 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         for (const auto& [canon, message] : importProblems) // at the file to rename; once (a file may be emitted twice)
             if (importNamesRefused.insert(message).second)
                 diags.error(SourcePos{1, 1, fileIdOfOrigin(canon)}, message + " (target '" + target.backend()->name() + "')");
+        // P43 D16 (slice 14, R2): an imported name another binding of this file shares is imported under an alias.
+        if (target.backend()->namespaceGranularity() == NamespaceGranularity::File &&
+            !target.backend()->linksWithoutImports())
+            aliasClashingImports(m, fileIdOfOrigin);
         const std::string label =
             importOrigin.empty() ? std::string("the entry module's output file")
                                  : "output file '" + (baseByCanon.count(importOrigin) ? baseByCanon[importOrigin]

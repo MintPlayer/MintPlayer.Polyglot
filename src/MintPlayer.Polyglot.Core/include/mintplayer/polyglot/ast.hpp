@@ -506,6 +506,15 @@ inline std::string extensionKey(const TypeRef& receiver, const std::vector<Gener
     return receiver.name + "." + name;
 }
 inline std::string extensionKey(const ExtensionDecl& e) { return extensionKey(e.receiver, e.generics, e.name); }
+// P43 D15 (slice 14): a USER extension's identity — its key with the declaring module's file id on the method name
+// (`i32.twice\x013\xFF`, declkey.hpp). Two modules may each declare `i32.twice`: a call binds the one its module sees
+// (sema), and every table keyed by the identity keeps the two apart. A std or core extension keeps the bare key.
+inline std::string extensionId(const ExtensionDecl& e) {
+    if (e.originModule == "<prelude>" || e.pos.fileId <= 0) return extensionKey(e);
+    return extensionKey(e.receiver, e.generics, declkey::make(e.name, e.pos.fileId));
+}
+// The key an identity was made from (extensionKey): the identity without its trailing file id.
+inline std::string extensionIdKey(const std::string& id) { return declkey::dropTrailing(id); }
 // The receiver part of a key as an identifier fragment: `List<i32>.sum` -> `List_i32`, `List.map` -> `List`.
 // P43 D15: a declaration key (declkey.hpp) inside the receiver is copied whole — the output strips it, and turning its
 // bytes into `_` would print the file id.
@@ -596,6 +605,9 @@ struct CompilationUnit {
     // P37 D Tier 2: attribute types some Meta query materializes (filled by sema, read by lowering —
     // an attached-but-unqueried attribute record emits ZERO output).
     std::vector<std::string> metaMaterialized;
+    // P43 D16 (slice 14): set by sema (`check`): every call carries its resolution, so lowering reads what a call names
+    // from the call itself (a top-level function stamps `overloadName`) instead of matching its name over the unit.
+    bool checked = false;
 };
 
 // P42 R8: a growing vector must MOVE its elements (see Own): every node type moves without throwing. A new node

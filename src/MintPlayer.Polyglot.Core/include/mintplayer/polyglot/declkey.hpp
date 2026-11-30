@@ -66,4 +66,11 @@ inline int fileOf(const std::string& s) {
 // Is `s` exactly one key (not a bare name, not a composite)?
 inline bool isKey(const std::string& s) { return fileOf(s) != 0 && !has(s.substr(0, s.rfind(kOpen))); }
 
+// `s` without the key infix it ENDS with (any infix inside it stays): `i32.twice\x013\xFF` -> `i32.twice`.
+inline std::string dropTrailing(const std::string& s) {
+    const std::size_t i = s.rfind(kOpen);
+    if (i == std::string::npos || infixAt(s, i) != s.size() - i) return s;
+    return s.substr(0, i);
+}
+
 } // namespace mintplayer::polyglot::declkey
