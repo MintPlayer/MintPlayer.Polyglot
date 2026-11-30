@@ -637,6 +637,11 @@ the rest. The guard legs measure the result in CI; if a profile is needed again,
   - The parse cache keeps clean parses, compares the full text, and serves a deep copy (`Own<T>`) with the file
     ids rewritten.
   - The 50-top fixture is timed cold only.
+  - The ratio gate is scaled to the work (closure lines over the roots), because the 50-top fixture's work grows
+    ×2.16 when N doubles. The limit stays 2.3, read as "linear is 2.0".
+  - Measured on CI (cold, 800 modules): one top 3.0 s (C#) and 1.8 s (TS); 50 tops 41 s and 32 s. All are under
+    the 60 s gate. The 50-top shape misses the ≤ 30 s acceptance; per D17 that goes to the maintainer, and the
+    cross-root reuse it needs is #86 item 3.
   - The LSP issue is #86.
 
 ## Slice 9 — docs
@@ -807,7 +812,7 @@ leg time decide whether a sweep samples or covers every pair.
 | ID | File | Pins |
 |---|---|---|
 | T8.1 | `tests/scale/gen-scale-project.ps1` | deterministic generator (seeded): N modules, depth-5 hierarchies, ~5 imports per module, a few 5–10k-line modules, a `-Tops 1` or `-Tops 50` variant. A third of the modules use P42's per-build features: attributed members whose arguments combine enum flags, a class marker attribute per level, one `Meta.memberGroups` call, and imports from `std.binary` and `std.encoding` (so the D21 std files are produced). Writes into a temp dir; nothing committed but the script |
-| T8.2 | `tests/scale/run-scale.ps1` | `-Target typescript\|csharp`: cold CLI build, no-change rebuild, one-file-touched rebuild (through the MSBuild package when `-NuGet` is given); prints a table; exits non-zero when the 800-module cold build exceeds 60 s or t(800)/t(400) > 2.3 |
+| T8.2 | `tests/scale/run-scale.ps1` | `-Target typescript\|csharp`: cold CLI build, no-change rebuild, one-file-touched rebuild (through the MSBuild package when `-NuGet` is given); prints a table; exits non-zero when the 800-module cold build exceeds 60 s or t(800)/t(400), scaled to the work the roots compile, exceeds 2.3 |
 | T8.3 | `ci.yml` legs `scale / typescript`, `scale / csharp` | run T8.2 at N = 400 and 800, one top and 50 tops, on the build artifact, in parallel, under `timeout-minutes: 5`; **blocking** from this PR on |
 | T8.4 | unit `tests_p42_scale.cpp` | through a counting resolver (`test_support`): every module's source is requested **once** per root, however many importers it has |
 | T8.5 | unit, same file | two compiles of the same program in one process give identical output (the parse cache shares nothing mutable); an edited module invalidates its cache entry |

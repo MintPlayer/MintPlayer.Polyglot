@@ -601,6 +601,27 @@ instead. LSP incremental analysis becomes a separate issue (D18): #86.
 - **The guard runs the 50-top fixture cold only.** Its gate reads the cold build. Adding the no-change and touch
   phases for 50 tops would double the leg, against the five-minute wall. The one-top fixture runs all three
   phases.
+- **The ratio gate is scaled to the work.** The work is the source lines the roots compile: for each root (a
+  file no other file imports), the lines of every module in its closure, summed. With one top that is the whole
+  project, which doubles with N. With 50 tops it grows ×2.16 from 400 to 800 modules, because each top's closure
+  covers a larger share of a larger project. The first CI run read a raw 2.24 (C#) and 2.20 (TS) there: the
+  fixture, not the compiler, against the 2.3 limit. The runner now gates the raw ratio × 2 / the work ratio, which
+  is 2.0 for a linear build at any top count. It prints both. The limit (2.3) and its meaning ("linear is 2.0")
+  are D17's, unchanged.
+- **Measured** (CI run 46351956193, `ubuntu-latest`, cold builds):
+
+  | Target | 400 / 1 top | 800 / 1 top | ratio | 400 / 50 tops | 800 / 50 tops | raw ratio | scaled |
+  |---|---|---|---|---|---|---|---|
+  | C# | 1.51 s | 3.04 s | 2.01 | 18.3 s | 41.0 s | 2.24 | 2.07 |
+  | TS | 0.91 s | 1.83 s | 2.01 | 14.7 s | 32.4 s | 2.20 | 2.04 |
+
+  The no-change and touch rebuilds at 800 modules and one top take 2.9 s (C#) and 1.85 s (TS). Against S10's
+  baseline, one top went from 9.3 s to 3.0 s (C#) and from 25.8 s to 1.8 s (TS); 50 tops went from 50 s to 41 s
+  and from 353 s to 32 s. Every number is under the 60 s gate. The one-top shape meets the ≤ 30 s acceptance on
+  both targets; **the 50-top shape does not** (41 s and 32 s). Per D17 that shortfall goes to the maintainer.
+  The parse cache removed the re-parsing and the emit-skip the re-emitting; what each root still repeats is
+  sema over its closure (not profiled yet). Sharing checked modules across roots is the same question as #86's
+  item 3 (reuse a module's checked state), so it is tracked there.
 - **The fixture's features.** A third of the modules declare:
   - `[Code(n, DxfRef.Handle | DxfRef.Count)]` members of three value kinds;
   - a `[SubClass]` marker;

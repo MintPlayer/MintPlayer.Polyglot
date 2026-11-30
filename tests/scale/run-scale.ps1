@@ -5,8 +5,16 @@
 #   touch     one module (the middle one) gains a line, then the build runs again
 # It prints one table row per build and FAILS (exit 1) when a gate is crossed, for every top count measured:
 #   - the cold build at the largest size takes more than -LimitSeconds (60 s, D17), or
-#   - cold(largest) / cold(smallest) exceeds -MaxRatio (2.3, D17; the sizes double, so a linear build reads ~2).
+#   - cold(largest) / cold(smallest), scaled to the work, exceeds -MaxRatio (2.3, D17; the sizes double, so a linear
+#     build reads ~2).
 # Acceptance for issue #83 is <= 30 s per target (PLAN slice 8): the table shows it, the gate stays at 60 s.
+#
+# The work is the source lines the roots compile: for every root (a file no other file imports, the CLI's own rule),
+# the lines of every user module in its import closure, summed (the ClosureLines column). With one root that is the
+# whole project, and it doubles with N. With many roots it grows faster than N, because each top's closure covers a
+# larger share of a larger project (400 -> 800 at 50 tops: x2.16), so the raw time ratio measures the fixture as much
+# as the compiler. The gated ratio is the raw ratio times (largest / smallest) / (work ratio): what the time would
+# have grown by had the work grown exactly with N. Both are printed.
 #
 # `-Phases` picks the phases per top count: `-Phases cold,nochange,touch -ManyTopsPhases cold` is CI's shape (the
 # 50-top fixture is timed cold, which is what its gate reads; its rebuild phases would double the leg).
@@ -73,6 +81,38 @@ function Invoke-Timed([string]$proj, [string]$log) {
     return [pscustomobject]@{ Rc = $rc; Seconds = $sw.Elapsed.TotalSeconds }
 }
 
+function Get-ProjectWork([string]$proj) {
+    # Returns @(total source lines, closure lines over the roots). A local import is `from "./name"`; std imports
+    # (`from "std.x"`) are the same for every root and size, so they are left out.
+    $lineCount = @{}
+    $imports = @{}
+    foreach ($f in Get-ChildItem -Path (Join-Path $proj "src") -Filter *.pg) {
+        $name = [System.IO.Path]::GetFileNameWithoutExtension($f.Name)
+        $text = [System.IO.File]::ReadAllLines($f.FullName)
+        $lineCount[$name] = $text.Length
+        $deps = [System.Collections.Generic.List[string]]::new()
+        foreach ($line in $text) { if ($line -match '^import .* from "\./([^"]+)"') { $deps.Add($Matches[1]) } }
+        $imports[$name] = $deps
+    }
+    $imported = [System.Collections.Generic.HashSet[string]]::new()
+    foreach ($deps in $imports.Values) { foreach ($d in $deps) { [void]$imported.Add($d) } }
+    $total = 0
+    foreach ($v in $lineCount.Values) { $total += $v }
+    $closureLines = 0
+    foreach ($root in @($imports.Keys | Where-Object { -not $imported.Contains($_) })) {
+        $seen = [System.Collections.Generic.HashSet[string]]::new()
+        $stack = [System.Collections.Generic.Stack[string]]::new()
+        $stack.Push($root)
+        while ($stack.Count -gt 0) {
+            $m = $stack.Pop()
+            if (-not $seen.Add($m)) { continue }
+            $closureLines += $lineCount[$m]
+            foreach ($d in $imports[$m]) { $stack.Push($d) }
+        }
+    }
+    return @($total, $closureLines)
+}
+
 function New-NuGetProject([string]$proj) {
     # The generated .pg files and pgconfig.json stay where they are; a class library joins them. C# only.
     Set-Content -Path (Join-Path $proj "pgconfig.json") -Value '{ "targets": ["csharp"] }' -Encoding utf8
@@ -98,8 +138,7 @@ foreach ($t in $Tops) {
         & $gen -N $n -Tops $t -Out $proj | Out-Null
         $genSw.Stop()
         if ($NuGet) { New-NuGetProject $proj }
-        $lines = 0
-        foreach ($f in Get-ChildItem -Path (Join-Path $proj "src") -Filter *.pg) { $lines += [System.IO.File]::ReadAllLines($f.FullName).Length }
+        $lines, $closureLines = Get-ProjectWork $proj
         foreach ($phase in @('cold', 'nochange', 'touch')) {
             if ($phase -notin $phasesHere) { continue }
             if ($phase -eq 'cold') {
@@ -116,7 +155,8 @@ foreach ($t in $Tops) {
             if (Test-Path $outDir) { $files = @(Get-ChildItem -Path $outDir -Recurse -File).Count }
             $rows.Add([pscustomobject]@{
                 Target = $Target; N = $n; Tops = $t; Phase = $phase; Seconds = [math]::Round($r.Seconds, 2)
-                Rc = $r.Rc; Files = $files; Lines = $lines; GenSeconds = [math]::Round($genSw.Elapsed.TotalSeconds, 1)
+                Rc = $r.Rc; Files = $files; Lines = $lines; ClosureLines = $closureLines
+                GenSeconds = [math]::Round($genSw.Elapsed.TotalSeconds, 1)
             })
             if ($r.Rc -ne 0) {
                 $failed = $true
@@ -127,7 +167,8 @@ foreach ($t in $Tops) {
     }
 }
 
-$rows | Format-Table Target, N, Tops, Phase, Seconds, Rc, Files, Lines, GenSeconds -AutoSize | Out-String -Width 200 | Write-Host
+$rows | Format-Table Target, N, Tops, Phase, Seconds, Rc, Files, Lines, ClosureLines, GenSeconds -AutoSize |
+    Out-String -Width 200 | Write-Host
 
 # The gates, per top count, on the cold builds.
 $small = $Sizes[0]
@@ -144,12 +185,16 @@ foreach ($t in $Tops) {
         Write-Host "[PASS] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s (limit $LimitSeconds s)"
     }
     if ($atSmall -and $large -gt $small) {
-        $ratio = [math]::Round($atLarge.Seconds / [math]::Max($atSmall.Seconds, 0.001), 2)
+        $raw = $atLarge.Seconds / [math]::Max($atSmall.Seconds, 0.001)
+        $workRatio = $atLarge.ClosureLines / [math]::Max($atSmall.ClosureLines, 1)
+        $ratio = [math]::Round($raw * ($large / $small) / $workRatio, 2)
+        $why = "cold($large)/cold($small) = $([math]::Round($raw, 2)) over x$([math]::Round($workRatio, 2)) the work" +
+               " = $ratio per x$([math]::Round($large / $small, 2)) work (limit $MaxRatio)"
         if ($ratio -gt $MaxRatio) {
             $failed = $true
-            Write-Host "[FAIL] $Target tops=$t`: cold($large)/cold($small) = $ratio (limit $MaxRatio)"
+            Write-Host "[FAIL] $Target tops=$t`: $why"
         } else {
-            Write-Host "[PASS] $Target tops=$t`: cold($large)/cold($small) = $ratio (limit $MaxRatio)"
+            Write-Host "[PASS] $Target tops=$t`: $why"
         }
     }
 }
