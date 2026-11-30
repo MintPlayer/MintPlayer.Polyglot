@@ -5,8 +5,9 @@
 #   touch     one module (the middle one) gains a line, then the build runs again
 # It prints one table row per build and FAILS (exit 1) when a gate is crossed, for every top count measured:
 #   - the cold build at the largest size takes more than -LimitSeconds (60 s, D17), or
-#   - cold(largest) / cold(smallest), scaled to the work, exceeds -MaxRatio (2.3, D17; the sizes double, so a linear
-#     build reads ~2).
+#   - best(largest) / best(smallest), scaled to the work, exceeds -MaxRatio (2.3, D17; the sizes double, so a linear
+#     build reads ~2). "best" is the fastest phase measured at that size: every phase is a full build (the CLI
+#     keeps nothing across processes), and the minimum steadies a ratio whose small side can be under a second.
 # Acceptance for issue #83 is <= 30 s per target (PLAN slice 8): the table shows it, the gate stays at 60 s.
 #
 # The work is the source lines the roots compile: for every root (a file no other file imports, the CLI's own rule),
@@ -185,10 +186,17 @@ foreach ($t in $Tops) {
         Write-Host "[PASS] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s (limit $LimitSeconds s)"
     }
     if ($atSmall -and $large -gt $small) {
-        $raw = $atLarge.Seconds / [math]::Max($atSmall.Seconds, 0.001)
+        # The ratio reads the FASTEST build of each size: every phase is a full build (the CLI keeps nothing
+        # across processes), so the minimum steadies a ratio whose small side can be under a second.
+        $best = @{}
+        foreach ($sz in @($small, $large)) {
+            $best[$sz] = ($rows | Where-Object { $_.Tops -eq $t -and $_.N -eq $sz -and $_.Rc -eq 0 } |
+                Measure-Object -Property Seconds -Minimum).Minimum
+        }
+        $raw = $best[$large] / [math]::Max($best[$small], 0.001)
         $workRatio = $atLarge.ClosureLines / [math]::Max($atSmall.ClosureLines, 1)
         $ratio = [math]::Round($raw * ($large / $small) / $workRatio, 2)
-        $why = "cold($large)/cold($small) = $([math]::Round($raw, 2)) over x$([math]::Round($workRatio, 2)) the work" +
+        $why = "best($large)/best($small) = $([math]::Round($raw, 2)) over x$([math]::Round($workRatio, 2)) the work" +
                " = $ratio per x$([math]::Round($large / $small, 2)) work (limit $MaxRatio)"
         if ($ratio -gt $MaxRatio) {
             $failed = $true

@@ -607,18 +607,28 @@ instead. LSP incremental analysis becomes a separate issue (D18): #86.
   covers a larger share of a larger project. The first CI run read a raw 2.24 (C#) and 2.20 (TS) there: the
   fixture, not the compiler, against the 2.3 limit. The runner now gates the raw ratio × 2 / the work ratio, which
   is 2.0 for a linear build at any top count. It prints both. The limit (2.3) and its meaning ("linear is 2.0")
-  are D17's, unchanged.
-- **Measured** (CI run 46351956193, `ubuntu-latest`, cold builds):
+  are D17's, unchanged. Each side of the ratio is the fastest phase measured at that size. At one top, the cold,
+  no-change and touch rows are each a full build, because the CLI keeps nothing across processes. A fast run's
+  sub-second small side once read 2.15, and the minimum steadies that. The 60 s gate still reads the cold build.
+- **Measured** (three CI runs on `ubuntu-22.04`, cold builds of 800 modules):
 
-  | Target | 400 / 1 top | 800 / 1 top | ratio | 400 / 50 tops | 800 / 50 tops | raw ratio | scaled |
-  |---|---|---|---|---|---|---|---|
-  | C# | 1.51 s | 3.04 s | 2.01 | 18.3 s | 41.0 s | 2.24 | 2.07 |
-  | TS | 0.91 s | 1.83 s | 2.01 | 14.7 s | 32.4 s | 2.20 | 2.04 |
+  | Run | C# 1 top | TS 1 top | C# 50 tops | TS 50 tops |
+  |---|---|---|---|---|
+  | 46351956193 (`4595fd6`) | 3.04 s | 1.83 s | 41.0 s | 32.4 s |
+  | 46352524326 (`61458dd`) | 1.70 s | 3.35 s | 31.0 s | 42.1 s |
+  | 46353048553 (`347ec51`) | 3.07 s | 1.98 s | 40.2 s | 35.2 s |
 
-  The no-change and touch rebuilds at 800 modules and one top take 2.9 s (C#) and 1.85 s (TS). Against S10's
-  baseline, one top went from 9.3 s to 3.0 s (C#) and from 25.8 s to 1.8 s (TS); 50 tops went from 50 s to 41 s
-  and from 353 s to 32 s. Every number is under the 60 s gate. The one-top shape meets the ≤ 30 s acceptance on
-  both targets; **the 50-top shape does not** (41 s and 32 s). Per D17 that shortfall goes to the maintainer.
+  - **The gap between the targets is runner variance.** Which target is slower changes from run to run, and the
+    same build moves by up to 30 % between runs (TS at 50 tops: 32.4 s, then 42.1 s).
+  - **Ratios.** On `347ec51`, the 50-top raw ratio t(800)/t(400) is 2.19 (C#) and 2.22 (TS) over ×2.16 the
+    work, which scales to 2.03 and 2.06.
+  - **Against S10's baseline:**
+    - one top went from 9.3 s to 1.7–3.1 s (C#) and from 25.8 s to 1.8–3.4 s (TS);
+    - 50 tops went from 50 s to 31–41 s (C#) and from 353 s to 32–42 s (TS).
+  - **Gate:** every reading is under the 60 s gate, which has about 1.4× headroom over the worst (42.1 s).
+  - **Acceptance:** the one-top shape meets the ≤ 30 s acceptance on both targets. **The 50-top shape does not**
+    (31–42 s). Per D17 that shortfall goes to the maintainer; the Mercator session relayed it. Mercator expects
+    few roots, so the one-top shape is the one it builds.
   The parse cache removed the re-parsing and the emit-skip the re-emitting; what each root still repeats is
   sema over its closure (not profiled yet). Sharing checked modules across roots is the same question as #86's
   item 3 (reuse a module's checked state), so it is tracked there.
