@@ -9,7 +9,7 @@ fn main() {
   print("empty: ${q.isEmpty()} ${q.count} ${q.dequeue() ?? -1} ${q.peek() ?? -1}")
 
   var next = 0
-  var expect = 0
+  var want = 0
   var ok = true
   var i = 0
   while i < 10000 {
@@ -18,26 +18,26 @@ fn main() {
       next += 1
     } else {
       let v = q.dequeue() ?? -1
-      if v != expect {
+      if v != want {
         ok = false
       }
-      expect += 1
+      want += 1
     }
     i += 1
   }
-  print("interleaved: ok=${ok} count=${q.count} peek=${q.peek() ?? -1} enqueued=${next} dequeued=${expect}")
+  print("interleaved: ok=${ok} count=${q.count} peek=${q.peek() ?? -1} enqueued=${next} dequeued=${want}")
 
   let snap = q.toList()
   print("snapshot: ${snap.count} ${snap[0]} ${snap[1]} ${snap[snap.count - 1]}")
 
   while !q.isEmpty() {
     let v = q.dequeue() ?? -1
-    if v != expect {
+    if v != want {
       ok = false
     }
-    expect += 1
+    want += 1
   }
-  print("drained: ok=${ok} expect=${expect} empty=${q.isEmpty()} count=${q.count} next=${q.dequeue() ?? -1}")
+  print("drained: ok=${ok} expect=${want} empty=${q.isEmpty()} count=${q.count} next=${q.dequeue() ?? -1}")
   print("snapshot after drain: ${snap.count}")
 
   let words = Queue<string>()

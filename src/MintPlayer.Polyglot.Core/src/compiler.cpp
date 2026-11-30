@@ -1885,7 +1885,8 @@ extension fn @R@.toArray(): T[] {
 // The per-element-type operations, as extension specializations (P42 slice 6: an extension on `List<i32>` beside
 // one on `List<T>`, keyed by the receiver's spelling, ast.hpp). They cannot be one generic body: C# has no `+` or
 // `<` on a type parameter (INumber is erased), and a generic body cannot choose each type's §3.C wrap on TS,
-// Python and PHP (sema refuses arithmetic on a type parameter). `@R@` is the receiver, `@E@` the element type.
+// Python and PHP (sema refuses arithmetic on a type parameter). `@R@` is the receiver, `@E@` the element type and
+// `@ZERO@` a zero literal of it (`0u8`, `0.0f`: an unsuffixed `0` is an i32, which does not narrow implicitly).
 // Each body is a plain loop, so no target's built-in decides an edge (PR #84 review):
 // - `sum` adds left to right and wraps like the element type's own `+` (§3.C). LINQ's Sum is checked, and Python
 //   3.12's sum() compensates float error (Neumaier).
@@ -1894,7 +1895,7 @@ extension fn @R@.toArray(): T[] {
 //   follow another rule). `@NAN@` is that test, empty for the integer types.
 const char* STD_SEQUENCES_NUMERIC = R"PG(
 extension fn @R@.sum(): @E@ {
-  var s: @E@ = 0
+  var s = @ZERO@
   for x in this {
     s += x
   }
@@ -1970,7 +1971,9 @@ extension fn @R@.contains(item: @E@): bool {
 const char* stdSequencesSource() {
     static const std::string src = [] {
         auto fill = [](std::string text, const std::string& recv, const std::string& elem, const std::string& nan) {
-            for (const auto& [from, to] : {std::pair<std::string, std::string>{"@R@", recv}, {"@E@", elem}, {"@NAN@", nan}})
+            const std::string zero = elem == "f64" ? "0.0" : elem == "f32" ? "0.0f" : "0" + elem;
+            for (const auto& [from, to] : {std::pair<std::string, std::string>{"@R@", recv}, {"@E@", elem},
+                                           {"@NAN@", nan}, {"@ZERO@", zero}})
                 for (std::size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size()))
                     text.replace(at, from.size(), to);
             return text;
@@ -2571,9 +2574,86 @@ void linkLibModules(CompilationUnit& unit, const LibConfig& lib, ModuleResolver*
     mergeUnshadowed(unit, staging);
 }
 
+// The type names one declaration mentions: in its signatures, bases, bounds and receiver, and in its bodies (a
+// constructor call `List<T>()` and a static access `Math.isNaN` are Name expressions). Its own type parameters are
+// left out. mergeUnshadowed uses it to tell which lib declarations a shadowed lib type takes with it.
+struct DeclTypeNames {
+    std::set<std::string> names;
+    std::set<std::string> own; // the declaration's type parameters
+
+    void type(const TypeRef& t) {
+        if (t.kind == TypeRef::Kind::Named && !t.name.empty() && !own.count(t.name)) names.insert(t.name);
+        for (const auto& a : t.args) type(a);
+        for (const auto& r : t.ret) type(r);
+    }
+    void generics(const std::vector<GenericParam>& gs) {
+        for (const auto& g : gs) own.insert(g.name);
+        for (const auto& g : gs) for (const auto& b : g.bounds) type(b);
+    }
+    void pattern(const Pattern& p) {
+        if (p.kind == PatKind::Ctor && !p.name.empty()) names.insert(p.name);
+        if (p.hasType) type(p.type);
+        expr(p.literal.get());
+        for (const auto& s : p.sub) pattern(s);
+    }
+    void expr(const Expr* e) {
+        if (!e) return;
+        if (e->kind == ExprKind::Name && !own.count(e->text)) names.insert(e->text);
+        for (const auto& t : e->typeArgs) type(t);
+        type(e->castType);
+        expr(e->lhs.get());
+        expr(e->rhs.get());
+        expr(e->extra.get());
+        for (const auto& a : e->args) expr(a.get());
+        params(e->params);
+        stmts(e->block);
+        for (const auto& f : e->fields) expr(f.value.get());
+        for (const auto& arm : e->arms) {
+            pattern(arm.pattern);
+            expr(arm.guard.get());
+            expr(arm.body.get());
+            stmts(arm.block);
+        }
+    }
+    void stmts(const std::vector<StmtPtr>& body) {
+        for (const auto& s : body) {
+            if (!s) continue;
+            if (s->hasDeclType) type(s->declType);
+            expr(s->value.get());
+            expr(s->target.get());
+            pattern(s->forBinding);
+            stmts(s->thenBody);
+            stmts(s->elseBody);
+            for (const auto& c : s->catches) { type(c.type); expr(c.guard.get()); stmts(c.body); }
+            stmts(s->finallyBody);
+        }
+    }
+    void params(const std::vector<Param>& ps) {
+        for (const auto& p : ps) { type(p.type); expr(p.defaultValue.get()); }
+    }
+    void members(const std::vector<Member>& ms) {
+        for (const auto& m : ms) {
+            const std::set<std::string> outer = own;
+            generics(m.generics);
+            type(m.type);
+            type(m.returnType);
+            params(m.params);
+            expr(m.init.get());
+            expr(m.exprBody.get());
+            stmts(m.body);
+            stmts(m.setterBody);
+            own = outer;
+        }
+    }
+};
+
 // Merge a linked staging unit's declarations into `unit` as prelude, skipping every identity `unit` already has: a
 // user declaration or an explicitly imported one (functions compared by name and signature, so a user overload of
 // a lib function survives). A skipped declaration is dropped silently.
+// P42 slice 6: a lib declaration that mentions a lib TYPE the user shadows is dropped with it, transitively. Its
+// body was written against the lib's type, so with the user's in its place it would not check (std.collections'
+// `Set` and `Queue` are built on `List`; a user `record List` shadowing the lib's took them down). Shadowing a lib
+// type takes everything in the lib that depends on it.
 void mergeUnshadowed(CompilationUnit& unit, CompilationUnit& staging) {
     std::unordered_set<std::string> types, values, fns, exts;
     for (const auto& d : unit.records)    types.insert(d.name);
@@ -2609,14 +2689,129 @@ void mergeUnshadowed(CompilationUnit& unit, CompilationUnit& staging) {
     };
     for (const auto& e : unit.extensions) exts.insert(extIdentity(e));
 
-    for (auto& d : staging.records)    if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.records.push_back(std::move(d)); }
-    for (auto& d : staging.classes)    if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.classes.push_back(std::move(d)); }
-    for (auto& d : staging.interfaces) if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.interfaces.push_back(std::move(d)); }
-    for (auto& d : staging.enums)      if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.enums.push_back(std::move(d)); }
-    for (auto& d : staging.unions)     if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.unions.push_back(std::move(d)); }
-    for (auto& v : staging.values)     if (!values.count(v.name)) { v.originModule = kPreludeOrigin; unit.values.push_back(std::move(v)); }
-    for (auto& f : staging.functions)  if (!fns.count(fnSigKey(f.name, f.params))) { f.originModule = kPreludeOrigin; unit.functions.push_back(std::move(f)); }
-    for (auto& e : staging.extensions) if (!exts.count(extIdentity(e))) { e.originModule = kPreludeOrigin; unit.extensions.push_back(std::move(e)); }
+    // The lib names that are gone: each lib type the user shadows, then (to a fixpoint) each lib declaration that
+    // mentions a gone name. Only a declaration that drops out because of a dependency is gone in turn; a lib value
+    // or function the user replaces keeps its callers, which bind to the user's (same name and signature).
+    // A std module the program imports itself is already in `unit` with the prelude origin: the same declarations,
+    // so a lib copy skipped as a duplicate of one is not a shadowing.
+    std::unordered_set<std::string> userTypes;
+    auto noteUser = [&](const std::string& n, const std::string& origin) { if (!ir::isPreludeOrigin(origin)) userTypes.insert(n); };
+    for (const auto& d : unit.records)    noteUser(d.name, d.originModule);
+    for (const auto& d : unit.classes)    noteUser(d.name, d.originModule);
+    for (const auto& d : unit.interfaces) noteUser(d.name, d.originModule);
+    for (const auto& d : unit.enums)      noteUser(d.name, d.originModule);
+    for (const auto& d : unit.unions)     noteUser(d.name, d.originModule);
+    std::set<std::string> gone;
+    auto shadowedType = [&](const std::string& n) { if (userTypes.count(n)) gone.insert(n); };
+    for (const auto& d : staging.records)    shadowedType(d.name);
+    for (const auto& d : staging.classes)    shadowedType(d.name);
+    for (const auto& d : staging.interfaces) shadowedType(d.name);
+    for (const auto& d : staging.enums)      shadowedType(d.name);
+    for (const auto& d : staging.unions)     shadowedType(d.name);
+    struct Dep { std::set<std::string> refs; std::string name; bool dropped = false; };
+    std::vector<Dep> recDeps, clsDeps, ifcDeps, uniDeps, valDeps, fnDeps, extDeps;
+    if (!gone.empty()) {
+        for (const auto& d : staging.records) {
+            DeclTypeNames s;
+            s.generics(d.generics);
+            s.params(d.fields);
+            for (const auto& b : d.bases) s.type(b);
+            s.members(d.members);
+            recDeps.push_back({std::move(s.names), d.name});
+        }
+        for (const auto& d : staging.classes) {
+            DeclTypeNames s;
+            s.generics(d.generics);
+            for (const auto& b : d.bases) s.type(b);
+            s.members(d.members);
+            clsDeps.push_back({std::move(s.names), d.name});
+        }
+        for (const auto& d : staging.interfaces) {
+            DeclTypeNames s;
+            s.generics(d.generics);
+            for (const auto& b : d.bases) s.type(b);
+            s.members(d.members);
+            ifcDeps.push_back({std::move(s.names), d.name});
+        }
+        for (const auto& d : staging.unions) {
+            DeclTypeNames s;
+            s.generics(d.generics);
+            for (const auto& c : d.cases) s.params(c.params);
+            uniDeps.push_back({std::move(s.names), d.name});
+        }
+        for (const auto& v : staging.values) {
+            DeclTypeNames s;
+            if (v.hasType) s.type(v.type);
+            s.expr(v.init.get());
+            valDeps.push_back({std::move(s.names), v.name});
+        }
+        for (const auto& f : staging.functions) {
+            DeclTypeNames s;
+            s.generics(f.generics);
+            s.params(f.params);
+            s.type(f.returnType);
+            s.stmts(f.body);
+            fnDeps.push_back({std::move(s.names), f.name});
+        }
+        for (const auto& e : staging.extensions) {
+            DeclTypeNames s;
+            s.generics(e.generics);
+            s.type(e.receiver);
+            s.params(e.params);
+            s.type(e.returnType);
+            s.stmts(e.body);
+            s.expr(e.exprBody.get());
+            extDeps.push_back({std::move(s.names), ""}); // called as a member, never by a bare name
+        }
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (auto* deps : {&recDeps, &clsDeps, &ifcDeps, &uniDeps, &valDeps, &fnDeps, &extDeps})
+                for (auto& dp : *deps) {
+                    if (dp.dropped || (!dp.name.empty() && gone.count(dp.name))) continue;
+                    for (const auto& r : dp.refs)
+                        if (gone.count(r)) {
+                            dp.dropped = true;
+                            if (!dp.name.empty()) gone.insert(dp.name);
+                            changed = true;
+                            break;
+                        }
+                }
+        }
+    }
+    auto dropped = [](const std::vector<Dep>& deps, std::size_t i) { return i < deps.size() && deps[i].dropped; };
+
+    for (std::size_t i = 0; i < staging.records.size(); ++i) {
+        auto& d = staging.records[i];
+        if (!types.count(d.name) && !dropped(recDeps, i)) { d.originModule = kPreludeOrigin; unit.records.push_back(std::move(d)); }
+    }
+    for (std::size_t i = 0; i < staging.classes.size(); ++i) {
+        auto& d = staging.classes[i];
+        if (!types.count(d.name) && !dropped(clsDeps, i)) { d.originModule = kPreludeOrigin; unit.classes.push_back(std::move(d)); }
+    }
+    for (std::size_t i = 0; i < staging.interfaces.size(); ++i) {
+        auto& d = staging.interfaces[i];
+        if (!types.count(d.name) && !dropped(ifcDeps, i)) { d.originModule = kPreludeOrigin; unit.interfaces.push_back(std::move(d)); }
+    }
+    for (auto& d : staging.enums) if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.enums.push_back(std::move(d)); }
+    for (std::size_t i = 0; i < staging.unions.size(); ++i) {
+        auto& d = staging.unions[i];
+        if (!types.count(d.name) && !dropped(uniDeps, i)) { d.originModule = kPreludeOrigin; unit.unions.push_back(std::move(d)); }
+    }
+    for (std::size_t i = 0; i < staging.values.size(); ++i) {
+        auto& v = staging.values[i];
+        if (!values.count(v.name) && !dropped(valDeps, i)) { v.originModule = kPreludeOrigin; unit.values.push_back(std::move(v)); }
+    }
+    for (std::size_t i = 0; i < staging.functions.size(); ++i) {
+        auto& f = staging.functions[i];
+        if (!fns.count(fnSigKey(f.name, f.params)) && !dropped(fnDeps, i)) {
+            f.originModule = kPreludeOrigin;
+            unit.functions.push_back(std::move(f));
+        }
+    }
+    for (std::size_t i = 0; i < staging.extensions.size(); ++i) {
+        auto& e = staging.extensions[i];
+        if (!exts.count(extIdentity(e)) && !dropped(extDeps, i)) { e.originModule = kPreludeOrigin; unit.extensions.push_back(std::move(e)); }
+    }
 }
 
 // P42 D8: link a std module the compiler itself needs (std.meta, for the `Meta.members` desugaring) when no module

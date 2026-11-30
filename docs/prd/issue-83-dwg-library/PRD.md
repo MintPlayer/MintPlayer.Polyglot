@@ -459,7 +459,13 @@ class Line : Entity {
   a `return null`.
 - **std.collections now emits a file** on TS, Python and PHP wherever it is imported or linked (§3.9). A user
   type named `Set` or `Queue` collides with them in the closure's shared namespace when std.collections is
-  imported; a lib-linked std.collections still yields to a user declaration of the same name.
+  imported; a lib-linked std.collections still yields to a user declaration of the same name. **Yielding is
+  transitive:** a lib declaration that mentions a shadowed lib type drops with it (a user `record List` takes
+  the lib `Set` and `Queue` along, which are built over `List`), so the lib never refers to the user's type by
+  accident. An explicitly imported std type does not shadow.
+- **A generic extension's own type parameters bind from its other arguments** before a lambda argument is typed:
+  `xs.fold(0, (acc, x) => acc + x)` types `acc` as `i32` from `initial`. One still unbound is bound by the
+  lambda's result (`map<U>`) and is never written into a lambda parameter.
 
 ### 3.7 R7 — keep exact `i64`/`u64`; add a checked `i53`
 

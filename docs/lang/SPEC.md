@@ -232,7 +232,8 @@ class Queue<T> {                 // over List<T> with a head index, compacted wh
 - The names `Set` and `Queue` belong to the std library. A program that imports `std.collections` (directly,
   or through `std.strings` or `std.sequences`, which import it) and also declares a type `Set` or `Queue` gets
   the shared-namespace duplicate diagnostic (§11). A `--lib`-linked std.collections yields to a user declaration
-  of the same name.
+  of the same name, and so does every lib declaration that mentions the yielded type: a user `record List`
+  drops the lib `Set` and `Queue` too, since they are built over `List`.
 
 ### 4.2 The two aggregate kinds — `class` and `record`
 

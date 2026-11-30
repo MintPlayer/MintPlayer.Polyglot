@@ -5968,9 +5968,18 @@ private:
                         std::unordered_set<std::string> gen(it->second.generics.begin(), it->second.generics.end());
                         std::unordered_map<std::string, TypeRef> binds;
                         unifyGeneric(gen, it->second.receiver, recv, binds);
+                        // P42 slice 6: the extension's OWN type params (`fold<A>(initial: A, f: (A, T) => A)`)
+                        // bind from the other arguments too, so `acc` is typed `i32`, not the bare `A` (an
+                        // "unknown type 'A'" inside the lambda). One still unbound (`map<U>`, bound by the
+                        // lambda's result below) is open: never written into a lambda parameter.
+                        for (std::size_t i = 0; i < it->second.params.size() && i < argTypes.size(); ++i)
+                            unifyGeneric(gen, it->second.params[i], argTypes[i], binds);
+                        std::unordered_set<std::string> open;
+                        for (const auto& g : it->second.generics)
+                            if (!binds.count(g) && !mentionsName(it->second.receiver, {g})) open.insert(g);
                         std::vector<TypeRef> ps;
                         for (const auto& p : it->second.params) ps.push_back(substGeneric(p, gen, binds));
-                        instantiateLambdaArgs(ps, e.args, {}); // (as before: an unbound T is kept as written)
+                        instantiateLambdaArgs(ps, e.args, open); // (a receiver T left unbound is kept as written)
                         // P42 slice 6 (S1): a type parameter only a lambda's result can bind (`map<U>`)
                         inferLambdaResults(it->second.generics, it->second.params, e.args, argTypes,
                                            &it->second.receiver, &recv);
