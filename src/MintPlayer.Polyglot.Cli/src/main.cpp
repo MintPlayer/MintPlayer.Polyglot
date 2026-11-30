@@ -42,6 +42,7 @@
 #include "mintplayer/polyglot/arm_trace.hpp"
 #include "mintplayer/polyglot/backend.hpp"
 #include "mintplayer/polyglot/capability.hpp"
+#include "mintplayer/polyglot/declkey.hpp"
 #include "mintplayer/polyglot/json.hpp"
 #include "mintplayer/polyglot/parse_cache.hpp"
 #include "mintplayer/polyglot/sourcemap.hpp"
@@ -2416,7 +2417,7 @@ struct LspServer {
         if (!d) return "null";
         static const char* kindNames[] = {"fn", "type", "value", "param", "let", "field", "method", "case", "case"};
         std::string sig = std::string(kindNames[static_cast<int>(d->kind)]) + " " + d->name;
-        if (!d->type.name.empty()) sig += ": " + d->type.name;
+        if (!d->type.name.empty()) sig += ": " + declkey::strip(d->type.name); // P43 D15: the key stays inside the model
         std::string md = "```polyglot\n" + sig + "\n```";
         return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + json::quote(md) + "}}";
     }

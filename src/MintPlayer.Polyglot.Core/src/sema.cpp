@@ -1,4 +1,5 @@
 #include "mintplayer/polyglot/sema.hpp"
+#include "mintplayer/polyglot/declkey.hpp"
 #include "mintplayer/polyglot/flow.hpp"
 
 #include <algorithm>
@@ -393,7 +394,9 @@ static std::string mangleTypeSpelling(const TypeRef& t) {
     } else {
         const std::string& n = t.name.empty() ? std::string("x") : t.name;
         for (char c : n) s += c == '_' ? std::string("$u") : std::string(1, c);
-        if (s.size() >= 6 && s.compare(s.size() - 6, 6, "OrNull") == 0) s += "$n";
+        // P43 D15: a declaration key rides along (the output strips it), so ask the printed spelling.
+        const std::string shown = declkey::strip(s);
+        if (shown.size() >= 6 && shown.compare(shown.size() - 6, 6, "OrNull") == 0) s += "$n";
         if (!t.args.empty()) s += "$of$" + list(t.args) + "$end";
     }
     if (t.nullable) s += "OrNull"; // review r5 #13: `f(string)` and `f(string?)` get distinct names
@@ -1143,8 +1146,8 @@ private:
         if (!model_) return -1;
         SymbolDef d;
         d.kind = kind;
-        d.name = name;
-        d.nameSpan = {namePos, static_cast<int>(name.size())};
+        d.name = declkey::strip(name); // P43 D15: the model shows source names; `type`/`owner` keep the keys (identity)
+        d.nameSpan = {namePos, static_cast<int>(d.name.size())};
         d.type = type;
         d.external = external;
         d.owner = owner;
@@ -1154,7 +1157,7 @@ private:
     }
     void recordRef(SourcePos pos, const std::string& name, int defId) {
         if (!model_ || !recordModel_ || defId < 0) return;
-        model_->refs.push_back({{pos, static_cast<int>(name.size())}, defId});
+        model_->refs.push_back({{pos, static_cast<int>(declkey::strip(name).size())}, defId});
     }
 
     // Register a file-local nominal type + its members as definitions (so a construction / member access
@@ -1442,16 +1445,14 @@ private:
     // fn parse … }`) is a MEMBER CARRIER, not a shadow — the scalar type stays authoritative, so the name
     // is not registered as a declared type; only its binding members matter (lower reads them by name).
     void declareType(const std::string& name, SourcePos pos, bool externOnBuiltin = false) {
-        if (isBuiltinType(name)) {
+        if (isBuiltinType(declkey::strip(name))) {
             if (!externOnBuiltin) diags_.error(pos, "'" + name + "' shadows a builtin type");
             return;
         }
-        // P42: the merged closure shares one namespace (SPEC §11), std modules a std module imports included
-        // (`std.io` links `std.binary` for `readBytes`), so say why a name the user never imported is taken.
+        // P43 D15: a user declaration's name is its key, so a duplicate here is two declarations in ONE module (two
+        // modules' same-named types are different keys); std modules still share one namespace among themselves.
         if (!typeNames_.insert(name).second)
-            diags_.error(pos, "duplicate type '" + name + "' — the modules of one closure share one namespace, "
-                              "including the std modules another std module links (std.io links std.binary); "
-                              "rename one (SPEC §11)");
+            diags_.error(pos, "duplicate type '" + name + "'" + (declkey::isKey(name) ? " in this module" : ""));
     }
     void collectTypeNames(const CompilationUnit& u) {
         for (const auto& d : u.records)    { declareType(d.name, d.pos); recordNames_.insert(d.name); refTypeNames_.insert(d.name); }
@@ -1796,7 +1797,11 @@ private:
             sig.prelude = fn.originModule == "<prelude>";
             auto& set = fns_[fn.name];
             for (const auto& existing : set)
-                if (sameParamList(existing.params, sig.params)) {
+                // P43 D15: across modules, two same-signature functions conflict only where one module sees both
+                // (each module's overload set is what it sees); a one-namespace target refuses the rest itself.
+                if (sameParamList(existing.params, sig.params) &&
+                    (existing.pos.fileId == fn.pos.fileId || !modules_ || !modules_->seenTogether ||
+                     modules_->seenTogether(existing.pos.fileId, fn.pos.fileId, fn.name))) {
                     // P40 review A8: name BOTH declarations — across modules the error's own position names
                     // only one file, and the other declaration was left to be guessed.
                     std::string other = "line " + std::to_string(existing.pos.line);
@@ -5034,6 +5039,17 @@ private:
     }
 
     TypeRef checkName(Expr& e) {
+        // P43 D15: the name pass (compiler.cpp ModuleNamer) decided, with its own scopes, whether this name is a local
+        // or a module declaration. Disagreeing with sema's scopes would read the wrong binding, so it is loud.
+        if (declkey::isKey(e.text)) {
+            if (lookup(declkey::strip(e.text)))
+                diags_.error(e.pos, "internal error: the name pass resolved '" + e.text +
+                                        "' to a module declaration, but a local of that name is in scope here");
+        } else if (!lookup(e.text) && modules_ && modules_->keyOf) {
+            if (const std::string k = modules_->keyOf(e.pos.fileId, e.text, false); !k.empty())
+                diags_.error(e.pos, "internal error: the name pass left '" + e.text + "' unresolved, but this module "
+                                        "sees the module declaration '" + k + "'");
+        }
         if (const Local* l = lookup(e.text)) {
             recordRef(e.pos, e.text, l->defId);
             lookupMut(e.text)->reads++; // P40 review r3: CS0219 tracking
@@ -5073,8 +5089,12 @@ private:
         // P42 D22: a type name is not a value. It used to pass as Unknown and reach the targets verbatim — `(Color)4`
         // parsed as the statement `(Color)` plus a stray `4`, and emitted a bare `Color;` everywhere. (Static access
         // `Type.member` and construction `Type(…)` resolve the name before reaching here.)
-        if (typeNames_.count(e.text)) {
-            if (auto ec = enumAllCases_.find(e.text); ec != enumAllCases_.end())
+        // P43 D15: a type in value position keeps its source name (statics and functions come first), so find its key.
+        std::string typeName = e.text;
+        if (!typeNames_.count(typeName) && modules_ && modules_->keyOf)
+            if (std::string k = modules_->keyOf(e.pos.fileId, e.text, true); !k.empty()) typeName = std::move(k);
+        if (typeNames_.count(typeName)) {
+            if (auto ec = enumAllCases_.find(typeName); ec != enumAllCases_.end())
                 diags_.error(e.pos, "'" + e.text + "' is an enum type, not a value — name a case ('" + e.text + "." +
                                         (ec->second.empty() ? std::string("Case") : ec->second.front()) +
                                         "') or cast an integer ('(" + e.text + ")n')");
@@ -6872,6 +6892,15 @@ private:
         for (auto& arm : e.arms) {
             pushScope();
             declarePattern(arm.pattern, st);
+            // P43 D15: a bare arm name that is a case of the scrutinee's union (`None =>`) is that case. Which union is
+            // the scrutinee's only sema knows, so the name pass leaves the binding bare; here it takes the case's
+            // declaration key — after the arm's local is declared, so the arm reads exactly what it did before.
+            if (unionCases && arm.pattern.kind == PatKind::Binding && !arm.pattern.hasType)
+                for (const auto& c : *unionCases)
+                    if (c != arm.pattern.name && declkey::isKey(c) && declkey::strip(c) == arm.pattern.name) {
+                        arm.pattern.name = c;
+                        break;
+                    }
             if (arm.guard) requireBool(checkExpr(*arm.guard), arm.pattern.pos, "'match' guard");
             if (arm.bodyIsBlock) {
                 // §3.B: a match arm must be an EXPRESSION. Python/PHP lower `match` to an expression form

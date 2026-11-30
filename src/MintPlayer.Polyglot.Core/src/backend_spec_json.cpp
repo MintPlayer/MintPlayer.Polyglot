@@ -187,6 +187,15 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
         else
             r.errors.push_back("backend spec: 'localScoping' must be \"lexical\", \"noShadow\" or \"function\"");
     }
+    {
+        const json::Value& ng = doc["namespaceGranularity"]; // P43 D15
+        const std::string s = ng.kind == json::Value::Kind::String ? ng.asString() : std::string();
+        if (ng.kind == json::Value::Kind::Null || s == "closure") r.spec.namespaceGranularity = NamespaceGranularity::Closure;
+        else if (s == "directory") r.spec.namespaceGranularity = NamespaceGranularity::Directory;
+        else if (s == "file") r.spec.namespaceGranularity = NamespaceGranularity::File;
+        else
+            r.errors.push_back("backend spec: 'namespaceGranularity' must be \"file\", \"directory\" or \"closure\"");
+    }
     r.spec.expressionOnlyLambdas = doc["expressionOnlyLambdas"].asBool(false);
     r.spec.nativeCompoundAssign  = doc["nativeCompoundAssign"].asBool(false);
     r.spec.operandSnapshot       = doc["operandSnapshot"].asString();
@@ -596,6 +605,10 @@ std::string backendSpecToJson(const BackendSpec& spec) {
                (spec.localScoping == LocalScoping::NoShadow   ? "\"noShadow\""
                 : spec.localScoping == LocalScoping::Function ? "\"function\""
                                                               : "\"lexical\"") +
+           std::string(",\"namespaceGranularity\":") +
+               (spec.namespaceGranularity == NamespaceGranularity::File        ? "\"file\""
+                : spec.namespaceGranularity == NamespaceGranularity::Directory ? "\"directory\""
+                                                                               : "\"closure\"") +
            std::string(",\"expressionOnlyLambdas\":") + (spec.expressionOnlyLambdas ? "true" : "false") +
            std::string(",\"nativeCompoundAssign\":") + (spec.nativeCompoundAssign ? "true" : "false") +
            (spec.operandSnapshot.empty() ? std::string() : ",\"operandSnapshot\":" + json::quote(spec.operandSnapshot)) +

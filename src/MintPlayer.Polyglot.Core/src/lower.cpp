@@ -10,6 +10,7 @@
 
 #include "mintplayer/polyglot/backend.hpp"
 #include "mintplayer/polyglot/capture_analysis.hpp"
+#include "mintplayer/polyglot/declkey.hpp"
 #include "mintplayer/polyglot/hoist_block_lambdas.hpp"
 
 namespace mintplayer::polyglot {
@@ -2199,7 +2200,8 @@ struct ScopeLegalizer {
     std::unordered_set<std::string> moduleValues; // top-level `let`/`const` names an escaping binder may shadow
 
     void run(ir::Module& m) {
-        for (const auto& g : m.globals) moduleValues.insert(g.name);
+        // P43 D15: a module value's name is its declaration key; a local is printed beside its SOURCE name.
+        for (const auto& g : m.globals) moduleValues.insert(declkey::strip(g.name));
         for (auto& f : m.functions)  function(f);
         for (auto& f : m.extensions) function(f);
         for (auto& r : m.records) for (auto& mm : r.methods) method(mm);

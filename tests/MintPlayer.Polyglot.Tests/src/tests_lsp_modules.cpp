@@ -314,11 +314,15 @@ void run_lsp_modules() {
     rejects("extension fn i32.dup(): i32 => 1\nextension fn i32.dup(): i32 => 2\nfn main() {}\n",
             "P12: duplicate extension is rejected");
     {
-        // A type defined in both the entry and an imported module collides (no silent merge).
+        // A type defined in the entry AND imported from another module collides (no silent merge). P43 D15: the error
+        // is that the entry sees two declarations of `R` — two modules that each declare `R` are fine by themselves.
         MapModuleResolver r({{"m", "record R(x: i32)\n"}});
         EmitResult res = compile("import { R } from \"m\"\nrecord R(y: i32)\nfn main() {}\n", findTarget("csharp"), &r);
         bool dup = false;
-        for (const auto& d : res.diagnostics) if (has(d.message, "duplicate type")) dup = true;
+        for (const auto& d : res.diagnostics)
+            if (has(d.message, "'R' is declared in this module, and it is imported from") &&
+                has(d.message, "a module may see only one declaration of a name"))
+                dup = true;
         check(!res.ok && dup, "P12: a cross-module type collision is rejected");
     }
 

@@ -1557,7 +1557,7 @@ These clarify or bound features surfaced by the wave-2 coverage sweep (issues #3
   and matches a nullable parameter of its own type exactly, so `show(m)` with `m: string?` picks `show(string?)`,
   and a non-null argument still prefers `show(string)`.
 - **Namespace and renaming imports** are refused (#39e) — `import * as ns` and `{ a as b }`; import members
-  by their own name (`import { a, b } from "…"`). Modules merge into one flat namespace.
+  by their own name (`import { a, b } from "…"`). Names are module-scoped (§11, P43 D15).
 - **An unresolvable member on a concrete/primitive receiver** is refused, not emitted verbatim (#56a) —
   usually a missing `import`.
 
@@ -1618,11 +1618,23 @@ lists. A module's own imports do not leak to the modules importing it — `std.s
 `std.collections` for `split`'s `List<string>`, yet a caller that names `List` imports `std.collections`
 itself (using the returned list without naming its type needs no import). The `lib` prelude
 (`pgconfig.json` / `--lib`) is visible everywhere, and `std.core` (`Error`, `Option`, `Iterable`, …) always
-is. A name used without the import that makes it visible is a compile error naming the import to add. The
-merged closure still shares one namespace, so two modules of one closure may not declare the same name
-(a collision is an error, never a silent pick) — per-module namespaces are a later step. That includes the std
-modules other std modules link: `std.io` links `std.binary` (its `readBytes` returns `Bytes`), so a program that
-imports std.io cannot declare its own `Bytes`, `BinaryReader` or `BinaryWriter`. A bare import emits
+is. A name used without the import that makes it visible is a compile error naming the import to add.
+
+**Module-scoped names (P43 D15, issue #86).** Types, union cases and module values belong to their module: two
+modules may each declare `Shape`, and each module's references mean the declaration that module sees. **A module
+may see only one declaration of a name** — its own, an imported one, or a `std.core` / `lib` name every module
+sees — so declaring a name the module also imports, importing one name from two modules, or using a name that two
+whole-module imports both bring is a compile error, reported at that declaration, import or use (a collision is
+an error, never a silent pick). A local still shadows a module value of its name. Functions stay overload sets: a
+call considers the overloads its module sees, and two functions of one signature conflict only in a module that
+sees both. A std module that another std module links is not seen by a user module that does not import it
+(`std.io` links `std.binary`), so it does not take its names away from the program. Whether a target can print two
+declarations of one name is a target fact (manifest `namespaceGranularity`): every TypeScript and Python file is
+its own namespace, so each `Shape` lands in its module's file, and a file that would have to print two of them
+under one name (it declares one and imports another) is refused; C# and PHP put every module's types in one
+namespace and every module's functions and values in one class, so there two user declarations of one name, a
+user type named like a std type the program links, or two modules' functions of one signature are refused before
+anything is emitted, naming both modules (the directory = namespace layout, P43 slice 10, lifts that). A bare import emits
 real target imports for every name (TS `import { … }`, Python `from x import *`), so an extension-only module
 links. A target's imports are completed from what each file's **lowered** code references, not only from its
 source imports (P40 review r6): a record or extension default filled in at a call site in another module names the

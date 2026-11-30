@@ -59,6 +59,7 @@
     "falseLit": "false",
     "nullLit": "null",
     "localScoping": "lexical",
+    "namespaceGranularity": "file",
     "identifiers": {
       "reserved": [
         "_m",

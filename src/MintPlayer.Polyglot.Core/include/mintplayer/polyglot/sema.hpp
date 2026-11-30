@@ -24,6 +24,12 @@ namespace mintplayer::polyglot {
 struct ModuleVisibility {
     std::function<bool(int fromFile, int declFile, const std::string& name)> visible;
     std::function<std::string(int fileId)> describe;
+    // P43 D15: module-level names are declaration keys (declkey.hpp), assigned before sema. `keyOf` is the key of the
+    // user module value or union case (and with `types`, the user type) named `name` that module `fromFile` sees — ""
+    // for none — so sema can cross-check the name pass. `seenTogether` answers whether some module sees both
+    // declarations (in files a and b) of `name`: two same-signature functions conflict only there.
+    std::function<std::string(int fromFile, const std::string& name, bool types)> keyOf;
+    std::function<bool(int fileA, int fileB, const std::string& name)> seenTogether;
 };
 void check(CompilationUnit& unit, DiagnosticBag& diags,
            SemanticModel* model = nullptr, const SemanticRequest* req = nullptr,

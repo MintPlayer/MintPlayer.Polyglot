@@ -98,6 +98,7 @@ public:
     std::vector<std::string> typeOnlyImports() const override { return spec_.typeOnlyImports; }
     std::vector<std::string> unboundImports() const override { return spec_.unboundImports; }
     LocalScoping localScoping() const override { return spec_.localScoping; }
+    NamespaceGranularity namespaceGranularity() const override { return spec_.namespaceGranularity; }
     bool expressionOnlyLambdas() const override { return spec_.expressionOnlyLambdas; }
     bool nativeCompoundAssign() const override { return spec_.nativeCompoundAssign; }
     bool lateOperandReads() const override { return !spec_.operandSnapshot.empty(); }

@@ -5,6 +5,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "mintplayer/polyglot/declkey.hpp"
 #include "mintplayer/polyglot/unicode.hpp"
 
 // Declarative, per-target emission data — the "70% tabular" half of a backend, extracted from the
@@ -61,6 +62,14 @@ struct OriginMapping {
     // EmitterBase::line(); only where the result GOES differs.
     bool recordsOrigins() const { return style != Style::None; }
 };
+
+// P43 D15: where a target's generated names live — manifest `namespaceGranularity`. Polyglot scopes module-level names
+// per module, so two modules may each declare `Shape`; a target can print both only when they land in different
+// namespaces. "file" (TS, Python: every file is its own namespace, and a file that would print two of them is refused
+// as it is emitted), "directory" (C#/PHP's directory = namespace layout, slice 10) or "closure" (the default: every
+// module's types share one namespace, and every module's functions and values one class — two user declarations of
+// one name in a closure, or one beside a std type of that name, are refused before emitting).
+enum class NamespaceGranularity { File, Directory, Closure };
 
 // P43 D4: how a target scopes locals — manifest `localScoping`, which decides what the scope legalizer renames
 // (lower.cpp ScopeLegalizer). Polyglot scopes lexically: a nested binder may shadow an enclosing one, and a nested
@@ -142,6 +151,7 @@ struct BackendSpec {
     std::vector<std::string> typeOnlyImports;
     std::vector<std::string> unboundImports;
     LocalScoping localScoping = LocalScoping::Lexical; // P43 D4 (was the boolean forbidsShadowedLocals)
+    NamespaceGranularity namespaceGranularity = NamespaceGranularity::Closure; // P43 D15
     bool expressionOnlyLambdas = false; // lambdas are expression-only; block lambdas hoist to local fns
     // A native `a op= b` on a built-in scalar slot means exactly `a = a op b` as the Binary rule renders it
     // (same §3.C wrap, integer division, concatenation) — C#'s compound narrows back implicitly. Off (the
@@ -306,31 +316,45 @@ inline std::string specIdentKey(const BackendSpec& s, const std::string& n) {
     for (char& c : k) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return k;
 }
-inline std::string specIdent(const BackendSpec& s, const std::string& n) {
-    if (auto r = s.renames.find(n); r != s.renames.end()) return r->second;
-    if (s.keywords.count(specIdentKey(s, n)) == 0) return n;
-    if (s.escapeStrategy == "prefix") return s.escapeWith + n;
-    if (s.escapeStrategy == "suffix") return n + s.escapeWith;
-    return n;
+// P43 D15: a module-level name arrives as its declaration key (declkey.hpp). The spelling rules below judge the SOURCE
+// name, and the key rides along at the end — the finished output strips it, after checking that no file prints two
+// declarations under one name. A composite (a key inside a longer name) is never a keyword, so it passes as is.
+template <class F> std::string specKeyed(const std::string& n, F&& spell) {
+    if (!declkey::isKey(n)) return spell(n);
+    const std::size_t at = n.rfind(declkey::kOpen);
+    return spell(n.substr(0, at)) + n.substr(at);
+}
+inline std::string specIdent(const BackendSpec& s, const std::string& keyed) {
+    return specKeyed(keyed, [&](const std::string& n) -> std::string {
+        if (auto r = s.renames.find(n); r != s.renames.end()) return r->second;
+        if (s.keywords.count(specIdentKey(s, n)) == 0) return n;
+        if (s.escapeStrategy == "prefix") return s.escapeWith + n;
+        if (s.escapeStrategy == "suffix") return n + s.escapeWith;
+        return n;
+    });
 }
 
 // A TYPE name spelled for the target (a class/record/enum/interface declaration, a type reference, `new X`,
 // `X::m`): a keyword escapes as `specIdent` does, and so does a name in `classBuiltins` (PHP's builtin classes
 // live in the one class namespace) — only here, so a field, method, parameter or local of that spelling keeps it
 // (P40 review r5).
-inline std::string specIdentType(const BackendSpec& s, const std::string& n) {
-    if (s.classBuiltins.count(specIdentKey(s, n)) == 0 || s.renames.count(n)) return specIdent(s, n);
-    if (s.escapeStrategy == "prefix") return s.escapeWith + n;
-    if (s.escapeStrategy == "suffix") return n + s.escapeWith;
-    return n;
+inline std::string specIdentType(const BackendSpec& s, const std::string& keyed) {
+    return specKeyed(keyed, [&](const std::string& n) -> std::string {
+        if (s.classBuiltins.count(specIdentKey(s, n)) == 0 || s.renames.count(n)) return specIdent(s, n);
+        if (s.escapeStrategy == "prefix") return s.escapeWith + n;
+        if (s.escapeStrategy == "suffix") return n + s.escapeWith;
+        return n;
+    });
 }
 
 // A free-function name spelled for the target: a collision with a target builtin (PHP `explode`, …) takes
 // the disambiguating suffix; every other name passes through. Applied ONLY at function-declaration and
 // free-call position — never to params/fields/locals — so it is a no-op on targets with no `fnBuiltins`.
-inline std::string specIdentFn(const BackendSpec& s, const std::string& n) {
-    if (s.fnBuiltins.count(specIdentKey(s, n)) == 0) return n;
-    return n + s.fnBuiltinSuffix;
+inline std::string specIdentFn(const BackendSpec& s, const std::string& keyed) {
+    return specKeyed(keyed, [&](const std::string& n) -> std::string {
+        if (s.fnBuiltins.count(specIdentKey(s, n)) == 0) return n;
+        return n + s.fnBuiltinSuffix;
+    });
 }
 
 // Look up `key` in the spec's named table ("" when the table or key is absent).
@@ -427,7 +451,10 @@ inline std::string specCodepointEscape(const BackendSpec::LiteralContext& c, cha
 // goes through the code-point templates; everything else (printable ASCII, printable non-ASCII UTF-8)
 // passes through byte for byte. An undeclared context falls back to `string` (the loader refuses a rule
 // naming an undeclared one, so this is only reached by hand-built test specs).
-inline std::string specLiteral(const BackendSpec& s, const std::string& ctx, const std::string& text) {
+inline std::string specLiteral(const BackendSpec& s, const std::string& ctx, const std::string& raw) {
+    // P43 D15: a string the compiler built from a declaration's name (a record's printed form, a Meta query) holds its
+    // key. `\x01<digits>\xFF` cannot occur in a string the lexer accepts (\xFF is never valid UTF-8), so this is exact.
+    const std::string text = declkey::strip(raw);
     auto it = s.literals.find(ctx);
     if (it == s.literals.end()) it = s.literals.find("string");
     if (it == s.literals.end()) return text;

@@ -1,4 +1,5 @@
 #include "mintplayer/polyglot/emitter_base.hpp"
+#include "mintplayer/polyglot/declkey.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -672,7 +673,11 @@ bool boundTemplateIsAtomic(const BackendSpec& spec, const ir::Bound& b) {
 // The same lexical rule over any emitted text: `x`, `a.b(c)`, `(double)x`, `\strlen($x)` are primary; `-y`,
 // `a + b`, `new Foo()` are not (P40 review r4 #10 decides a cast operand's parentheses on its printed text).
 bool textIsPrimary(const std::string& t) {
-    auto isIdent = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$' || c == '\\'; };
+    // P43 D15: a declaration key's bytes (\x01 <digits> \xFF, declkey.hpp) are part of the name they ride on.
+    auto isIdent = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$' || c == '\\' || c == declkey::kOpen ||
+               c == declkey::kClose;
+    };
     if (t.empty()) return false;
     int depth = 0;
     for (std::size_t i = 0; i < t.size(); ++i) {
@@ -2412,7 +2417,10 @@ static std::string stripAbsentNormalize(const BackendSpec& spec, const std::stri
     // P40 review r3: the wrapper's parentheses also grouped the body. A body that is not a primary expression
     // (an `extern` template `(c ? $0.a : $0.b ?? null)`) keeps a pair — bare, `c ? x.a : x.b ?? 0` would bind
     // the fallback to the else arm only.
-    auto isIdent = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '$' || ch == '\\'; };
+    auto isIdent = [](char ch) {
+        return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '$' || ch == '\\' ||
+               ch == declkey::kOpen || ch == declkey::kClose; // P43 D15: a declaration key rides on the name
+    };
     depth = 0;
     for (std::size_t i = 0; i < body.size(); ++i) {
         const char c = body[i];

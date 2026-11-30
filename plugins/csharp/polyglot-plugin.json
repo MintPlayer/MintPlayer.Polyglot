@@ -150,6 +150,7 @@
     "constArrayClose": "}",
     "linksWithoutImports": true,
     "localScoping": "noShadow",
+    "namespaceGranularity": "closure",
     "nativeCompoundAssign": true,
     "nativeCoalesceAssign": true,
     "assignmentOrder": "targetFirst",

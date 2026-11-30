@@ -157,12 +157,13 @@ one semantically correct answer each.
 - This is the PR's largest single change (L–XL).
 - **As decided after S7 (maintainer, 2026-11-30: "the semantically correct, robust solution" — identity everywhere).**
   - **Identity is a declaration key.** Every user declaration (types, union cases, module values; functions and
-    extensions see below) carries the key `Name` + `\x01` + its file id + `\x02` as its internal name, in the
-    declaration and in every reference: `TypeRef`, every name field of the AST and IR, every table. Builtins, std and
-    core keep bare names (the compiler names them). So all 86 tables and every name comparison tell two same-named
-    declarations apart *by construction*: nothing has to remember to compare a separate module field, and a missed
-    spot cannot silently conflate two declarations. `\x01` sorts below every printable character, so orders keyed by
-    name are unchanged; neither byte can reach generated text from a literal (`unicode::mustEscape`).
+    extensions see below) carries the key `Name` + `\x01` + its file id + `\xFF` as its internal name
+    (`declkey.hpp`), in the declaration and in every reference: `TypeRef`, every name field of the AST and IR, every
+    table. Builtins, std and core keep bare names (the compiler names them). So all 86 tables and every name
+    comparison tell two same-named declarations apart *by construction*: nothing has to remember to compare a
+    separate module field, and a missed spot cannot silently conflate two declarations. `\x01` sorts below every
+    printable character, so orders keyed by name are unchanged; `\xFF` never occurs in valid UTF-8, so
+    `\x01<digits>\xFF` cannot occur in a source identifier or a string the lexer accepts, which makes stripping exact.
   - **A pre-sema resolver** (after linking) assigns the keys and rewrites each reference to the key of the one
     declaration its module sees (the D16 `scopeVisible` rule), walking scopes lexically so a local that shadows a
     module value is left alone. Two visible declarations is the D15 error; one declared but not imported is the D16
@@ -170,13 +171,25 @@ one semantically correct answer each.
   - **Functions and extensions** stay overload sets by bare name, filtered by the caller's visibility (P40 A8); the
     chosen declaration's identity (name + file) keys their tables, and two same-signature declarations are an error
     only for a module that sees both.
-  - **Source names return at the boundaries only:** the template engine's value read (so `ident`, `identType` and
-    `identFn` escape the source name), diagnostics, and the LSP model. Finished output is asserted free of key
-    bytes — a leak is an internal error, never silently stripped. Checks on literal names (`main`, reserved and
-    forbidden identifiers, refused class names) compare the source name.
-  - **Name scopes per target** (a manifest fact): TS and Python name things per file, so an output file that would
-    print two declarations under one source name is refused; C# and PHP name things per namespace, which is the
-    whole closure until slice 10's layout, so two user types of one source name are refused there until then.
+  - **Source names return at the boundaries only:** each finished output file (`finishEmit`), diagnostics
+    (`DiagnosticBag`) and the LSP model. A key rides through the emitter to the finished text, so the last step can
+    still tell declarations apart: a file that prints two different declarations — or a user one and an imported std
+    one — under one spelling is refused there, naming both modules. The spelling rules see the source name: `ident`,
+    `identType`, `identFn` (`specIdent*`) peel the key, escape the name and put the key back; `specLiteral` strips
+    keys from a string built from a declaration name (a record's printed form, a `Meta` query). A key byte left
+    after stripping means a rule mangled a key: an internal error, never a silent spelling. Checks on literal names
+    (`main`, reserved and forbidden identifiers, refused class names, runtime globals) compare the source name.
+    (Stripping at the template engine's value read, as first sketched, would have lost exactly the identity the
+    per-file clash check needs.)
+  - **Sema re-checks the resolver** at every plain name (`checkName`): a key where sema finds a local, or a bare name
+    where the module sees a user value or case, is an internal error. A bare arm name that is a case of the
+    scrutinee's union (`None =>`) is keyed by sema, the only pass that knows the scrutinee.
+  - **Name scopes per target** (manifest `namespaceGranularity`): `"file"` — TS and Python name things per file, so
+    an output file that would print two declarations under one source name is refused (`finishEmit`);
+    `"closure"` — C# and PHP put every module's types in one namespace and every module's functions and values in
+    one class until slice 10's layout (`"directory"`), so two user declarations of one source name, a user type
+    beside a std type of the closure, or two modules' same-signature functions are refused before emitting
+    (`checkReservedNames`).
 
 ### 3.6 C# and PHP output layout (D18, D12, D3) — #91, and D15 on the flat-namespace targets
 

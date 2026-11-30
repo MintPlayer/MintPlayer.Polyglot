@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <map>
 #include <mutex>
@@ -13,6 +14,7 @@
 #include "mintplayer/polyglot/ast.hpp"
 #include "mintplayer/polyglot/backend.hpp"
 #include "mintplayer/polyglot/capability.hpp"
+#include "mintplayer/polyglot/declkey.hpp"
 #include "mintplayer/polyglot/lexer.hpp"
 #include "mintplayer/polyglot/lower.hpp"
 #include "mintplayer/polyglot/parse_cache.hpp"
@@ -2160,6 +2162,7 @@ struct ScopeImport {
     std::string canon;               // the imported module's canonical id ("std.collections", a user path)
     std::string spec;                // the specifier as written (messages)
     std::vector<std::string> names;  // a selective group; empty = every name (a bare or std import)
+    SourcePos pos;                   // the import statement (P43 D15: two imports of one name are refused there)
 };
 struct ScopeRec {
     std::map<std::string, std::vector<ScopeImport>> edges; // importer canon ("" = the entry) -> its imports
@@ -2530,7 +2533,7 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
         // module) so the importer emits an import statement for it. std imports are the inlined prelude.
         if (!isStd && graph) (*graph)[selfPath].push_back({canon, imp.names, imp.isNamespace, imp.nsAlias});
         if (scope) { // D16: what THIS module imports, and under which names
-            ScopeImport si{canon, imp.path, {}};
+            ScopeImport si{canon, imp.path, {}, imp.pos};
             for (const auto& n : imp.names) si.names.push_back(n.name);
             scope->edges[selfPath].push_back(std::move(si));
             if (!isStd) scope->userModules.insert(canon);
@@ -2961,6 +2964,555 @@ struct MetaTableScan {
 
 } // namespace
 
+// P43 D15 (issue #86): module-scoped names by IDENTITY (declkey.hpp). Runs on the linked unit, before sema. Every user
+// declaration of a type, union case or module value takes its declaration key as its name; the import lists name keys;
+// and every reference a user module spells — a type, a name, a constructor pattern, an attribute — becomes the key of
+// the declaration that module sees, by the D16 rule (scopeVisible). From here on every table of sema, lowering and the
+// emitter tells two same-named declarations apart by construction; keys leave only through declkey::strip.
+//
+// Locals are tracked with sema's own scopes (a `let` after its initializer, `is` bindings in the `if` scope, …), so a
+// local that shadows a module value is left alone, and each position resolves in sema's order: a plain name finds a
+// local, then a module value or union case; a callee a local, then a type or case, then a function, then a value; the
+// left side of `X.m` a type before anything else. sema re-checks each decision (checkName, through keyOf): a key where
+// sema finds a local, or a bare name where the module sees a user value, is an internal error — never a silent pick.
+//
+// A module that sees two declarations of one name is the D15 error: at its own declaration (another one is imported,
+// or is a core/lib name every module sees), at a second import of the name, or at a use two whole-module imports make
+// ambiguous. Functions stay overload sets by name (sema filters them by the same visibility).
+class ModuleNamer {
+public:
+    ModuleNamer(CompilationUnit& u, ScopeRec& rec, ImportGraph* graph, int coreFile, const std::set<std::string>& ambient,
+                const SourceMap& src, DiagnosticBag& diags)
+        : unit_(u), rec_(rec), graph_(graph), coreFile_(coreFile), ambient_(ambient), src_(src), diags_(diags),
+          canonOf_(canonsOf(src)) {}
+
+    void run() {
+        index();
+        keyDeclarations();
+        keyImports();
+        checkDeclarations();
+        checkImports();
+        walkAll();
+    }
+
+    // sema's cross-check: the key of the user module value or union case (and, with `types`, the user type) named
+    // `name` that the module of `fromFile` sees; "" when it sees none, or for std code (std names stay bare).
+    std::string keyOf(int fromFile, const std::string& name, bool types) const {
+        if (!isUser(fromFile)) return {};
+        auto it = byName_.find(name);
+        if (it == byName_.end()) return {};
+        for (const auto& d : it->second)
+            if (d.user && (types || d.space != Space::Type) && visibleFrom(fromFile, d)) return d.key;
+        return {};
+    }
+
+private:
+    enum class Space { Type, Case, Value };
+    struct Decl {
+        std::string key; // the declaration key (a user declaration) or the bare name (std, core)
+        int file = 0;
+        Space space = Space::Type;
+        SourcePos pos;
+        bool user = false;
+    };
+
+    CompilationUnit& unit_;
+    ScopeRec& rec_;
+    ImportGraph* graph_;
+    int coreFile_;
+    const std::set<std::string>& ambient_;
+    const SourceMap& src_;
+    DiagnosticBag& diags_;
+    std::map<int, std::string> canonOf_;
+    std::map<std::string, std::vector<Decl>> byName_; // source name -> every non-function declaration of it
+    std::unordered_set<std::string> fnNames_;          // every function name of the closure (sema's fns_)
+    std::set<std::pair<int, std::string>> reported_;   // (module file, source name): one D15 error each
+
+    std::vector<std::unordered_set<std::string>> frames_;   // local scopes, innermost last
+    std::vector<std::unordered_set<std::string>> generics_; // type parameters in scope
+    int file_ = 0;                                          // the user module being walked
+
+    static bool builtin(const std::string& n) {
+        static const std::set<std::string> b = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+                                                "bool", "string", "char", "unit"};
+        return b.count(n) != 0;
+    }
+    bool isUser(int fid) const {
+        auto c = canonOf_.find(fid);
+        return fid > 0 && c != canonOf_.end() && rec_.userModules.count(c->second) != 0;
+    }
+    bool visibleFrom(int from, const Decl& d) const {
+        std::string why;
+        return scopeVisible(rec_, coreFile_, ambient_, canonOf_, from, d.file, d.key, why);
+    }
+    std::string describe(int fid) const {
+        if (fid >= 1 && fid < static_cast<int>(src_.files.size()) && !src_.files[fid].empty()) return src_.files[fid];
+        auto c = canonOf_.find(fid);
+        return c == canonOf_.end() ? std::string("?") : c->second;
+    }
+    // How module `from` comes to see declaration `d` (for the D15 message).
+    std::string seenVia(const Decl& d) const {
+        if (d.file == coreFile_) return "std.core declares it for every module";
+        if (auto c = canonOf_.find(d.file); c != canonOf_.end() && ambient_.count(c->second))
+            return "the lib module '" + c->second + "' declares it for every module";
+        return "it is imported from '" + describe(d.file) + "'";
+    }
+
+    // ---- the declarations ----
+    bool keyedClass(const ClassDecl& d) const { return !(d.isExtern && builtin(d.name)); } // a builtin's member carrier
+    void index() {
+        auto add = [&](const std::string& n, int fid, SourcePos pos, Space sp) {
+            if (n.empty()) return;
+            Decl d;
+            d.file = fid;
+            d.user = isUser(fid);
+            d.key = d.user ? declkey::make(n, fid) : n;
+            d.space = sp;
+            d.pos = pos;
+            byName_[n].push_back(std::move(d));
+        };
+        for (const auto& d : unit_.records) add(d.name, d.pos.fileId, d.namePos.line ? d.namePos : d.pos, Space::Type);
+        for (const auto& d : unit_.classes)
+            if (keyedClass(d)) add(d.name, d.pos.fileId, d.namePos.line ? d.namePos : d.pos, Space::Type);
+        for (const auto& d : unit_.interfaces) add(d.name, d.pos.fileId, d.namePos.line ? d.namePos : d.pos, Space::Type);
+        for (const auto& d : unit_.enums) add(d.name, d.pos.fileId, d.namePos.line ? d.namePos : d.pos, Space::Type);
+        for (const auto& d : unit_.externAttrs) add(d.name, d.pos.fileId, d.namePos.line ? d.namePos : d.pos, Space::Type);
+        for (const auto& d : unit_.unions) {
+            add(d.name, d.pos.fileId, d.namePos.line ? d.namePos : d.pos, Space::Type);
+            for (const auto& c : d.cases) add(c.name, d.pos.fileId, c.pos.line ? c.pos : d.pos, Space::Case);
+        }
+        for (const auto& d : unit_.values) add(d.name, d.pos.fileId, d.namePos.line ? d.namePos : d.pos, Space::Value);
+        for (const auto& f : unit_.functions) fnNames_.insert(f.name);
+    }
+    void keyDeclarations() {
+        auto rekey = [&](std::string& n, int fid) {
+            if (!n.empty() && isUser(fid)) n = declkey::make(n, fid);
+        };
+        for (auto& d : unit_.records) rekey(d.name, d.pos.fileId);
+        for (auto& d : unit_.classes)
+            if (keyedClass(d)) rekey(d.name, d.pos.fileId);
+        for (auto& d : unit_.interfaces) rekey(d.name, d.pos.fileId);
+        for (auto& d : unit_.enums) rekey(d.name, d.pos.fileId);
+        for (auto& d : unit_.externAttrs) rekey(d.name, d.pos.fileId);
+        for (auto& d : unit_.unions) {
+            for (auto& c : d.cases) rekey(c.name, d.pos.fileId);
+            rekey(d.name, d.pos.fileId);
+        }
+        for (auto& d : unit_.values) rekey(d.name, d.pos.fileId);
+    }
+    // The key of the type, case or value module `fid` declares as `n`; `n` itself for a function, a std name or none.
+    std::string keyIn(int fid, const std::string& n) const {
+        auto it = byName_.find(n);
+        if (it != byName_.end())
+            for (const auto& d : it->second)
+                if (d.file == fid && d.user) return d.key;
+        return n;
+    }
+    bool declaresIn(int fid, const std::string& keyOrName) const { // a type, case or value (not a function)?
+        if (declkey::isKey(keyOrName)) return true;
+        auto it = byName_.find(keyOrName);
+        if (it != byName_.end())
+            for (const auto& d : it->second)
+                if (d.file == fid) return true;
+        return false;
+    }
+    void keyImports() {
+        for (auto& [importer, imps] : rec_.edges)
+            for (auto& imp : imps)
+                if (auto f = rec_.fileOf.find(imp.canon); f != rec_.fileOf.end())
+                    for (auto& n : imp.names) n = keyIn(f->second, n);
+        if (graph_)
+            for (auto& [importer, edges] : *graph_)
+                for (auto& ri : edges)
+                    if (auto f = rec_.fileOf.find(ri.fromCanon); f != rec_.fileOf.end())
+                        for (auto& n : ri.names) n.name = keyIn(f->second, n.name);
+    }
+    // D15 at a declaration: its module also sees another declaration of the name (imported, core or lib).
+    void checkDeclarations() {
+        for (const auto& [name, decls] : byName_)
+            for (const auto& d : decls) {
+                if (!d.user) continue;
+                for (const auto& o : decls) {
+                    if (o.file == d.file || !visibleFrom(d.file, o)) continue;
+                    if (reported_.insert({d.file, name}).second)
+                        diags_.error(d.pos, "'" + name + "' is declared in this module, and " + seenVia(o) +
+                                                " — a module may see only one declaration of a name; rename one" +
+                                                (o.user ? " or do not import the other" : ""));
+                    break;
+                }
+            }
+    }
+    // D15 at an import: a second import statement brings another declaration of a name the module already imports.
+    void checkImports() {
+        for (const auto& [importer, imps] : rec_.edges) {
+            if (!rec_.userModules.count(importer)) continue;
+            auto self = rec_.fileOf.find(importer);
+            const int selfFile = importer.empty() ? 1 : (self == rec_.fileOf.end() ? 0 : self->second);
+            std::map<std::string, std::pair<std::string, const ScopeImport*>> first; // source name -> (key, import)
+            for (const auto& imp : imps) {
+                auto f = rec_.fileOf.find(imp.canon);
+                if (f == rec_.fileOf.end()) continue;
+                for (const auto& k : imp.names) {
+                    if (!declaresIn(f->second, k)) continue; // a function: overload sets merge
+                    const std::string n = declkey::strip(k);
+                    auto [it, fresh] = first.emplace(n, std::make_pair(k, &imp));
+                    if (!fresh && it->second.first != k && reported_.insert({selfFile, n}).second)
+                        diags_.error(imp.pos, "'" + n + "' is imported from both '" + it->second.second->spec + "' and '" +
+                                                  imp.spec + "' — a module may see only one declaration of a name; import "
+                                                  "it from one of them");
+                }
+            }
+        }
+    }
+
+    // ---- the references ----
+    void push() { frames_.emplace_back(); }
+    void pop() { frames_.pop_back(); }
+    void declare(const std::string& n) {
+        if (!frames_.empty() && !n.empty()) frames_.back().insert(n);
+    }
+    bool local(const std::string& n) const {
+        for (auto it = frames_.rbegin(); it != frames_.rend(); ++it)
+            if (it->count(n)) return true;
+        return false;
+    }
+    bool generic(const std::string& n) const {
+        for (auto it = generics_.rbegin(); it != generics_.rend(); ++it)
+            if (it->count(n)) return true;
+        return false;
+    }
+    void pushGenerics(std::vector<GenericParam>& gs) {
+        std::unordered_set<std::string> names;
+        for (const auto& g : gs) names.insert(g.name);
+        generics_.push_back(std::move(names));
+        for (auto& g : gs)
+            for (auto& b : g.bounds) type(b);
+    }
+
+    // The declaration a name in `spaces` denotes for the current module: the one it sees (two is the D15 error, the
+    // module's own preferred), else — when `invisibleOk` — the only one there is (the scope pass then reports the
+    // missing import, D16). nullopt when no declaration of those spaces carries the name.
+    std::optional<std::string> pick(const std::string& n, SourcePos pos, std::initializer_list<Space> spaces,
+                                    bool invisibleOk) {
+        auto it = byName_.find(n);
+        if (it == byName_.end()) return std::nullopt;
+        std::vector<const Decl*> seen;
+        const Decl* firstAny = nullptr;
+        for (const auto& d : it->second) {
+            if (std::find(spaces.begin(), spaces.end(), d.space) == spaces.end()) continue;
+            if (!firstAny) firstAny = &d;
+            if (visibleFrom(file_, d)) seen.push_back(&d);
+        }
+        // Within one module the spaces resolve in sema's order (the first listed wins: a value before a case).
+        auto best = [&](int file) -> const Decl* {
+            for (Space sp : spaces)
+                for (const Decl* d : seen)
+                    if (d->file == file && d->space == sp) return d;
+            return nullptr;
+        };
+        std::set<int> files;
+        for (const Decl* d : seen) files.insert(d->file);
+        if (files.size() > 1) {
+            if (reported_.insert({file_, n}).second) {
+                std::string list;
+                for (int f : files) list += (list.empty() ? "" : " and ") + std::string("'") + describe(f) + "'";
+                diags_.error(pos, "'" + n + "' is ambiguous here: this module sees its declarations in " + list +
+                                      " — a module may see only one declaration of a name; import it by name from one "
+                                      "module only");
+            }
+            const Decl* own = best(file_);
+            return (own ? own : best(seen.front()->file))->key;
+        }
+        if (!seen.empty()) return best(seen.front()->file)->key;
+        if (invisibleOk && firstAny) return firstAny->key;
+        return std::nullopt;
+    }
+
+    void type(TypeRef& t) {
+        if (t.kind == TypeRef::Kind::Named && !t.name.empty() && !generic(t.name) && !builtin(t.name))
+            if (auto k = pick(t.name, t.pos, {Space::Type, Space::Case}, true)) t.name = *k;
+        for (auto& a : t.args) type(a);
+        for (auto& r : t.ret) type(r);
+    }
+    void attrs(std::vector<AttrUse>& as) {
+        for (auto& a : as) {
+            if (auto k = pick(a.name, a.pos, {Space::Type}, true)) a.name = *k;
+            for (auto& g : a.args) expr(g.value);
+        }
+    }
+    void params(std::vector<Param>& ps) { // declared in the current frame, each after its own type and default
+        for (auto& p : ps) {
+            type(p.type);
+            attrs(p.attributes);
+            expr(p.defaultValue);
+            declare(p.name);
+        }
+    }
+
+    // A name in value position (sema's checkName): a local, then a module value or union case. A type there is left
+    // bare — sema tries the enclosing class's statics and the functions first, and asks keyOf for its message.
+    void valueName(Expr& e) {
+        if (local(e.text)) return;
+        if (auto k = pick(e.text, e.pos, {Space::Value, Space::Case}, !fnNames_.count(e.text))) e.text = *k;
+    }
+    // A callee name (sema's checkCall): a local, then a type or union case, then a function, then a module value.
+    void calleeName(Expr& e) {
+        if (local(e.text)) return;
+        const bool fn = fnNames_.count(e.text) != 0;
+        if (auto k = pick(e.text, e.pos, {Space::Type, Space::Case}, !fn)) { e.text = *k; return; }
+        if (fn) return;
+        if (auto k = pick(e.text, e.pos, {Space::Value}, true)) e.text = *k;
+    }
+    // The left side of `X.m` (sema's checkMember): an enum or another type first — even over a local — else a value.
+    void memberLhs(Expr& e) {
+        if (auto k = pick(e.text, e.pos, {Space::Type}, !local(e.text) && !fnNames_.count(e.text))) { e.text = *k; return; }
+        valueName(e);
+    }
+
+    void pattern(Pattern& p) {
+        switch (p.kind) {
+            case PatKind::Binding:
+                if (p.hasType) type(p.type);
+                declare(p.name);
+                break;
+            case PatKind::Ctor:
+                if (auto k = pick(p.name, p.pos, {Space::Case}, true)) p.name = *k;
+                for (auto& s : p.sub) pattern(s);
+                break;
+            case PatKind::Tuple:
+                for (auto& s : p.sub) pattern(s);
+                break;
+            case PatKind::Literal:
+                expr(p.literal);
+                break;
+            default: break;
+        }
+    }
+
+    void expr(ExprPtr& p) {
+        if (p) expr(*p);
+    }
+    void expr(Expr& e) {
+        type(e.type); // a lambda body's annotated result type rides on the body expression
+        for (auto& ta : e.typeArgs) type(ta);
+        if (e.kind == ExprKind::Cast || e.kind == ExprKind::Is || e.kind == ExprKind::As) type(e.castType);
+        switch (e.kind) {
+            case ExprKind::Name: valueName(e); return;
+            case ExprKind::Call:
+                if (e.lhs && e.lhs->kind == ExprKind::Name) {
+                    type(e.lhs->type);
+                    calleeName(*e.lhs);
+                } else {
+                    expr(e.lhs);
+                }
+                expr(e.rhs);
+                expr(e.extra);
+                for (auto& a : e.args) expr(a);
+                for (auto& f : e.fields) expr(f.value);
+                return;
+            case ExprKind::Member:
+                if (e.lhs && e.lhs->kind == ExprKind::Name) {
+                    type(e.lhs->type);
+                    memberLhs(*e.lhs);
+                } else {
+                    expr(e.lhs);
+                }
+                for (auto& a : e.args) expr(a);
+                return;
+            case ExprKind::Lambda:
+                push();
+                params(e.params);
+                expr(e.lhs);
+                for (auto& s : e.block) stmt(s);
+                pop();
+                return;
+            case ExprKind::Match:
+                expr(e.lhs);
+                for (auto& arm : e.arms) {
+                    push();
+                    pattern(arm.pattern);
+                    expr(arm.guard);
+                    expr(arm.body);
+                    block(arm.block);
+                    pop();
+                }
+                return;
+            case ExprKind::Is:
+                expr(e.lhs);
+                declare(e.text); // on an `if` condition's `&&` spine: the `if` scope (sema refuses it elsewhere)
+                return;
+            default: break;
+        }
+        expr(e.lhs);
+        expr(e.rhs);
+        expr(e.extra);
+        for (auto& a : e.args) expr(a);
+        for (auto& f : e.fields) expr(f.value);
+        block(e.block);
+    }
+
+    void stmt(StmtPtr& p) {
+        if (p) stmt(*p);
+    }
+    void stmts(std::vector<StmtPtr>& ss) {
+        for (auto& s : ss) stmt(s);
+    }
+    void block(std::vector<StmtPtr>& ss) {
+        if (ss.empty()) return;
+        push();
+        stmts(ss);
+        pop();
+    }
+    void stmt(Stmt& s) {
+        if (s.hasDeclType) type(s.declType);
+        switch (s.kind) {
+            case StmtKind::Let:
+                expr(s.value);
+                if (s.tupleNames.empty()) declare(s.name);
+                for (const auto& n : s.tupleNames) declare(n);
+                break;
+            case StmtKind::If:
+                push(); // the condition's `is` bindings and the then-branch share one scope (sema)
+                expr(s.value);
+                stmts(s.thenBody);
+                pop();
+                block(s.elseBody);
+                break;
+            case StmtKind::While:
+                expr(s.value);
+                block(s.thenBody);
+                break;
+            case StmtKind::For:
+                expr(s.value);
+                push();
+                pattern(s.forBinding);
+                stmts(s.thenBody);
+                pop();
+                break;
+            case StmtKind::Use:
+                expr(s.value);
+                push();
+                declare(s.name);
+                stmts(s.thenBody);
+                pop();
+                break;
+            case StmtKind::Try:
+                block(s.thenBody);
+                for (auto& c : s.catches) {
+                    push();
+                    type(c.type);
+                    declare(c.name);
+                    expr(c.guard);
+                    stmts(c.body);
+                    pop();
+                }
+                block(s.finallyBody);
+                break;
+            default: // Assign, ExprStmt, Return, Throw, Yield, Break, Continue
+                expr(s.target);
+                expr(s.value);
+                break;
+        }
+    }
+
+    void members(std::vector<Member>& ms) {
+        for (auto& m : ms) {
+            pushGenerics(m.generics);
+            type(m.type);
+            type(m.returnType);
+            attrs(m.attributes);
+            push();
+            params(m.params);
+            expr(m.init);
+            stmts(m.body);
+            expr(m.exprBody);
+            pop();
+            if (m.hasSetter) {
+                push();
+                declare(m.setterParam);
+                stmts(m.setterBody);
+                pop();
+            }
+            generics_.pop_back();
+        }
+    }
+    bool enter(int fid) {
+        if (!isUser(fid)) return false;
+        file_ = fid;
+        frames_.clear();
+        generics_.clear();
+        return true;
+    }
+    void walkAll() {
+        for (auto& d : unit_.functions) {
+            if (!enter(d.pos.fileId)) continue;
+            pushGenerics(d.generics);
+            push();
+            params(d.params);
+            type(d.returnType);
+            attrs(d.attributes);
+            stmts(d.body);
+            pop();
+        }
+        for (auto& d : unit_.extensions) {
+            if (!enter(d.pos.fileId)) continue;
+            pushGenerics(d.generics);
+            type(d.receiver);
+            push();
+            params(d.params);
+            type(d.returnType);
+            stmts(d.body);
+            expr(d.exprBody);
+            pop();
+        }
+        for (auto& d : unit_.values) {
+            if (!enter(d.pos.fileId)) continue;
+            if (d.hasType) type(d.type);
+            push();
+            expr(d.init);
+            pop();
+        }
+        for (auto& d : unit_.records) {
+            if (!enter(d.pos.fileId)) continue;
+            pushGenerics(d.generics);
+            push();
+            params(d.fields);
+            pop();
+            for (auto& b : d.bases) type(b);
+            attrs(d.attributes);
+            members(d.members);
+        }
+        for (auto& d : unit_.classes) {
+            if (!enter(d.pos.fileId)) continue;
+            pushGenerics(d.generics);
+            for (auto& b : d.bases) type(b);
+            attrs(d.attributes);
+            members(d.members);
+        }
+        for (auto& d : unit_.interfaces) {
+            if (!enter(d.pos.fileId)) continue;
+            pushGenerics(d.generics);
+            for (auto& b : d.bases) type(b);
+            members(d.members);
+        }
+        for (auto& d : unit_.unions) {
+            if (!enter(d.pos.fileId)) continue;
+            pushGenerics(d.generics);
+            for (auto& c : d.cases) {
+                push();
+                params(c.params);
+                pop();
+            }
+        }
+        for (auto& d : unit_.externAttrs) {
+            if (!enter(d.pos.fileId)) continue;
+            push();
+            params(d.params);
+            pop();
+        }
+    }
+};
+
 // The embedded source of a first-party module by logical name (for the language server to serve std
 // definitions as read-only virtual documents). Empty when the name isn't a known embedded module.
 std::string embeddedModuleSource(const std::string& name) {
@@ -2999,6 +3551,15 @@ bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfi
         for (const auto& a : ambient)
             if (a.rfind("std.", 0) == 0) importedStd->insert(a);
     }
+    // P43 D15: module-scoped names — every user declaration and reference takes its declaration key (ModuleNamer).
+    // A D15 error does not stop here: every name still gets a key (an ambiguous one its module's own, else the first),
+    // so sema runs and the language server keeps its model while the user fixes the clash.
+    std::optional<ModuleNamer> namer;
+    if (src) {
+        PhaseTimer timer("names");
+        namer.emplace(unit, scope, graph, coreFile, ambient, *src, diags);
+        namer->run();
+    }
     // P40 review A8: sema resolves overloads against the calling module's D16 view (needs the file ids).
     ModuleVisibility vis;
     std::map<int, std::string> canonOf;
@@ -3007,6 +3568,17 @@ bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfi
         vis.visible = [&](int fromFile, int declFile, const std::string& name) {
             std::string why;
             return scopeVisible(scope, coreFile, ambient, canonOf, fromFile, declFile, name, why);
+        };
+        vis.keyOf = [&](int fromFile, const std::string& name, bool types) { return namer->keyOf(fromFile, name, types); };
+        vis.seenTogether = [&](int fileA, int fileB, const std::string& name) {
+            for (const auto& [fid, canon] : canonOf) {
+                if (!scope.userModules.count(canon)) continue;
+                std::string why;
+                if (scopeVisible(scope, coreFile, ambient, canonOf, fid, fileA, name, why) &&
+                    scopeVisible(scope, coreFile, ambient, canonOf, fid, fileB, name, why))
+                    return true;
+            }
+            return false;
         };
         vis.describe = [&](int fileId) {
             auto c = canonOf.find(fileId);
@@ -3473,6 +4045,70 @@ private:
     std::vector<std::size_t> enums_, unions_, records_, classes_, interfaces_, globals_, extensions_, functions_;
 };
 
+// P43 D15: the last step of every emitted file. Module-level names reach the emitter as declaration keys (declkey.hpp),
+// so the finished text still tells two same-named declarations apart; this is where the keys leave. A file that would
+// print two DIFFERENT declarations under one spelling — a target namespace holds one, and Polyglot never renames a
+// user declaration — is refused, naming both modules. A key byte that is left once the keys are stripped means a
+// rule mangled a key: an internal error, never a silent spelling.
+static bool emittedNameByte(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$' || c == declkey::kOpen ||
+           c == declkey::kClose;
+}
+// The bare (keyless: std, or a function) names a file's import lines bring in — finishEmit counts each as one more
+// declaration printed under its spelling. The lists are joined text (`a, b`, an overload's `f$i32 as f`).
+static std::set<std::string> bareImportedNames(const std::vector<ir::ModuleImport>& imports) {
+    std::set<std::string> out;
+    for (const auto& mi : imports)
+        for (const std::string* list : {&mi.names, &mi.allNames, &mi.typeNames})
+            for (std::size_t i = 0; i < list->size();) {
+                if (!emittedNameByte((*list)[i])) { ++i; continue; }
+                std::size_t j = i;
+                while (j < list->size() && emittedNameByte((*list)[j])) ++j;
+                const std::string tok = list->substr(i, j - i);
+                if (tok != "as" && !declkey::has(tok)) out.insert(tok);
+                i = j;
+            }
+    return out;
+}
+static std::string finishEmit(const std::string& code, const std::string& fileLabel, const SourceMap& sources,
+                              DiagnosticBag& diags, const std::set<std::string>* bareImports = nullptr) {
+    if (code.find(declkey::kOpen) == std::string::npos && code.find(declkey::kClose) == std::string::npos) return code;
+    std::map<std::string, std::set<std::string>> spellings; // printed spelling -> the declarations printed as it
+    for (std::size_t i = code.find(declkey::kOpen); i != std::string::npos; i = code.find(declkey::kOpen, i + 1)) {
+        const std::size_t n = declkey::infixAt(code, i);
+        if (!n) continue;
+        std::size_t from = i;
+        while (from > 0 && emittedNameByte(code[from - 1])) --from;
+        const std::string raw = code.substr(from, i + n - from);
+        spellings[declkey::strip(raw)].insert(raw);
+        i += n - 1;
+    }
+    // A std declaration (or a function) imported under the spelling of a user declaration this file prints.
+    if (bareImports)
+        for (const auto& b : *bareImports)
+            if (auto it = spellings.find(b); it != spellings.end()) it->second.insert(b);
+    auto moduleOf = [&](const std::string& raw) {
+        if (!declkey::has(raw)) return std::string("a module this file imports it from");
+        const int fid = declkey::fileOf(raw);
+        return fid >= 1 && fid < static_cast<int>(sources.files.size()) ? "'" + sources.files[fid] + "'"
+                                                                          : std::string("another module");
+    };
+    for (const auto& [shown, raws] : spellings) {
+        if (raws.size() < 2) continue;
+        const std::string& a = *raws.begin();
+        const std::string& b = *std::next(raws.begin());
+        diags.error(SourcePos{1, 1, declkey::fileOf(b)},
+                    fileLabel + " would print two different declarations as '" + shown + "' (declared in " + moduleOf(a) +
+                        " and in " + moduleOf(b) + "): one file of the target is one namespace, and Polyglot never "
+                        "renames a declaration; rename one, or keep them out of one file");
+    }
+    std::string out = declkey::strip(code);
+    if (out.find(declkey::kOpen) != std::string::npos || out.find(declkey::kClose) != std::string::npos)
+        diags.error(SourcePos{}, "internal error: " + fileLabel + " holds a malformed declaration key — a target rule "
+                                 "changed a name's key bytes; this is a Polyglot bug, please report it");
+    return out;
+}
+
 // The one compile pipeline. `sharedOnly` (P40 §0, the shared prelude's phase 2) emits ONLY the prelude,
 // pruned to the union reach handed in; `source` then just links the std modules that union came from.
 static EmitResult compileImpl(const std::string& source, const BackendHandle& target, ModuleResolver* resolver,
@@ -3627,13 +4263,14 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             // P38: collect per-line origins alongside the code. The host turns them into a sidecar — the
             // Core never learns where a file is routed, so it cannot compute map-relative paths itself.
             std::vector<std::array<int, 3>> origins;
-            result.code = target.backend()->emitWithOrigins(module, origins);
+            result.code = finishEmit(target.backend()->emitWithOrigins(module, origins), "the output file",
+                                     result.sources, diags);
             for (const auto& o : origins) result.origins.push_back(OriginRecord{o[0], o[1], o[2]});
         } else {
-            result.code = target.backend()->emit(module);
+            result.code = finishEmit(target.backend()->emit(module), "the output file", result.sources, diags);
         }
         result.diagnostics = diags.items(); // warnings reach the host on success too (P40 A1)
-        result.ok = true;
+        result.ok = !diags.hasErrors();     // P43 D15: finishEmit refuses a file that prints two declarations as one
         return result;
     }
 
@@ -3819,11 +4456,17 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
                                  target.backend()->linksWithoutImports(),
                                  target.backend()->crossDirImports(), outDirOf, allNamesByCanon,
                                  fnNamesByCanon, spelledRefs, unboundByCanon);
-        if (!lib.originInfo) return target.backend()->emit(m);
+        const std::string label =
+            importOrigin.empty() ? std::string("the entry module's output file")
+                                 : "output file '" + (baseByCanon.count(importOrigin) ? baseByCanon[importOrigin]
+                                                                                      : importOrigin) + "'";
+        const std::set<std::string> bareImports = bareImportedNames(m.imports);
+        if (!lib.originInfo) return finishEmit(target.backend()->emit(m), label, result.sources, diags, &bareImports);
         // P38: same as the single-file path, but each emitted FILE gets its own origin list — the caller
         // below stashes it on the matching ModuleFile.
         std::vector<std::array<int, 3>> origins;
-        std::string code = target.backend()->emitWithOrigins(m, origins);
+        std::string code =
+            finishEmit(target.backend()->emitWithOrigins(m, origins), label, result.sources, diags, &bareImports);
         lastOrigins.clear();
         for (const auto& o : origins) lastOrigins.push_back(OriginRecord{o[0], o[1], o[2]});
         return code;
@@ -3841,7 +4484,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         result.code = emitKeep({kPreludeOrigin}, kPreludeBasename, &unionReach);
         result.origins = lastOrigins;
         result.diagnostics = diags.items(); // warnings reach the host on success too (P40 A1)
-        result.ok = true;
+        result.ok = !diags.hasErrors();     // P43 D15 (finishEmit)
         return result;
     }
 
@@ -3888,7 +4531,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         result.modules.push_back(std::move(pf));
     }
     result.diagnostics = diags.items(); // warnings reach the host on success too (P40 A1)
-    result.ok = true;
+    result.ok = !diags.hasErrors();     // P43 D15: finishEmit refuses a file that prints two declarations as one
     return result;
 }
 

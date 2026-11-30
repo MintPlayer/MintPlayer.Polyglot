@@ -6,6 +6,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "mintplayer/polyglot/declkey.hpp"
 #include "mintplayer/polyglot/diagnostics.hpp"
 
 // The AST. Type annotations are syntactic `TypeRef`s (name + generic args / tuple / function + nullable);
@@ -495,10 +496,18 @@ inline std::string extensionKey(const TypeRef& receiver, const std::vector<Gener
 }
 inline std::string extensionKey(const ExtensionDecl& e) { return extensionKey(e.receiver, e.generics, e.name); }
 // The receiver part of a key as an identifier fragment: `List<i32>.sum` -> `List_i32`, `List.map` -> `List`.
+// P43 D15: a declaration key (declkey.hpp) inside the receiver is copied whole — the output strips it, and turning its
+// bytes into `_` would print the file id.
 inline std::string extensionKeyIdent(const std::string& key) {
     std::string recv = key.substr(0, key.rfind('.'));
     std::string out;
-    for (char ch : recv) {
+    for (std::size_t i = 0; i < recv.size(); ++i) {
+        if (const std::size_t n = declkey::infixAt(recv, i)) {
+            out.append(recv, i, n);
+            i += n - 1;
+            continue;
+        }
+        const char ch = recv[i];
         const bool word = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
         if (word) out += ch;
         else if (ch == '?') out += "_opt"; // `List<i32?>` stays apart from `List<i32>`

@@ -405,6 +405,88 @@ void slice7MembersThroughBounds() {
     check(meth && meth->name == "greet" && meth->nameSpan.start.line == 3, "P43 D10: go-to-def on `x.greet()` through T's bound");
 }
 
+// P43 D15: no declaration key (declkey.hpp) leaves the compiler — not in an emitted file, not in a diagnostic.
+bool keyFree(const EmitResult& r) {
+    auto clean = [](const std::string& s) { return s.find('\x01') == std::string::npos && s.find('\xFF') == std::string::npos; };
+    bool ok = clean(r.code);
+    for (const auto& m : r.modules) ok = ok && clean(m.code);
+    for (const auto& d : r.diagnostics) ok = ok && clean(d.message);
+    return ok;
+}
+bool anyErr(const EmitResult& r, const std::string& needle) {
+    for (const auto& d : r.diagnostics)
+        if (d.severity == Severity::Error && has(d.message, needle)) return true;
+    return false;
+}
+
+void slice8ModuleScopedNames() {
+    // #86 (D15): names are module-scoped — two modules may each declare `Shape` and `limit`, and each module's
+    // references mean its own declarations.
+    MapModuleResolver res({
+        {"./a", "record Shape(w: i32)\nlet limit: i32 = 5\nfn makeA(): Shape => Shape(limit)\nfn areaA(s: Shape): i32 => s.w\n"},
+        {"./b", "record Shape(r: i32)\nlet limit: i32 = 7\nfn makeB(): Shape => Shape(limit)\nfn areaB(s: Shape): i32 => s.r * 3\n"},
+    });
+    const char* entry = "import { makeA, areaA } from \"./a\"\nimport { makeB, areaB } from \"./b\"\n"
+                        "fn total(): i32 => areaA(makeA()) + areaB(makeB())\n";
+    for (const char* t : {"typescript", "python"}) {
+        EmitResult r = compile(entry, findTarget(t), &res, LibConfig{}, "main.pg");
+        check(r.ok && keyFree(r), "P43 D15: two modules each declaring Shape and limit compile on " + std::string(t) +
+                                      (r.ok ? "" : " (" + firstErr(r) + ")"));
+        const std::string a = moduleCode(r, "a"), b = moduleCode(r, "b");
+        check(has(a, "Shape") && has(a, "limit") && has(b, "Shape") && has(b, "limit") && has(b, "* 3"),
+              "P43 D15: each module prints its own Shape and limit on " + std::string(t));
+    }
+    // A target whose modules share one namespace refuses the clash before emitting, naming both modules.
+    for (const char* t : {"csharp", "php"}) {
+        EmitResult r = compile(entry, findTarget(t), &res, LibConfig{}, "main.pg");
+        check(!r.ok && anyErr(r, "type 'Shape' is declared in") && anyErr(r, "module value 'limit' is declared in") &&
+                  anyErr(r, "share one namespace") && keyFree(r),
+              "P43 D15: " + std::string(t) + " refuses two modules' Shape and limit (" + firstErr(r) + ")");
+    }
+
+    // D15 itself: a module may see only one declaration of a name.
+    EmitResult own = compile("import { Shape } from \"./a\"\nrecord Shape(x: i32)\nfn f(): i32 => 1\n",
+                             findTarget("typescript"), &res, LibConfig{}, "main.pg");
+    check(!own.ok && anyErr(own, "'Shape' is declared in this module, and it is imported from") && keyFree(own),
+          "P43 D15: a declaration beside an imported one of its name is refused (" + firstErr(own) + ")");
+    EmitResult twice = compile("import { Shape } from \"./a\"\nimport { Shape } from \"./b\"\nfn f(s: Shape): i32 => 1\n",
+                               findTarget("typescript"), &res, LibConfig{}, "main.pg");
+    check(!twice.ok && anyErr(twice, "'Shape' is imported from both './a' and './b'"),
+          "P43 D15: one name imported from two modules is refused at the second import (" + firstErr(twice) + ")");
+    EmitResult bare = compile("import \"./a\"\nimport \"./b\"\nfn f(s: Shape): i32 => 1\n", findTarget("typescript"), &res,
+                              LibConfig{}, "main.pg");
+    check(!bare.ok && anyErr(bare, "'Shape' is ambiguous here"),
+          "P43 D15: a name two whole-module imports both bring is refused where it is used (" + firstErr(bare) + ")");
+
+    // A local still shadows a module value of its name; the module value is read where no local is in scope.
+    const char* shadow = "let limit: i32 = 10\nfn f(): i32 {\n  let limit = 3\n  return limit\n}\nfn g(): i32 => limit + f()\n";
+    for (const char* t : {"csharp", "typescript", "python", "php"}) {
+        EmitResult r = compile(shadow, findTarget(t));
+        check(r.ok && keyFree(r), "P43 D15: a local shadowing a module value compiles on " + std::string(t) +
+                                      (r.ok ? "" : " (" + firstErr(r) + ")"));
+    }
+
+    // A bare arm name is a case of the scrutinee's union — its own module's, though another module has one too.
+    MapModuleResolver boxes({{"./box", "union Box {\n  Vacant\n  Held(n: i32)\n}\nfn boxed(): Box => Held(2)\n"
+                                       "fn unbox(b: Box): i32 => match b { Vacant => 0, Held(n) => n }\n"}});
+    const char* slots = "import { boxed, unbox } from \"./box\"\nunion Slot {\n  Vacant\n  Held(v: i32)\n}\n"
+                        "fn value(s: Slot): i32 => match s { Vacant => 0, Held(v) => v }\n"
+                        "fn both(): i32 => value(Held(1)) + unbox(boxed())\n";
+    for (const char* t : {"typescript", "python"}) {
+        EmitResult r = compile(slots, findTarget(t), &boxes, LibConfig{}, "main.pg");
+        check(r.ok && keyFree(r), "P43 D15: two modules' unions with the same case names compile on " + std::string(t) +
+                                      (r.ok ? "" : " (" + firstErr(r) + ")"));
+    }
+
+    // The language server shows source names: a definition's name and span carry no key.
+    AnalysisResult an = analyze("import { makeA } from \"./a\"\nrecord Shape(q: i32)\nfn f(): Shape => Shape(1)\n", &res,
+                                LibConfig{}, "main.pg");
+    const SymbolDef* def = an.model.definitionAt(3, 18);
+    check(an.diagnostics.empty() && def && def->name == "Shape" && def->nameSpan.length == 5 &&
+              def->nameSpan.start.line == 2,
+          "P43 D15: go-to-def on the entry's own Shape lands on its declaration, by its source name");
+}
+
 void slice13ParseCacheBounds() {
     // #86 (D14(a)): the language server bounds the process-wide parse cache — a deleted or closed file's entry is
     // evicted, and the cache is pruned to the modules the open documents still reach.
@@ -442,6 +524,8 @@ void run_p43() {
     slice6ReferenceTypeParams();
     // ---- Slice 7: members, operators and indexers through a bounded T (#94, D10) ---------------------------------
     slice7MembersThroughBounds();
+    // ---- Slice 8: module-scoped names by identity — declaration keys (#86, D15) ----------------------------------
+    slice8ModuleScopedNames();
     // ---- Slice 13: the LSP loop's parse-cache bounds (#86, D14(a)); the loop itself: tests/lsp/run-lsp.ps1 -------
     slice13ParseCacheBounds();
 }
