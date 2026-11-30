@@ -1,0 +1,18 @@
+// P43 #92: a cast to a named type over another cast. `(Flags)` followed by `(i32)` used to read as a call of
+// `Flags` with the argument `(i32)` ("undeclared name 'u16'"); C#'s rule makes it three casts. A function value
+// called through parentheses, `(twice)(4)`, stays a call.
+import "std.io"
+
+enum Flags { None = 0, First = 1, Second = 2 }
+
+let twice: (i32) => i32 = (x: i32) => x * 2
+
+fn chained(x: i16): Flags => (Flags)(i32)(u16)x
+
+fn main() {
+  print(chained(1i16) == Flags.First)
+  let raw = 2i16
+  let b = (Flags)(i32)(u16)raw
+  print(b == Flags.Second)
+  print((twice)(4))
+}

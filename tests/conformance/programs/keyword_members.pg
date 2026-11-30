@@ -1,0 +1,30 @@
+// P43 D6 (#92): a keyword is a valid name where nothing but a name can stand — after `.`, and as the name in a
+// member, field or enum-case declaration. Each target escapes it like any other name that collides with one of its
+// own keywords (Python `in_`, C# `@in`), consistently at the declaration and at every use.
+import "std.io"
+
+enum Mode { In, Out, open }
+
+class Door {
+  var open: bool = false
+  var in: i32 = 0
+  fn with(n: i32): i32 => this.in + n
+  fn use(): string => if this.open { "opened" } else { "closed" }
+}
+
+union Shape {
+  Circle(in: f64)
+}
+
+fn main() {
+  let d = Door()
+  d.open = true
+  d.in = 40
+  print(d.with(2))
+  print(d.use())
+  print(Mode.open == Mode.open)
+  let s = Circle(1.5)
+  match s {
+    Circle(r) => print(r)
+  }
+}

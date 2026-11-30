@@ -2122,8 +2122,8 @@ bool isStdModuleName(const std::string& name) { return stdModuleSource(name) != 
 struct ResolvedImport { std::string fromCanon; std::vector<ImportName> names; bool isNamespace = false; std::string nsAlias; };
 using ImportGraph = std::map<std::string, std::vector<ResolvedImport>>;
 
-void validateImportNames(const ImportDecl& imp, const CompilationUnit& mod, DiagnosticBag& diags) {
-    if (imp.names.empty()) return; // namespace / bare import: nothing to validate
+// The names a module exports: everything it declares at the top level.
+std::unordered_set<std::string> exportsOf(const CompilationUnit& mod) {
     std::unordered_set<std::string> exports;
     for (const auto& c : mod.classes)    exports.insert(c.name);
     for (const auto& r : mod.records)    exports.insert(r.name);
@@ -2135,6 +2135,11 @@ void validateImportNames(const ImportDecl& imp, const CompilationUnit& mod, Diag
     // P40 review r6: an extension is imported by its name too — the D16 scope check asks for exactly that
     // ("add it to `import { … }`"), and this list then refused the import ("has no export").
     for (const auto& x : mod.extensions) exports.insert(x.name);
+    return exports;
+}
+
+void validateImportNames(const ImportDecl& imp, const std::unordered_set<std::string>& exports, DiagnosticBag& diags) {
+    if (imp.names.empty()) return; // namespace / bare import: nothing to validate
     for (const auto& n : imp.names)
         if (!exports.count(n.name)) diags.error(imp.pos, "module '" + imp.path + "' has no export '" + n.name + "'");
 }
@@ -2155,6 +2160,9 @@ struct ScopeRec {
     std::map<std::string, std::vector<ScopeImport>> edges; // importer canon ("" = the entry) -> its imports
     std::map<std::string, int> fileOf;                      // canon -> source file id
     std::set<std::string> userModules;                      // canon of every non-std module ("" = the entry)
+    // P43 #98: each loaded module's exports, so a module imported again (a second statement, another importer)
+    // has its listed names validated too without parsing it again.
+    std::map<std::string, std::unordered_set<std::string>> exports;
 };
 
 // file id -> module canon (the SourceMap stores each module under its canon; id 1 is the entry, "").
@@ -2177,17 +2185,24 @@ static bool scopeVisible(const ScopeRec& rec, int coreFile, const std::set<std::
     const auto from = canonOf.find(fromFile);
     if (from == canonOf.end() || !rec.userModules.count(from->second)) return true; // std code: flat namespace
     auto ed = rec.edges.find(from->second);
-    if (ed != rec.edges.end())
+    if (ed != rec.edges.end()) {
+        // P43 #98: every import statement of this module counts — `import { a } from "./m"` followed later by
+        // `import { b } from "./m"` makes both visible. The first statement used to decide alone.
+        const ScopeImport* firstOfModule = nullptr;
         for (const auto& imp : ed->second) {
             auto f = rec.fileOf.find(imp.canon);
             if (f == rec.fileOf.end() || f->second != fid) continue;
             if (anyName || imp.names.empty() ||
                 std::find(imp.names.begin(), imp.names.end(), name) != imp.names.end())
                 return true;
-            why = "'" + name + "' is declared in '" + imp.spec + "' but not imported — add it to `import { … } from \"" +
-                  imp.spec + "\"`";
+            if (!firstOfModule) firstOfModule = &imp;
+        }
+        if (firstOfModule) {
+            why = "'" + name + "' is declared in '" + firstOfModule->spec + "' but not imported — add it to `import { … } from \"" +
+                  firstOfModule->spec + "\"`";
             return false;
         }
+    }
     auto c = canonOf.find(fid);
     const std::string where = c != canonOf.end() ? c->second : std::string("another module");
     why = "'" + name + "' is declared in module '" + where + "', which this module does not import — add `import \"" +
@@ -2515,7 +2530,13 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
             scope->edges[selfPath].push_back(std::move(si));
             if (!isStd) scope->userModules.insert(canon);
         }
-        if (!visited.insert(canon).second) continue; // already loaded (imported more than once)
+        if (!visited.insert(canon).second) { // already loaded (imported more than once)
+            // P43 #98: a second statement (or another importer) names exports too; validate them as well.
+            if (scope)
+                if (auto ex = scope->exports.find(canon); ex != scope->exports.end())
+                    validateImportNames(imp, ex->second, diags);
+            continue;
+        }
         if (!isStd) { // P42 R8: read only now — a module imported again was located, never re-read
             std::optional<std::string> text = resolver->read(canon);
             if (!text) { diags.error(imp.pos, "cannot read module '" + imp.path + "' (" + canon + ")"); continue; }
@@ -2527,7 +2548,11 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
         CompilationUnit mod; // P42 R8 (D16): parsed once per process, whichever closure reaches it first
         if (!parseCached(canon, source, fileId, diags, mod)) return;
 
-        validateImportNames(imp, mod, diags);
+        {
+            std::unordered_set<std::string> exports = exportsOf(mod);
+            validateImportNames(imp, exports, diags);
+            if (scope) scope->exports[canon] = std::move(exports);
+        }
         loadImports(root, mod, canon, resolver, diags, visited, stack, src, graph, scope); // dependencies first (post-order)
         mergeDecls(mod, root, isStd ? kPreludeOrigin : canon); // std -> inlined prelude; user module -> its canon
     }
@@ -3271,7 +3296,22 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
         for (const auto& n : ms->second) { if (!mi.names.empty()) mi.names += ", "; mi.names += n; }
         missing.erase(ms);
     };
+    // P43 #98: several import statements from one module merge into one target import (a name listed twice is
+    // listed once; a bare statement makes the merged import bare), so the output has one import per module.
+    std::vector<ResolvedImport> merged;
     for (const auto& ri : edges) {
+        auto m = std::find_if(merged.begin(), merged.end(), [&](const ResolvedImport& x) {
+            return x.fromCanon == ri.fromCanon && !x.isNamespace && !ri.isNamespace;
+        });
+        if (m == merged.end()) { merged.push_back(ri); continue; }
+        if (m->names.empty()) continue; // already bare: every name
+        if (ri.names.empty()) { m->names.clear(); continue; }
+        for (const auto& n : ri.names)
+            if (std::none_of(m->names.begin(), m->names.end(),
+                             [&](const ImportName& k) { return k.name == n.name && k.alias == n.alias; }))
+                m->names.push_back(n);
+    }
+    for (const auto& ri : merged) {
         auto b = baseByCanon.find(ri.fromCanon);
         if (b == baseByCanon.end()) continue; // imported module contributed no emitted decls
         ir::ModuleImport mi;

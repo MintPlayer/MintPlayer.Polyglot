@@ -1,0 +1,4 @@
+// P43 #98: imported from by three separate statements in entry.pg
+enum Kind { One = 0, Two = 1 }
+fn first(): Kind => Kind.One
+fn second(): Kind => Kind.Two

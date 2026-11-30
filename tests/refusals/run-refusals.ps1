@@ -250,6 +250,8 @@ $cases = [ordered]@{
     "typeparam_complement.pg"        = @("unary '~' on the type parameter 'T' has no form that is faithful on every target")
     "typeparam_compound.pg"          = @("'+=' on the type parameter 'T' has no form that is faithful on every target")
     "i53_bitwise.pg"                 = @("'&' is not supported on 'i53', a checked integer type", "cast to 'i64' or 'u64' for bit operations")
+    # --- P43 (issues #85–#99) ---
+    "reserved_word_param.pg"         = @("expected a parameter name, but 'actual' is a reserved word")
 }
 
 foreach ($fx in $cases.Keys) {

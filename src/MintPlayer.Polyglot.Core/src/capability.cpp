@@ -1,6 +1,7 @@
 #include "mintplayer/polyglot/capability.hpp"
 #include "mintplayer/polyglot/ir.hpp" // kPreludeOrigin
 
+#include <algorithm>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -352,7 +353,18 @@ namespace {
 // are never visited, by construction: this walks declaration sites, P19 §7's hard invariant).
 class NameCollector {
 public:
-    std::vector<std::pair<std::string, SourcePos>> names;
+    // P43 #99 (D5): what a declared name is. A Binding names something in a scope (a function, a value, a type, a
+    // parameter, a local) and can shadow a runtime global. A Member is always reached through its owner (`E.String`,
+    // `obj.Math`, a record field, a union case's field) and cannot. A union case name binds only on a target that
+    // emits the case as its own declaration (C#'s top-level record); one that lists `unionCase` in `unboundImports`
+    // builds cases inline (TS, Python), where the name binds nothing.
+    enum class Kind { Binding, Member, UnionCase };
+    struct Declared {
+        std::string name;
+        SourcePos pos;
+        Kind kind;
+    };
+    std::vector<Declared> names;
     // P40 B3: user (non-prelude) declarations and references spelled with a std-reserved prefix (`__pg`, the
     // std primitives; `_pg_`, the emitted std guards) — a language rule, independent of the target.
     std::vector<std::pair<std::string, SourcePos>> stdReserved;
@@ -373,21 +385,23 @@ public:
         for (const auto& e : u.enums) {
             prelude_ = ir::isPreludeOrigin(e.originModule);
             add(e.name, e.pos);
-            for (const auto& c : e.cases) add(c.name, e.pos);
+            // P43 #99: each case at its own position (a long enum's diagnostic pointed at the enum).
+            for (const auto& c : e.cases) add(c.name, c.pos.line ? c.pos : e.pos, Kind::Member);
         }
         for (const auto& un : u.unions) {
             prelude_ = ir::isPreludeOrigin(un.originModule);
             add(un.name, un.pos);
             for (const auto& c : un.cases) {
-                add(c.name, un.pos);
-                for (const auto& p : c.params) add(p.name, un.pos);
+                const SourcePos at = c.pos.line ? c.pos : un.pos;
+                add(c.name, at, Kind::UnionCase);
+                for (const auto& p : c.params) add(p.name, p.pos.line ? p.pos : at, Kind::Member);
             }
         }
         for (const auto& r : u.records) {
             prelude_ = ir::isPreludeOrigin(r.originModule);
             add(r.name, r.pos);
             if (!prelude_) classNames.push_back({r.name, r.namePos.line ? r.namePos : r.pos});
-            for (const auto& f : r.fields) add(f.name, r.pos);
+            for (const auto& f : r.fields) add(f.name, f.pos.line ? f.pos : r.pos, Kind::Member);
             members(r.members);
         }
         for (const auto& d : u.classes) {
@@ -415,9 +429,9 @@ public:
 private:
     bool prelude_ = false;
     static bool stdPrefixed(const std::string& n) { return n.rfind("__pg", 0) == 0 || n.rfind("_pg_", 0) == 0; }
-    void add(const std::string& n, SourcePos pos) {
+    void add(const std::string& n, SourcePos pos, Kind kind = Kind::Binding) {
         if (n.empty()) return;
-        names.push_back({n, pos});
+        names.push_back({n, pos, kind});
         if (!prelude_ && stdPrefixed(n)) stdReserved.push_back({n, pos});
         else if (!prelude_ && n.find("__") != std::string::npos) compilerReserved.push_back({n, pos});
     }
@@ -429,7 +443,7 @@ private:
     }
     void members(const std::vector<Member>& ms) {
         for (const auto& m : ms) {
-            if (m.kind != MemberKind::Constructor) add(m.name, m.namePos);
+            if (m.kind != MemberKind::Constructor) add(m.name, m.namePos, Kind::Member);
             params(m.params);
             for (const auto& s : m.body) stmt(s.get());
             expr(m.exprBody.get());
@@ -501,15 +515,20 @@ void checkReservedNames(const CompilationUnit& unit, const Backend& backend,
         if (auto it = backend.refusedClassNames().find(name); it != backend.refusedClassNames().end())
             diags.error(pos, "class name '" + name + "' is refused on target '" + backend.name() + "' — " + it->second +
                                  "; rename it or drop that target");
-    for (const auto& [name, pos] : nc.names) {
+    const std::vector<std::string> unbound = backend.unboundImports();
+    const bool casesBind = std::find(unbound.begin(), unbound.end(), "unionCase") == unbound.end();
+    for (const auto& [name, pos, kind] : nc.names) {
         for (const auto& r : backend.reservedIdentifiers())
             if (matchesReserved(r, name))
                 diags.error(pos, "identifier '" + name + "' is reserved by target '" + backend.name() +
                                      "' (its generated code uses it); rename it or drop that target");
-        for (const auto& g : backend.globalIdentifiers())
-            if (g == name)
-                diags.error(pos, "identifier '" + name + "' shadows a runtime global of target '" +
-                                     backend.name() + "'; rename it or drop that target");
+        // P43 #99 (D5): only a name that binds in a scope can shadow a runtime global.
+        const bool binds = kind == NameCollector::Kind::Binding || (kind == NameCollector::Kind::UnionCase && casesBind);
+        if (binds)
+            for (const auto& g : backend.globalIdentifiers())
+                if (g == name)
+                    diags.error(pos, "identifier '" + name + "' shadows a runtime global of target '" +
+                                         backend.name() + "'; rename it or drop that target");
         for (const auto& [tgt, fname] : forbidden)
             if ((tgt == "*" || tgt == backend.name()) && fname == name)
                 diags.error(pos, "identifier '" + name + "' is forbidden by pgconfig for target '" +

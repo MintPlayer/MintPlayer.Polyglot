@@ -59,6 +59,15 @@ Record the results in `spikes/README.md`, as P42 did.
 - 1 lands before 9, because both change `scopeVisible`.
 - 5 lands before 10, because both touch lower.cpp's binder handling.
 
+## Progress (kept current while building)
+
+| Slice | State | Settled while building |
+|---|---|---|
+| 0 | S1, S3, S4 done; S5–S7 open (read at their slices); S2 is slice 14's first cut | S1: the front end that every root repeats is 77–82 % of the 50-top build; **D14(c) proceeds** (spikes/README.md). S3: C# and PHP emit a shared module differently per root (`show` vs `show__string`), so D16 is required. |
+| 1 | code done | Re-importing an already-loaded module validates its names against an export set cached per canonical path (`ScopeRec::exports`), so the second statement gets "has no export" too. `buildImports` merges edges per module, so one target import is emitted; a bare statement makes the merged import bare. |
+| 2 | code done | `castAheadAt(k)` recurses only through a group that is itself a cast, so `(f)(x)` stays a call. Keywords as names go through one helper, `expectMemberName`, at the member, constant, method, field, enum-case, `.`-member and `with`-field sites. Union **case** names and every binding site stay reserved. All four `Member` rules already escape through `ident`; C# uses an `@` prefix, Python and PHP a `_` suffix, and TS needs none for property names. |
+| 3 | code done | `NameCollector` tags each name Binding / Member / UnionCase; a UnionCase binds only where `unboundImports` lacks `unionCase` (C#, PHP). The Python class-body nuance needs no rule: the class body holds only literal-initialized statics and `def`s, and the manifest qualifies its decorators (`@builtins.property`, `@builtins.staticmethod`), so no member can capture a global there. Record fields and enum/union cases are now reported at their own positions. |
+
 ## Acceptance-test matrix
 
 | Issue | Conformance (all four targets unless noted) | Unit / golden (`tests/MintPlayer.Polyglot.Tests/src`) | Refusals (`tests/refusals`) |
@@ -101,3 +110,5 @@ Record the results in `spikes/README.md`, as P42 did.
 | D9 | Reference-type bounds plus an explicit `T: class` marker; no blanket C# `class` constraint, because of possible future structs | delegated to the agent | 2026-11-30 |
 | D12 | `namespace` becomes target-wide; std files take the root namespace under D18's same-folder rule | grilled | 2026-11-30 |
 | D1–D5, D8, D10, D16, D17 | As written in PRD §2 | resolved by the agent (one semantically correct answer each) | 2026-11-30 |
+| D14 stop point | Passed: the repeated front end (link, sema, scope check, target checks) is 61–66 % without lower and 77–82 % with it; the dominant phase is sema run 50×, which only (c) removes. The shared front end covers all four phases | S1 on CI (spikes/README.md) | 2026-11-30 |
+| D16 | Confirmed required: S3 shows C# and PHP emit a shared module differently per root | S3 on CI | 2026-11-30 |
