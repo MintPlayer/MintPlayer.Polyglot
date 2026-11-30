@@ -22,3 +22,13 @@ min -= 1 threw: Arithmetic operation resulted in an overflow.
 2^52 *= 2 threw: Arithmetic operation resulted in an overflow.
 1 / (f64)(-4 % 2) = Infinity
 1 / (f64)-0 = Infinity
+w.seed += 1 = 9007199254740991
+w.seed += 1 again threw: Arithmetic operation resulted in an overflow.
+slots[next()] += 1 = 9007199254740991
+slots[next()] += 1 again threw: Arithmetic operation resulted in an overflow.
+next() calls: 2
+max(): 9007199254740991
+min(): -9007199254740991
+contains(max): true
+contains(max - 1): false
+sum() past the edge threw: Arithmetic operation resulted in an overflow.

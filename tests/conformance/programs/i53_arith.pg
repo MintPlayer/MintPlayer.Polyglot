@@ -5,8 +5,37 @@
 // turns the -0 of `-4 % 2` and `-0` into 0, as a long has no -0: dividing 1.0 by it gives Infinity everywhere.
 // The language has no `++`/`--`; `+= 1`/`-= 1`/`*= 2` at the edge are the compound forms, which check too.
 // (Division by zero is left out: its error text is each runtime's own.)
+// PR #84 review: a compound on a FIELD and on a LIST SLOT checks too (C# never expanded a compound before i53), and
+// the slot's index is evaluated once. The std.sequences specializations on List<i53>: max/min/contains hold the
+// edge value, and `sum` is checked — past the edge it throws, where the other integers' `sum` wraps (§3.C).
 
 import "std.io"
+import { List } from "std.collections"
+import "std.sequences"
+
+class Writer {
+  var seed: i53
+  constructor(seed: i53) { this.seed = seed }
+}
+
+class Counter {
+  var n: i32
+  constructor(n: i32) { this.n = n }
+  fn next(): i32 {
+    this.n += 1
+    return 1
+  }
+}
+
+fn bumpSeed(w: Writer): i53 {
+  w.seed += 1
+  return w.seed
+}
+
+fn bumpSlot(slots: List<i53>, c: Counter): i53 {
+  slots[c.next()] += 1
+  return slots[1]
+}
 
 fn attempt(label: string, f: () => i53) {
   try {
@@ -74,4 +103,20 @@ fn main() {
   attempt("2^52 *= 2", () => twice(p52))
   print("1 / (f64)(-4 % 2) = ${1.0 / (f64)rem(-4, 2)}")
   print("1 / (f64)-0 = ${1.0 / (f64)neg(0)}")
+
+  let w = Writer(max - 1)
+  attempt("w.seed += 1", () => bumpSeed(w))
+  attempt("w.seed += 1 again", () => bumpSeed(w))
+  let slots: List<i53> = [0, max - 1]
+  let c = Counter(0)
+  attempt("slots[next()] += 1", () => bumpSlot(slots, c))
+  attempt("slots[next()] += 1 again", () => bumpSlot(slots, c))
+  print("next() calls: ${c.n}")
+
+  let hs: List<i53> = [7, max, min]
+  print("max(): ${hs.max()}")
+  print("min(): ${hs.min()}")
+  print("contains(max): ${hs.contains(max)}")
+  print("contains(max - 1): ${hs.contains(max - 1)}")
+  attempt("sum() past the edge", () => hs.sum())
 }

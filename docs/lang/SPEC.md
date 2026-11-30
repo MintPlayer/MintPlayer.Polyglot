@@ -1201,7 +1201,7 @@ changed.
 | `fold<A>(initial: A, f: (A, T) => A)` | `A`, left to right |
 | `sortWith(cmp: (T, T) => i32)` | a stable top-down merge sort into a new `List`; on a tie the earlier element goes first; the comparer calls are the same on every target, even for an inconsistent comparer |
 | `toList()` / `toArray()` | a copy |
-| `sum()` | numeric element types only: adds left to right and wraps like the element type's `+` (§3.C), unlike LINQ's checked `Sum`; an `f64` sum is not compensated (unlike Python 3.12's `sum()`) |
+| `sum()` | numeric element types only: adds left to right and wraps like the element type's `+` (§3.C), unlike LINQ's checked `Sum`; an `f64` sum is not compensated (unlike Python 3.12's `sum()`). On `i53` it is checked like every `i53` result: a total past ±(2^53 − 1) throws instead of wrapping |
 | `min()` / `max()` | numeric only; on an empty sequence they throw `Error("min: the sequence is empty")` / `Error("max: the sequence is empty")` |
 | `minOrNull()` / `maxOrNull()` | numeric only; `null` on an empty sequence |
 | `contains(item)` | numeric, `string`, `bool` and `char` element types, whose `==` agrees on every target; for another element type write `xs.any((y) => y == x)` at a concrete type |
