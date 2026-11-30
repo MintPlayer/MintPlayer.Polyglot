@@ -543,12 +543,22 @@ void slice9UnionCasesAcrossModules() {
     check(!stray.ok && anyErr(stray, "'Z' is not a case of 'A'"),
           "P43 #95: a constructor arm of another union is refused (" + firstErr(stray) + ")");
 
-    // An import that names only a case leaves no import line where a case has no binding (TS, Python).
+    // An import that names only a case leaves no EMPTY import line where a case has no binding (TS, Python). (A line
+    // naming the union's type, which the lowered code may spell, is a real import.)
     for (const char* t : {"typescript", "python"}) {
         EmitResult r = compile("import { Circle } from \"./shapes\"\nfn c(): bool {\n  let s = Circle(1.0)\n  return true\n}\n",
                                findTarget(t), &shapes, LibConfig{}, "main.pg");
-        check(r.ok && !has(r.code, "shapes"), "P43 #95: importing only a case emits no import line on " + std::string(t) +
-                                                   (r.ok ? "" : " (" + firstErr(r) + ")"));
+        bool empty = false;
+        std::istringstream lines(r.code);
+        for (std::string line; std::getline(lines, line);) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == ';')) line.pop_back();
+            if (!has(line, "shapes")) continue;
+            if (has(line, "{}") || has(line, "{ }") || (line.size() >= 6 && line.compare(line.size() - 6, 6, "import") == 0) ||
+                line.rfind("import \"", 0) == 0 || line.rfind("import '", 0) == 0)
+                empty = true;
+        }
+        check(r.ok && !empty, "P43 #95: importing only a case emits no empty import line on " + std::string(t) +
+                                  (r.ok ? "" : " (" + firstErr(r) + ")"));
     }
 }
 
