@@ -1,0 +1,7 @@
+1 40:radius=Real 1.5 62:color=Int 7
+2 40:radius=Real 2.25 62:color=Int 7
+1 40:radius=Real 1.5 62:color=Int 7
+2 40:radius=Real 2.25 62:color=Int 3
+2
+Entity [-] handle=Int 2
+Circle [AcDbCircle] radius=Real 2.25 color=Int 3

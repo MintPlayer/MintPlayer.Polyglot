@@ -606,8 +606,10 @@ extern attribute JsonProp(name: string) {
   Recorded deferrals: enum-case and `return:` targets, `AllowMultiple`, variable argument values.
 
 **Member tables (P42 R3).** `Meta.members<T, A, V>()` is a `List<MetaMember<T, A, V>>`, with one entry per
-member of `T` that carries `A`, in declaration order. Each entry has `name`, `attr` (the whole `A` value), a
-`get: (T) => V` and a `set: ((T, V) => unit)?`. `V` is a union the library declares once:
+member declared by `T` itself that carries `A`, in declaration order. It is an exact-type query like the rest of
+this section, unlike .NET's `GetProperties()`: for the inherited members use `memberGroups`. Each entry has
+`name`, `attr` (the whole `A` value), a `get: (T) => V` and a `set: ((T, V) => unit)?`. `V` is a union the library
+declares once:
 
 ```pg
 attribute Code(n: i32)
@@ -624,6 +626,11 @@ for m in Meta.members<Line, Code, DxfValue>() {
 base first. Every level is listed, including empty ones. Each group holds `typeName`, `classAttr: C?` (the whole
 `C` value of that level, or `null`) and the `members` declared at that level. `MetaMember` and `MetaGroup` live
 in `std.meta`. A table links it without an import; import it only to spell the type.
+
+Each evaluation builds a new list of constructions and lambdas. A caller that visits many objects, such as a
+writer walking every entity, builds the table once in a module-level `let` and reuses it: a getter or setter
+reads or writes the object it is handed. The conformance program `meta_members_module_let` pins this on all
+four targets.
 
 Each member is matched to one case of `V`, by these rules:
 - A case whose payload type equals the member's type wins.
