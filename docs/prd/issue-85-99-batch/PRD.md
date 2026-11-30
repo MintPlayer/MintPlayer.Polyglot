@@ -298,16 +298,28 @@ Some code that was silently accepted now fails to compile:
 **For consumers of the output.**
 - **C# and PHP:**
   - Namespaces follow source folders under a target-wide root `namespace`; the per-include `namespace` override is
-    gone.
-  - Module functions and lets live in a static class per module, named after the file.
-  - The shared `PolyglotProgram` class and its `using static` line are gone.
+    gone. Folder names are PascalCased (`shapes/round` → `Root.Shapes.Round`).
+  - Module functions and lets live in a static class per module, named after the file: `disk.pg` → `DiskModule`
+    (a dotted stem joins its parts; a leading digit gets `_`, `03_intro.pg` → `_03IntroModule`).
+  - The shared `PolyglotProgram` class and its `using static` line are gone; the core and std live in `PolyglotStd`
+    in the root namespace. Host code calls `DiskModule.area(d)`; extensions are still `d.scale(2)`.
+  - C#: an extension that shares its name with a value, type or function of its module is declared under its
+    signature name (`twice__i32`); one that differs from another only by receiver stays an overload.
+  - PHP: module lets are static properties (`DiskModule::$x`), no more `global $x;`.
+  - Consumer impact we know of: MintPlayer.AI's `PolyglotProgram.*` calls and `Pg*` types move to namespaces
+    (about 23 files); Mercator can drop the #95 per-case factories.
 - **TS, Python and PHP std files, and the C# prelude,** live in the shared directory: the output template's leading
-  directory part, or `sharedOutput`.
-- **Python output is a package:** `__init__.py` files, relative imports, and the entry run with `python -m`.
+  directory part, or `sharedOutput`. One copy per target per build.
+- **Python output is a package:** an `__init__.py` in every output folder up to the shared directory, relative
+  imports (`from .util import f`), and the entry run with `python -m <pkg>.main` — `python main.py` no longer works
+  once the program imports anything. Folder and file names must be Python identifiers.
+- **PHP** requires files across output folders (`require_once __DIR__ . '/../a/x.php'`), so an include layout may
+  split a closure over folders on PHP too.
 
 **For plugin authors.**
-- New manifest properties: the relative-specifier style, the namespace-granularity fact, and the `class` marker in
-  `generics`.
+- New manifest properties: `relativeImports` (`style`, `identifierCharacters`, `reserved`), `packageMarker`,
+  `namespaceGranularity`, `moduleLayout` (with `identifierCharacters`), and the `class` marker in `generics`.
+  Import rules may read `item.package` and `item.module`.
 - `localScoping` replaces `forbidsShadowedLocals`; the legalizer renames every colliding binder, and Python and PHP
   no longer let a shadowing nested binder overwrite a live one.
 - `identifiers.globals` is checked against bindings only.

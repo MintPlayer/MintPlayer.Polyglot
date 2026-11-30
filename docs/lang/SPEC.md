@@ -53,6 +53,15 @@ An expression continues onto the next line after a token that cannot end it (a b
 The lexer is trivia-bearing (it keeps comments and spacing) so backends can reproduce author intent in
 the output.
 
+**Keywords** (P43 D6, #92): `fn let var const class record interface enum union extension import constructor
+operator expect actual extern abstract open override sealed static private async await if else while do for in
+return break continue yield match use try catch finally throw when with this super true false null`. A keyword is
+a valid name **wherever a name is the only possible meaning**: after `.` (`file.open()`, `x.in`) and as the name
+of a member, field or enum case (`fn open()`, `var in: i32`, `enum Mode { open, closed }`). Everywhere a name is
+bound — a parameter, a local, a top-level declaration — it stays reserved (*'actual' is a reserved word*). Each
+target escapes a keyword-named member its own way (C# `@in`, Python `in_`). `from` and `as` are contextual and never
+reserved (§11).
+
 ---
 
 ## 3. Primitive types
@@ -80,7 +89,10 @@ a wider slot (assignment, call argument, return, mixed-width arithmetic) is conv
 with an `i32 a`; P40 review r6: TS held a number where a bigint was declared), where a narrowing value equally
 needs its cast (`i64` into `i32?`). **Everything else needs an explicit cast**:
 narrowing (`(i32)big`), lossy widening (`(f64)someI64` — loses precision past 2⁵³), and sign changes
-(`(u32)signed`). A cast never fails silently and never miscompiles; it truncates toward zero (float→int)
+(`(u32)signed`). `(prim)` before any expression is a cast (`(i32)-x`); `(Name)` is one when a name, a literal,
+`this`, `super`, `~` or `await` follows on the same line (`(Color)n`) or another cast does (`(Color)(i32)x`) — so
+`(f)(x)` stays a call and `(x) is Foo` a test (P43 D6). A narrow integer cast applies to the whole
+operand on every target (C# `(short)(c ? 1 : 0)`, P43 D2). A cast never fails silently and never miscompiles; it truncates toward zero (float→int)
 and wraps (narrowing) exactly as .NET does, mirrored on the JS side (`BigInt`/`Number`/`Math.trunc`/masking).
 Converting `string`↔number is **not** a cast — text parsing can fail (and C# can't cast `string`→`int`),
 so it is a fallible **static method on the type**: `i32.parse(s)` / `f64.parse(s)` (throwing an `Error`) and
@@ -1603,7 +1615,10 @@ binding kind that collides: on PHP a builtin **function** name is suffixed only 
 `intdiv_pg`; a method or field `intdiv` keeps its name), and a builtin **class** name only where a type name is
 spelled (`class Directory`/`Generator`/`TypeError` → `Directory_`, also in `new`, `::` and type positions; a field
 `directory` or `error` keeps its name). A TS runtime global the output cannot qualify everywhere (`Math`, `Number`,
-`String`, `BigInt`, `Array`, `JSON`, `Promise`, `console`, `globalThis`) is refused as a user name. On TS a **class
+`String`, `BigInt`, `Array`, `JSON`, `Promise`, `console`, `globalThis`) is refused as a user name — as a name the
+output **binds** (a declaration, parameter or local, P43 D5): a field or member `Math` is reached through its
+object and never shadows the global, and a union case counts only on a target that binds its name (Python and PHP;
+not TS, which constructs cases inline). Each refused case is reported at its own position. On TS a **class
 or record** named `Object` is refused too (manifest `identifiers.classNames`): it is TS2725 under `--module
 nodenext` (P40 review r6) — an enum, field or local of that name is fine, and `Symbol` is allowed. A unit check
 scans every manifest's templates and prelude for unqualified runtime references the lists do not cover — calls,
@@ -1628,6 +1643,8 @@ lists. A module's own imports do not leak to the modules importing it — `std.s
 itself (using the returned list without naming its type needs no import). The `lib` prelude
 (`pgconfig.json` / `--lib`) is visible everywhere, and `std.core` (`Error`, `Option`, `Iterable`, …) always
 is. A name used without the import that makes it visible is a compile error naming the import to add.
+Several import statements from one module **merge** (P43 D8, #98): `import { a } from "./m"` and `import { b } from
+"./m"` see both names, every statement's names are validated, and the output imports the module once.
 
 **Module-scoped names (P43 D15, issue #86).** Types, union cases and module values belong to their module: two
 modules may each declare `Shape`, and each module's references mean the declaration that module sees. **A module
@@ -1640,10 +1657,22 @@ sees both. A std module that another std module links is not seen by a user modu
 (`std.io` links `std.binary`), so it does not take its names away from the program. Whether a target can print two
 declarations of one name is a target fact (manifest `namespaceGranularity`): every TypeScript and Python file is
 its own namespace, so each `Shape` lands in its module's file, and a file that would have to print two of them
-under one name (it declares one and imports another) is refused; C# and PHP put every module's types in one
-namespace and every module's functions and values in one class, so there two user declarations of one name, a
-user type named like a std type the program links, or two modules' functions of one signature are refused before
-anything is emitted, naming both modules (the directory = namespace layout, P43 slice 10, lifts that). A bare import emits
+under one name (it declares one and imports another) is refused.
+
+**C# and PHP: directory = namespace, file = class (P43 D18, D12).** A module's types go into the namespace of its
+source folder: the target-wide root namespace (the `namespace` option) followed by the folders from the pgconfig's
+directory down, each PascalCased (`shapes/round/disk.pg` → `Root.Shapes.Round`; PHP `Root\Shapes\Round`). Its
+functions and module values go into a static class per module named after the file, `<Stem>Module`
+(`disk.pg` → `DiskModule`; a dotted stem joins its parts, `app.helpers.pg` → `AppHelpersModule`); PHP makes it a
+`final class` with static members, and a module value's initializer runs as a statement after the class. A call,
+a module-value read or (C#) an extension call into another module names that class, qualified with the namespace
+when it differs (`global::Root.Shapes.DiskModule.area(d)`); an extension is still declared with `this`, so host code
+writes `d.scale(2)`. A name that starts with a digit gets a leading `_` (`3d` → `_3d`, `03_intro.pg` →
+`_03IntroModule`); a non-ASCII name is kept when the target's identifier rule allows it (manifest
+`moduleLayout.identifierCharacters`: C#'s Unicode categories, PHP's bytes) and refused otherwise. Two user types of
+one name in **one folder**, or a root-folder type named like a std type, are refused, naming both modules (PHP
+compares case-folded); in different folders they are distinct. The core and std declarations live in the root
+namespace, in the `PolyglotStd` class on C#. A bare import emits
 real target imports for every name (TS `import { … }`, Python `from x import *`), so an extension-only module
 links. A target's imports are completed from what each file's **lowered** code references, not only from its
 source imports (P40 review r6): a record or extension default filled in at a call site in another module names the
@@ -1657,7 +1686,10 @@ of P7.
 
 **Std module files (P42 D21).** On a target where every emitted file carries its own prelude (TypeScript,
 Python, PHP; manifest `preludePerFile`), each std module except `std.core` that has emitted declarations is
-written once, as its own file beside the entry, named `__polyglot_std_<module>` with the module's dots turned
+written once per target per build, as its own file in the target's **shared directory** (P43 D11): `sharedOutput`
+in pgconfig.json when set, else the common folder of that target's `include` output templates (each up to its
+first placeholder other than `%(TargetLanguage)`), else the folder the outputs fall back to. The C# shared prelude
+`__polyglot_prelude.cs` goes there too. Each file is named `__polyglot_std_<module>` with the module's dots turned
 into `_` (`std.io` → `__polyglot_std_io.ts`, `std.strings` → `__polyglot_std_strings.py`). Every file that
 uses one of its declarations imports it like a user module. A module with only extern bindings (`std.math`) has
 no file; `std.collections` has one since P42 slice 6 (its `Set` and `Queue` are `.pg` classes). A module linked
@@ -1671,6 +1703,16 @@ a name. Module basenames must also differ in more than letter case (`Util.pg` an
 closure). Roots that write into one output directory share its std files, so they must agree on the
 closure-scoped target options that shape them (the PHP namespace). A disagreement is a build error, not a
 silent overwrite.
+
+**Files in other folders (P43 D13).** TypeScript, Python and PHP import across output folders with a relative path
+in the target's spelling (manifest `relativeImports`): TS `./x`, `../a/x`; PHP `require_once __DIR__ . '/../a/x.php'`;
+Python package-relative, `from .x import f`, `from ..a.x import f`. **Python output is a
+package**: the shared directory is the top package, every folder from an output up to it holds an `__init__.py`
+(two header lines, nothing else; one the user wrote is left alone), and an entry runs as a module from the folder
+above it — `python -m gen.main`, not `python gen/main.py`. Every output must lie at or below the shared directory (a
+relative import cannot climb above the top package), no source file may be named `__init__`, and each folder and
+file name inside an import must be a Python identifier and no keyword (`from .my-dir.x import f` would not parse).
+A build that breaks one of these rules is refused, naming the file or folder.
 
 Platform/SDK/environment APIs (`window`, `System.Windows.Forms`, …) are **not** in the core language at
 all: the core is a pure translator + a declarative emit engine, and all such APIs — plus the **target

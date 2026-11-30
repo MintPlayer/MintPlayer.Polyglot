@@ -3722,7 +3722,12 @@ bundle size weigh most) and settled in a grilling round that added D21–D23.
   unbound one is refused at its use site, not at load. `docs/plugin-authoring.md` lists them under §3.3 "The
   P42 bindings".
 
-## P43 — Issue batch #85–#99: thirteen issues in one PR — 🚧 designed (2026-11-30; PRD `docs/prd/issue-85-99-batch/`, 6-agent investigation + grilling round, D1–D18 locked, PR #100)
+## P43 — Issue batch #85–#99: thirteen issues in one PR — 🚧 slices 1–13 built (2026-11-30; PRD `docs/prd/issue-85-99-batch/`, 6-agent investigation + grilling round, D1–D18 locked, PR #100)
+
+**Status (2026-11-30):** slices 1–13 are built and pass CI slice by slice; the per-slice "as built" notes and CI rounds
+are in the P43 PLAN's status table. Slice 14 (`compileMany`) is held at spike S2's gate: per-root lower, emit and
+CLI work alone are ~19 s of the 50-top TS build (50.0 s at `d8f805f`), so the planned first cut cannot reach S2's
+~8 s target, and the gate sends D14(c) back to the maintainer. Slice 15 (docs) is written.
 
 The maintainer asked for issues #85, #86 and #89–#99 to be fixed in as few PRs as possible, preferably one. Most of
 them came from Mercator's ACadSharp port on 0.10.8. Twelve share one shape: a valid `.pg` builds with exit code 0 and

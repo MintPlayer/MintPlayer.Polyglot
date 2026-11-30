@@ -122,6 +122,10 @@ a queryable tree); **bit-exact cross-target floating point** (see §3.D).
   base is a bare generic parameter **desugars to a real `Option<T>` generic union** (`Some(x)`/`None`),
   emitted via the existing union machinery (tagged on both targets — distinguishes `Some(null)` from `None`).
   Concrete/reference `T?` keeps the idiomatic native nullable (C# `int?`/ref, TS `T | null`).
+  **P43 D9 (#93) narrows the refusal, it relaxes nothing:** a native `T?` from an extern binding is accepted when `T`
+  is *known* to be a reference type — a bound that is a class, abstract class, record or union, or the `class`
+  marker (`T: class`, `T: class & ITableEntry`) — because then C# `T?` is a nullable reference and `null` is
+  faithful on every target. An unbounded or value-capable `T` is refused exactly as before.
 - **equality / hashing:** generate structural `Equals`/`GetHashCode`; identity hash via a side `WeakMap`.
 
 ### D. The determinism honesty clause

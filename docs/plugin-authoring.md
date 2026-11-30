@@ -361,6 +361,13 @@ cannot carry `simple`; a non-string `simple` fails the load.
   escape mechanism, in which case list those words under `reserved` instead so collisions become
   honest refusals (TypeScript does this for JS reserved words). Applied wherever a rule routes a
   name through `{"fn":"ident"}` — which your rules should do for **every** declared/referenced name.
+  **Member names too (P43 D6):** `.pg` allows a keyword as a member, field or enum-case name (`file.open()`,
+  `var in: i32`), so a member declaration and every member access must go through `ident` as well — Python
+  `self.in_`, C# `@in`. A member that skips it is a syntax error in the output, not a refusal.
+- `globals`: runtime names the output cannot qualify everywhere (TS `Math`, `console`). A `.pg` name the output
+  **binds** under one of them — a declaration, parameter or local — is refused; a field or member of that name is
+  fine, since it is reached through its object (P43 D5). A union case counts as a binding only on a target that
+  does not list `unionCase` in `unboundImports`.
 - `mangle`: single-character repair for emitted names the target's grammar forbids (Python maps the
   overload marker `$` → `__`); applied via `{"fn":"mangleName"}` / the decl-context `mangle`.
 - `caseInsensitive: true`: the target matches `keywords` and `functionBuiltins` regardless of case (PHP: a
