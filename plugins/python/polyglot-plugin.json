@@ -1482,36 +1482,59 @@
             "class": { "rule": "ClassDecl" },
             "global": {
               "each": {
-                "line": {
-                  "tmpl": [
-                    {
-                      "fn": "ident",
-                      "args": [
-                        {
-                          "get": "item.name"
-                        }
-                      ]
-                    },
-                    " = ",
-                    {
-                      "case": {
-                        "when": [
-                          [
-                            {
-                              "eq": [
-                                "item.hasInit",
-                                "true"
+                "case": {
+                  "when": [
+                    [
+                      { "not": { "eq": [ "item.hoisted.count", "0" ] } },
+                      {
+                        "seq": [
+                          {
+                            "block": {
+                              "head": "def __pg_init()",
+                              "body": [
+                                { "stmts": "item.hoisted" },
+                                { "line": { "tmpl": [ "return ", { "emit": "item.init" } ] } }
                               ]
-                            },
+                            }
+                          },
+                          { "line": { "tmpl": [ { "fn": "ident", "args": [ { "get": "item.name" } ] }, " = __pg_init()" ] } }
+                        ]
+                      }
+                    ]
+                  ],
+                  "else": {
+                    "line": {
+                      "tmpl": [
+                        {
+                          "fn": "ident",
+                          "args": [
                             {
-                              "emit": "item.init"
+                              "get": "item.name"
                             }
                           ]
-                        ],
-                        "else": "None"
-                      }
+                        },
+                        " = ",
+                        {
+                          "case": {
+                            "when": [
+                              [
+                                {
+                                  "eq": [
+                                    "item.hasInit",
+                                    "true"
+                                  ]
+                                },
+                                {
+                                  "emit": "item.init"
+                                }
+                              ]
+                            ],
+                            "else": "None"
+                          }
+                        }
+                      ]
                     }
-                  ]
+                  }
                 }
               }
             }
@@ -1936,6 +1959,7 @@
                         ]
                       },
                       "body": [
+                        { "stmts": "decl.superHoisted" },
                         {
                           "case": {
                             "when": [
@@ -1968,6 +1992,9 @@
                         {
                           "mapDecl": "decl.instanceInitFields",
                           "each": {
+                            "seq": [
+                              { "stmts": "item.hoisted" },
+                              {
                             "line": {
                               "tmpl": [
                                 "self.",
@@ -1985,6 +2012,8 @@
                                 }
                               ]
                             }
+                              }
+                            ]
                           }
                         },
                         {
@@ -2075,6 +2104,24 @@
         "each": {
           "case": {
             "when": [
+              [
+                { "and": [ { "eq": ["item.initIsLiteral", "false"] }, { "not": { "eq": [ "item.hoisted.count", "0" ] } } ] },
+                { "seq": [
+                  { "block": {
+                    "head": "def __pg_init()",
+                    "body": [
+                      { "stmts": "item.hoisted" },
+                      { "line": { "tmpl": [ "return ", { "emit": "item.init" } ] } }
+                    ]
+                  } },
+                  { "line": { "tmpl": [
+                    { "fn": "ident", "args": [ { "get": "decl.name" } ] },
+                    ".",
+                    { "fn": "ident", "args": [ { "get": "item.name" } ] },
+                    " = __pg_init()"
+                  ] } }
+                ] }
+              ],
               [
                 { "eq": ["item.initIsLiteral", "false"] },
                 { "line": { "tmpl": [

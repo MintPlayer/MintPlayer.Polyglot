@@ -675,6 +675,9 @@ struct ClassField {
     // where only a compile-time constant is allowed. P40 follow-up: PHP's class `const` (and a static property's
     // inline default) requires one — `const Y = f();` was a fatal error at load.
     bool initIsLiteral = false;
+    // P42: the defs a block lambda in `init` hoisted to (expressionOnlyLambdas targets only; hoist_block_lambdas):
+    // emitted, through `{"stmts": "item.hoisted"}`, in the scope the initializer runs in, just before it.
+    std::vector<StmtPtr> hoisted;
 };
 struct Class { // a mutable reference type
     SourcePos pos;            // the declaration in the .pg (review r4 #7: the emission order follows source order)
@@ -702,6 +705,7 @@ struct Class { // a mutable reference type
     // plugin's `baseRootMembers` table names that root's members, so a field shadowing one gets `override`.
     std::string baseRoot;
     std::vector<ExprPtr> superArgs;    // the base-constructor arguments (hoisted out of initBody)
+    std::vector<StmtPtr> superHoisted; // P42: block-lambda defs of superArgs (see ClassField::hoisted), before the base call
     std::vector<StmtPtr> initBody;
     std::vector<Method> methods;
     std::string originModule; // module linking (§4.5): see ir::Function.originModule
@@ -725,6 +729,7 @@ struct Global { // a top-level `const`/`let` value
     int tempsUsed = 0; // P41 D1/D2: the initializer's lowering-temp count (see the BODY NODES comment above Module)
     std::string originModule; // module linking (§4.5): see ir::Function.originModule
     std::vector<std::string> needsClasses; // review r5 #4: classes the initializer reaches — emitted before it
+    std::vector<StmtPtr> hoisted; // P42: block-lambda defs of `init` (see ClassField::hoisted), at module scope
 };
 // A native-backed `extern class`: how its name spells on THE ACTIVE TARGET (`$0,$1,…` = the rendered type
 // args) — lowering picks the target's arm (P19 slice 9). Construction (`Type(args)` with `$T`/`$0…` ctor

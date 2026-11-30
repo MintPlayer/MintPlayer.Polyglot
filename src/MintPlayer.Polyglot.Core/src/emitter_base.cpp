@@ -1302,10 +1302,13 @@ std::string ClassDeclCtx::get(const std::string& path) const {
         if (f == "name") return c_.fields[staticInit_[i]].name;
         if (f == "isMutable")     return c_.fields[staticInit_[i]].isMutable ? "true" : "false";
         if (f == "initIsLiteral") return c_.fields[staticInit_[i]].initIsLiteral ? "true" : "false";
+        if (f == "hoisted.count") return std::to_string(c_.fields[staticInit_[i]].hoisted.size()); // P42
     }
     if (path.rfind("decl.instanceInitFields.", 0) == 0 && splitIndexed(path, 24, i, f) && i < instanceInit_.size()) {
         if (f == "name") return c_.fields[instanceInit_[i]].name;
+        if (f == "hoisted.count") return std::to_string(c_.fields[instanceInit_[i]].hoisted.size()); // P42
     }
+    if (path == "decl.superHoisted.count") return std::to_string(c_.superHoisted.size()); // P42
     return "";
 }
 
@@ -1340,11 +1343,19 @@ std::string ClassDeclCtx::emitChild(const std::string& path, const std::string&)
     // P41 D2: a class holds SEVERAL body nodes (ir.hpp BODY NODES) — the constructor (superArgs, initParams
     // defaults, initBody) and each field initializer — and its rule interleaves them with the members' own
     // contexts, so each one re-seeds the per-body counters where its code starts.
+    // P42: a list of hoisted block-lambda defs the rule did not emit before its expression is an internal error.
+    auto requireHoisted = [&](const std::vector<ir::StmtPtr>& defs, const std::string& what) {
+        if (!defs.empty() && !hoistedEmitted_.count(&defs))
+            throw std::runtime_error("internal: " + what + " of class '" + c_.name + "' hoisted block-lambda defs "
+                                     "the target's class rule never emitted (it must emit their `hoisted` list first)");
+    };
     auto fieldInit = [&](std::size_t fi) -> std::string {
+        requireHoisted(c_.fields[fi].hoisted, "the initializer of '" + c_.fields[fi].name + "'");
         hooks_.beginBody(c_.fields[fi].tempsUsed);
         return emit_(*c_.fields[fi].init);
     };
     if (path.rfind("decl.superArgs.", 0) == 0 && splitIndexed(path, 15, i, f) && i < c_.superArgs.size() && f.empty()) {
+        requireHoisted(c_.superHoisted, "a base-constructor argument");
         hooks_.beginBody(c_.tempsUsed);
         return emit_(*c_.superArgs[i]);
     }
@@ -1364,9 +1375,28 @@ std::string ClassDeclCtx::emitChild(const std::string& path, const std::string&)
 }
 
 const std::vector<ir::StmtPtr>* ClassDeclCtx::stmtList(const std::string& path) const {
-    if (path != "decl.initBody") return nullptr;
-    hooks_.beginBody(c_.tempsUsed); // P41 D2: the constructor body node (see emitChild)
-    return &c_.initBody;
+    if (path == "decl.initBody") {
+        hooks_.beginBody(c_.tempsUsed); // P41 D2: the constructor body node (see emitChild)
+        return &c_.initBody;
+    }
+    // P42: hoisted block-lambda defs, each emitted just before the expression it was hoisted out of (see
+    // emitChild's requireHoisted). They belong to that expression's body node.
+    if (path == "decl.superHoisted") {
+        hoistedEmitted_.insert(&c_.superHoisted);
+        hooks_.beginBody(c_.tempsUsed);
+        return &c_.superHoisted;
+    }
+    std::size_t i = 0;
+    std::string f;
+    const ir::ClassField* fld = nullptr;
+    if (path.rfind("decl.staticInitFields.", 0) == 0 && splitIndexed(path, 22, i, f) && i < staticInit_.size())
+        fld = &c_.fields[staticInit_[i]];
+    else if (path.rfind("decl.instanceInitFields.", 0) == 0 && splitIndexed(path, 24, i, f) && i < instanceInit_.size())
+        fld = &c_.fields[instanceInit_[i]];
+    if (!fld || f != "hoisted") return nullptr;
+    hoistedEmitted_.insert(&fld->hoisted);
+    hooks_.beginBody(fld->tempsUsed);
+    return &fld->hoisted;
 }
 
 std::unique_ptr<IrDeclCtx> ClassDeclCtx::memberCtx(const std::string& path, std::size_t index) const {
@@ -1537,6 +1567,7 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
         if (f == "isConst") return m_.globals[i].isConst ? "true" : "false";
         if (f == "hasInit") return m_.globals[i].init ? "true" : "false";
         if (f == "isPrelude") return ir::isPreludeOrigin(m_.globals[i].originModule) ? "true" : "false"; // P40 §0
+        if (f == "hoisted.count") return std::to_string(m_.globals[i].hoisted.size()); // P42
     }
     if (path.rfind("module.order.", 0) == 0 && splitIndexed(path, 13, i, f) && i < order_.size()) {
         if (f == "kind")  return order_[i].kind;
@@ -1574,10 +1605,25 @@ std::string ModuleDeclCtx::emitChild(const std::string& path, const std::string&
     std::size_t i = 0;
     std::string f;
     if (path.rfind("module.globals.", 0) == 0 && splitIndexed(path, 15, i, f) && i < m_.globals.size() && f == "init") {
-        hooks_.beginBody(m_.globals[i].tempsUsed); // P41 D2: a global's initializer is a body node of its own
-        return m_.globals[i].init ? emit_(*m_.globals[i].init) : "";
+        const ir::Global& g = m_.globals[i];
+        if (!g.hoisted.empty() && !hoistedEmitted_.count(&g.hoisted))
+            throw std::runtime_error("internal: the initializer of '" + g.name + "' hoisted block-lambda defs the "
+                                     "target's global rule never emitted (it must emit `item.hoisted` first)");
+        hooks_.beginBody(g.tempsUsed); // P41 D2: a global's initializer is a body node of its own
+        return g.init ? emit_(*g.init) : "";
     }
     return "";
+}
+
+const std::vector<ir::StmtPtr>* ModuleDeclCtx::stmtList(const std::string& path) const {
+    std::size_t i = 0;
+    std::string f;
+    if (path.rfind("module.globals.", 0) == 0 && splitIndexed(path, 15, i, f) && i < m_.globals.size() && f == "hoisted") {
+        hoistedEmitted_.insert(&m_.globals[i].hoisted);
+        hooks_.beginBody(m_.globals[i].tempsUsed); // the defs are part of the initializer's body node
+        return &m_.globals[i].hoisted;
+    }
+    return nullptr;
 }
 
 std::unique_ptr<IrDeclCtx> ModuleDeclCtx::memberCtx(const std::string& path, std::size_t index) const {

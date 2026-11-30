@@ -1,0 +1,73 @@
+// P42 slice 4 CI: a block lambda in every body that is an expression rather than a statement list. Python's lambdas
+// are expression-only, so each one hoists to a def, and the def must land in the scope its expression runs in: a
+// module-level let and a static-field initializer (wrapped in a function called on the spot), an instance-field
+// initializer and a base-constructor argument (the constructor), an expression-bodied method and a getter.
+// Several of the defs are reached by name only when an outer expression lambda runs, after a later def of the same
+// scope was made: two defs sharing a name there would call the wrong one (10 and 101 below would read 3 and 46).
+import "std.io"
+
+fn apply(f: (i32) => i32, x: i32): i32 => f(x)
+
+let addThenTwice: (i32) => i32 = (x: i32) => apply((y: i32) => {
+  let z = y + 1
+  return z * 2
+}, x)
+let minusOne: (i32) => i32 = (x: i32) => {
+  let r = x - 1
+  return r
+}
+
+open class Seeded {
+  var seed: i32 = 0
+  constructor(s: i32) {
+    this.seed = s
+  }
+}
+
+class Gadget : Seeded {
+  static let scale: (i32) => i32 = (x: i32) => apply((y: i32) => {
+    let k = y * 10
+    return k
+  }, x)
+  var step: (i32) => i32 = (x: i32) => apply((y: i32) => {
+    let k = y + 100
+    return k
+  }, x)
+  var stored: i32 = 0
+  constructor() {
+    super(apply((v: i32) => {
+      let w = v * 3
+      return w
+    }, 7))
+    let late: (i32) => i32 = (x: i32) => {
+      let q = x - 5
+      return q
+    }
+    this.stored = late(50)
+  }
+  fn shifted(): (i32) => i32 => (x: i32) => apply((y: i32) => {
+    let s = y + this.seed
+    return s
+  }, x)
+  var doubled: i32 {
+    get => apply((y: i32) => {
+      let d = y * 2
+      return d
+    }, this.stored)
+  }
+}
+
+fn main() {
+  print(addThenTwice(4))
+  print(minusOne(4))
+  let sc = Gadget.scale
+  print(sc(3))
+  let g = Gadget()
+  print(g.seed)
+  let st = g.step
+  print(st(1))
+  print(g.stored)
+  let sh = g.shifted()
+  print(sh(1))
+  print(g.doubled)
+}
