@@ -65,7 +65,7 @@ defects that a library this size would hit:
 - Porting ACadSharp itself. This milestone delivers the language and std features; the DWG library lives in the
   consumer's repo.
 - A per-module transpile cache, incremental MSBuild by subset (P28 stands), and LSP incremental analysis (F6:
-  file a separate issue, D18).
+  a separate issue, D18 — filed as #86).
 - Lazy LINQ-style chains, nested types, partial classes, member hiding with `new`, access modifiers, member
   overloading, named arguments, checked enum conversion.
 - ISO-8859-10: .NET has no table for it (`ANALYSIS.md` B10); ACadSharp falls back to its cp1252, and so does the
@@ -558,7 +558,62 @@ fixes, in order of measured weight (`ANALYSIS.md` F1–F5):
    recorded before it (O(files²) `weakly_canonical` calls, half of C#'s time at N = 400).
 
 MSBuild stays all-or-nothing (P28's correctness argument stands; Nx skips the unchanged case); the CLI gets fast
-instead. LSP incremental analysis becomes a separate issue (D18).
+instead. LSP incremental analysis becomes a separate issue (D18): #86.
+
+#### Settled while building slice 8
+
+- **The per-root facts are one `ClosureIndex`** (`reachability.hpp`). It is built lazily, once per root, on the
+  first file that needs import statements. A target that links without imports (C#) never builds it. Per file,
+  `crossModuleReferences` walks only that file's declaration slots. Two rules keep the bytes unchanged:
+  - a name a file declares itself never resolves to another module;
+  - an owner the whole closure declares twice is dropped from the index, as the per-file maps dropped it.
+- **Buckets are slot lists.** `slotsByOrigin` records, per origin, the index of each declaration in the whole
+  module's eight lists. `ModuleSlice` moves exactly those slots out of the whole module and back, slot for slot.
+  It used to scan every list per file. The index is queried before the slice is taken, while the whole module is
+  intact.
+  - The two per-file copies (`linkedInterfaceNames` and the source table) are now swapped in and out by a scope
+    guard instead of being copied for each file.
+- **`ModuleResolver` has two steps: `locate` (name a module) and `read` (its text).** The Core locates every import,
+  for cycle detection and the import graph, and reads only a module it has not visited. `ResolvedModule` is gone;
+  the CLI's file resolver, the LSP's buffer resolver, watch mode's recording resolver and the tests' map resolver
+  implement both steps. This is a clean cutover: there is no one-step adapter.
+- **The emit-skip** (`LibConfig::moduleProduced`). P41 D4 already wrote a module shared by several roots once,
+  but every root still lowered and emitted it, and the CLI threw the copies away. Now the CLI tells the Core which
+  user modules it has produced in this build: the same origin, routed to the same output, for the same target.
+  The Core returns those as `produced` placeholders, which carry a basename and a source path but no code. A std
+  module file (D21) is never skipped: a host writes it through its byte-comparing sink, so two roots that would
+  need different bytes still fail loudly.
+- **The output-key fixes.** `SectionOut` keys each recorded output once, and the shared-prelude group lookup is
+  keyed. Both used to be quadratic in `weakly_canonical` calls.
+- **The parse cache** (`parse_cache.hpp`, D16). It is per process, behind a mutex, and keyed by canonical path:
+  a std module by its logical name, `std.core` by `std.core`, the entry by its path or `<entry>`.
+  - **A lookup compares the full text, not a hash**, so a changed module misses and replaces its entry, and a
+    stale parse is never served. The key only decides which entry an edit replaces; correctness never depends
+    on it.
+  - **Only clean parses are kept**: a parse that reported nothing, with a real file id. A hit replays no
+    diagnostics. `format` and `importSpecifiers` parse at id 0 and bypass the cache.
+  - **A hit is a deep copy with the file id rewritten.** `ExprPtr`/`StmtPtr` became `Own<T>`, which is
+    `unique_ptr` plus a cloning copy, so a parse is a value. Sema annotates the tree it is given, so the cache
+    never hands out its own copy. A `Restamp` walk then rewrites every position that carries the cached
+    parse's file id to this compile's id; positions the parser synthesized (id 0) stay 0.
+  - `ast.hpp` static-asserts that every node type moves without throwing. A growing vector therefore moves its
+    elements instead of copying (cloning) them, and sema's pointers into the tree stay valid.
+- **The guard runs the 50-top fixture cold only.** Its gate reads the cold build. Adding the no-change and touch
+  phases for 50 tops would double the leg, against the five-minute wall. The one-top fixture runs all three
+  phases.
+- **The fixture's features.** A third of the modules declare:
+  - `[Code(n, DxfRef.Handle | DxfRef.Count)]` members of three value kinds;
+  - a `[SubClass]` marker;
+  - one `Meta.memberGroups` call;
+  - a function using `BinaryReader` and `Encoding.utf8()`.
+
+  One module in 200 is a ~7,200-line module.
+- **T8.6 compares against P41 D4, not against the old index.** The per-file index is deleted (no compatibility
+  path), so the test checks four things:
+  - cold and warm caches give the same bytes;
+  - a module reached by several roots is one file;
+  - the emit-skip changes nothing but the skipped files;
+  - each module is emitted once across the roots.
 
 ### 3.9 Std modules as shared output files (D21)
 

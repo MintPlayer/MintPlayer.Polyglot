@@ -155,13 +155,24 @@ public:
     MapModuleResolver(std::initializer_list<std::pair<std::string, std::string>> modules) {
         for (const auto& [spec, src] : modules) modules_.emplace(spec, src);
     }
-    std::optional<ResolvedModule> resolve(const std::string& spec, const std::string&) override {
-        auto it = modules_.find(spec);
-        if (it == modules_.end()) return std::nullopt;
-        return ResolvedModule{spec, it->second};
+    // The specifier is the canonical path (the map is flat: "./a" from any importer is the same module).
+    std::optional<std::string> locate(const std::string& spec, const std::string&) override {
+        if (!modules_.count(spec)) return std::nullopt;
+        return spec;
     }
+    std::optional<std::string> read(const std::string& canonicalPath) override {
+        ++reads_[canonicalPath];
+        auto it = modules_.find(canonicalPath);
+        if (it == modules_.end()) return std::nullopt;
+        return it->second;
+    }
+    // P42 R8 (T8.4): how many times the Core read each module.
+    const std::map<std::string, int>& reads() const { return reads_; }
+    // P42 R8 (T8.5): replace one module's text (an edit between two compiles).
+    void set(const std::string& spec, std::string source) { modules_[spec] = std::move(source); }
 private:
     std::map<std::string, std::string> modules_;
+    std::map<std::string, int> reads_;
 };
 
 // A small program exercising the whole MVP subset.
@@ -190,3 +201,4 @@ void run_p42_meta();          // P42 (issue #83) slice 4: Meta.members / memberG
 void run_p42_super();         // P42 (issue #83) slice 5: super.m() / super.p / super.p = v, property overrides
 void run_p42_sequences();     // P42 (issue #83) slice 6: std.sequences, Set/Queue, extension specialization
 void run_p42_i53();           // P42 (issue #83) slice 7: i53, the checked integer type; u64 constants above 2^63
+void run_p42_scale();         // P42 (issue #83) slice 8: one read per module, the parse cache, the emit-skip

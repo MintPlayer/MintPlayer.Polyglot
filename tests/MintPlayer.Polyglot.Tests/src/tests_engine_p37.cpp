@@ -673,9 +673,9 @@ void run_engine_p37() {
         // RecordingResolver captures the loaded closure + the unresolved specifiers.
         MapModuleResolver inner({{"geometry", "fn area(w: i32, h: i32): i32 {\n  return w * h\n}\n"}});
         RecordingResolver rec(inner);
-        check(rec.resolve("geometry", "").has_value() && rec.loaded().count("geometry") == 1,
+        check(rec.locate("geometry", "").has_value() && rec.loaded().count("geometry") == 1,
               "P21: RecordingResolver records a resolved module's canonical path");
-        check(!rec.resolve("missing", "entry.pg").has_value() &&
+        check(!rec.locate("missing", "entry.pg").has_value() &&
                   rec.unresolved().count({"missing", "entry.pg"}) == 1,
               "P21: RecordingResolver records unresolved (spec, importer) pairs");
         EmitResult r = compile("import { area } from \"geometry\"\nfn main() {\n  print(area(3, 4))\n}\n",

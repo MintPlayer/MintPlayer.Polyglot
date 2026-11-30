@@ -91,6 +91,7 @@
     <ClInclude Include="include\mintplayer\polyglot\coverage.hpp" />
     <ClInclude Include="include\mintplayer\polyglot\sourcemap.hpp" />
     <ClInclude Include="include\mintplayer\polyglot\reachability.hpp" />
+    <ClInclude Include="include\mintplayer\polyglot\parse_cache.hpp" />
     <ClInclude Include="include\mintplayer\polyglot\unicode.hpp" />
     <ClInclude Include="include\mintplayer\polyglot\flow.hpp" />
     <ClInclude Include="include\mintplayer\polyglot\std_generated.hpp" />
@@ -116,6 +117,7 @@
     <ClCompile Include="src\coverage.cpp" />
     <ClCompile Include="src\sourcemap.cpp" />
     <ClCompile Include="src\reachability.cpp" />
+    <ClCompile Include="src\parse_cache.cpp" />
     <ClCompile Include="src\flow.cpp" />
     <ClCompile Include="src\std_encoding_tables.cpp" />
   </ItemGroup>

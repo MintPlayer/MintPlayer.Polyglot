@@ -1,0 +1,157 @@
+# P42 (issue #83) slice 8, T8.2 (D17): the scale guard. Generates the T8.1 fixture (gen-scale-project.ps1) at each
+# size and top count, builds it with the CLI for ONE target, and times each phase:
+#   cold      no output directory: everything is transpiled and written
+#   nochange  the same build again over the existing output
+#   touch     one module (the middle one) gains a line, then the build runs again
+# It prints one table row per build and FAILS (exit 1) when a gate is crossed, for every top count measured:
+#   - the cold build at the largest size takes more than -LimitSeconds (60 s, D17), or
+#   - cold(largest) / cold(smallest) exceeds -MaxRatio (2.3, D17; the sizes double, so a linear build reads ~2).
+# Acceptance for issue #83 is <= 30 s per target (PLAN slice 8): the table shows it, the gate stays at 60 s.
+#
+# `-Phases` picks the phases per top count: `-Phases cold,nochange,touch -ManyTopsPhases cold` is CI's shape (the
+# 50-top fixture is timed cold, which is what its gate reads; its rebuild phases would double the leg).
+#
+# `-NuGet <feed dir>` (csharp only) times the same phases through the MSBuild package instead of the bare CLI: the
+# fixture becomes a class library referencing MintPlayer.Polyglot.MSBuild <-NuGetVersion> from that local feed (pack
+# one with tests/msbuild/run-nuget.ps1 or take a release's .nupkg), and each phase is a `dotnet build`. It is a local
+# measurement aid; the CI legs time the CLI on the build artifact.
+#
+# Usage: pwsh tests/scale/run-scale.ps1 -Cli build/polyglot -Target typescript [-Sizes 400,800] [-Tops 1,50]
+param(
+    [Parameter(Mandatory)] [string]$Cli,
+    [Parameter(Mandatory)] [ValidateSet('typescript', 'csharp')] [string]$Target,
+    [string[]]$Sizes = @('400', '800'),
+    [string[]]$Tops = @('1', '50'),
+    [string[]]$Phases = @('cold', 'nochange', 'touch'),
+    [string[]]$ManyTopsPhases = @('cold'),
+    [double]$LimitSeconds = 60,
+    [double]$MaxRatio = 2.3,
+    [string]$Work,
+    [string]$NuGet,
+    [string]$NuGetVersion
+)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+# A comma-joined argument (`-Phases cold,touch` through `pwsh -File`) arrives as one string: split it.
+$Phases = @($Phases | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$ManyTopsPhases = @($ManyTopsPhases | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+foreach ($p in $Phases + $ManyTopsPhases) {
+    if ($p -notin @('cold', 'nochange', 'touch')) { throw "unknown phase '$p' (cold, nochange, touch)" }
+}
+$Sizes = @($Sizes | ForEach-Object { $_ -split ',' } | Where-Object { $_ } | ForEach-Object { [int]$_ } | Sort-Object -Unique)
+$Tops = @($Tops | ForEach-Object { $_ -split ',' } | Where-Object { $_ } | ForEach-Object { [int]$_ } | Sort-Object -Unique)
+if ($NuGet) {
+    if ($Target -ne 'csharp') { throw "-NuGet times the MSBuild package, which builds C#: use -Target csharp" }
+    if (-not $NuGetVersion) { throw "-NuGet needs -NuGetVersion (the package version in that feed)" }
+    if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { throw "-NuGet needs the dotnet SDK on PATH" }
+    $NuGet = (Resolve-Path $NuGet).Path
+} else {
+    $Cli = (Resolve-Path $Cli).Path
+}
+if (-not $Work) { $Work = Join-Path ([System.IO.Path]::GetTempPath()) "polyglot-scale-$Target" }
+New-Item -ItemType Directory -Force $Work | Out-Null
+$gen = Join-Path $PSScriptRoot "gen-scale-project.ps1"
+
+$rows = [System.Collections.Generic.List[object]]::new()
+$failed = $false
+
+function Invoke-Timed([string]$proj, [string]$log) {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    Push-Location $proj
+    try {
+        if ($NuGet) {
+            & dotnet build --nologo -v q *> $log
+        } else {
+            $inputs = @(Get-ChildItem -Path src -Filter *.pg | Sort-Object Name | ForEach-Object { "src/$($_.Name)" })
+            & $Cli build @inputs --out out --root . --only $Target *> $log
+        }
+        $rc = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+    $sw.Stop()
+    return [pscustomobject]@{ Rc = $rc; Seconds = $sw.Elapsed.TotalSeconds }
+}
+
+function New-NuGetProject([string]$proj) {
+    # The generated .pg files and pgconfig.json stay where they are; a class library joins them. C# only.
+    Set-Content -Path (Join-Path $proj "pgconfig.json") -Value '{ "targets": ["csharp"] }' -Encoding utf8
+    $cfg = "<?xml version=`"1.0`" encoding=`"utf-8`"?>`n<configuration>`n  <packageSources>`n" +
+           "    <clear />`n    <add key=`"local`" value=`"$NuGet`" />`n" +
+           "    <add key=`"nuget.org`" value=`"https://api.nuget.org/v3/index.json`" />`n  </packageSources>`n</configuration>`n"
+    Set-Content -Path (Join-Path $proj "nuget.config") -Value $cfg -Encoding utf8
+    $csproj = "<Project Sdk=`"Microsoft.NET.Sdk`">`n  <PropertyGroup>`n    <TargetFramework>net8.0</TargetFramework>`n" +
+              "    <Nullable>disable</Nullable>`n  </PropertyGroup>`n  <ItemGroup>`n" +
+              "    <PackageReference Include=`"MintPlayer.Polyglot.MSBuild`" Version=`"$NuGetVersion`" PrivateAssets=`"all`" />`n" +
+              "  </ItemGroup>`n</Project>`n"
+    Set-Content -Path (Join-Path $proj "Scale.csproj") -Value $csproj -Encoding utf8
+    Push-Location $proj
+    try { & dotnet restore --nologo -v q *> (Join-Path $proj "restore.log") } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed for $proj (see restore.log)" }
+}
+
+foreach ($t in $Tops) {
+    $phasesHere = if ($t -gt 1) { $ManyTopsPhases } else { $Phases }
+    foreach ($n in $Sizes) {
+        $proj = Join-Path $Work "n$n-t$t"
+        $genSw = [System.Diagnostics.Stopwatch]::StartNew()
+        & $gen -N $n -Tops $t -Out $proj | Out-Null
+        $genSw.Stop()
+        if ($NuGet) { New-NuGetProject $proj }
+        $lines = 0
+        foreach ($f in Get-ChildItem -Path (Join-Path $proj "src") -Filter *.pg) { $lines += [System.IO.File]::ReadAllLines($f.FullName).Length }
+        foreach ($phase in @('cold', 'nochange', 'touch')) {
+            if ($phase -notin $phasesHere) { continue }
+            if ($phase -eq 'cold') {
+                foreach ($d in @('out', 'obj', 'bin')) { $p = Join-Path $proj $d; if (Test-Path $p) { Remove-Item -Recurse -Force $p } }
+            }
+            if ($phase -eq 'touch') {
+                $mid = Join-Path $proj "src/m$([int]($n / 2)).pg"
+                [System.IO.File]::AppendAllText($mid, "fn touched(): i32 => $n`n")
+            }
+            $log = Join-Path $proj "build-$phase.log"
+            $r = Invoke-Timed $proj $log
+            $files = 0
+            $outDir = Join-Path $proj "out"
+            if (Test-Path $outDir) { $files = @(Get-ChildItem -Path $outDir -Recurse -File).Count }
+            $rows.Add([pscustomobject]@{
+                Target = $Target; N = $n; Tops = $t; Phase = $phase; Seconds = [math]::Round($r.Seconds, 2)
+                Rc = $r.Rc; Files = $files; Lines = $lines; GenSeconds = [math]::Round($genSw.Elapsed.TotalSeconds, 1)
+            })
+            if ($r.Rc -ne 0) {
+                $failed = $true
+                Write-Host "[FAIL] $Target N=$n tops=$t $phase exited $($r.Rc); the log's tail:"
+                Get-Content $log -Tail 30 | ForEach-Object { Write-Host "    $_" }
+            }
+        }
+    }
+}
+
+$rows | Format-Table Target, N, Tops, Phase, Seconds, Rc, Files, Lines, GenSeconds -AutoSize | Out-String -Width 200 | Write-Host
+
+# The gates, per top count, on the cold builds.
+$small = $Sizes[0]
+$large = $Sizes[-1]
+foreach ($t in $Tops) {
+    $cold = @($rows | Where-Object { $_.Tops -eq $t -and $_.Phase -eq 'cold' -and $_.Rc -eq 0 })
+    $atLarge = $cold | Where-Object { $_.N -eq $large } | Select-Object -First 1
+    $atSmall = $cold | Where-Object { $_.N -eq $small } | Select-Object -First 1
+    if (-not $atLarge) { continue } # its failure is reported above
+    if ($atLarge.Seconds -gt $LimitSeconds) {
+        $failed = $true
+        Write-Host "[FAIL] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s (limit $LimitSeconds s)"
+    } else {
+        Write-Host "[PASS] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s (limit $LimitSeconds s)"
+    }
+    if ($atSmall -and $large -gt $small) {
+        $ratio = [math]::Round($atLarge.Seconds / [math]::Max($atSmall.Seconds, 0.001), 2)
+        if ($ratio -gt $MaxRatio) {
+            $failed = $true
+            Write-Host "[FAIL] $Target tops=$t`: cold($large)/cold($small) = $ratio (limit $MaxRatio)"
+        } else {
+            Write-Host "[PASS] $Target tops=$t`: cold($large)/cold($small) = $ratio (limit $MaxRatio)"
+        }
+    }
+}
+if ($failed) { exit 1 }
+exit 0

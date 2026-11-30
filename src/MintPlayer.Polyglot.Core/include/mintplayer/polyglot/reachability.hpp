@@ -1,8 +1,12 @@
 #pragma once
 
+#include <cstddef>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "mintplayer/polyglot/ir.hpp"
 
@@ -37,14 +41,43 @@ std::set<std::string> preludeReach(const ir::Module& m, const std::set<std::stri
 // reached set.
 std::set<std::string> pruneUnreachablePrelude(ir::Module& m, const std::set<std::string>* forcedReach = nullptr);
 
+// P42 R8 — one origin's declarations: their slots (indices) in each of the module's declaration lists, ascending.
+// A partitioned emit reads a file's declarations from its origin's slots instead of scanning every list per file.
+struct OriginSlots {
+    std::vector<std::size_t> enums, unions, records, classes, interfaces, globals, extensions, functions;
+};
+using SlotsByOrigin = std::unordered_map<std::string, OriginSlots>;
+
+// Every origin's slots, in one pass over `m`. Valid while no declaration changes list, slot or origin (a
+// ModuleSlice borrows and returns declarations slot for slot, so it keeps them valid).
+SlotsByOrigin slotsByOrigin(const ir::Module& m);
+
+// P42 R8 — the closure-wide facts `crossModuleReferences` reads, built ONCE per root instead of once per emitted
+// file (S10: rebuilding them per file was a third of a TS build at 400 modules, O(files × declarations)). It reads
+// `m` and `slots` again at each query, so `m` must hold every declaration then (no ModuleSlice borrow open).
+class ClosureIndex {
+public:
+    ClosureIndex(const ir::Module& m, const SlotsByOrigin& slots);
+    ~ClosureIndex();
+    ClosureIndex(const ClosureIndex&) = delete;
+    ClosureIndex& operator=(const ClosureIndex&) = delete;
+
+    struct Impl;
+    const Impl& impl() const { return *impl_; }
+
+private:
+    std::unique_ptr<Impl> impl_;
+};
+
 // P40 review r6 #6 — the user declarations of OTHER modules that the code of `fileOrigin` (its declarations in the
-// lowered, not yet partitioned, `m`) spells, keyed by declaring module, each under the name that module emits it
+// lowered, not yet partitioned, module) spells, keyed by declaring module, each under the name that module emits it
 // as. Lowering can reference a name its source never imported (a record or function default filled in at a call
 // site in another module), so a target's imports are completed from this set, not only from the source graph.
 // P42 D21: `holdsPrelude` — the file also carries its own copy of the prelude it reaches (a per-file-prelude
 // target), so what THAT copy spells counts too: a third-party lib's prelude function calling `print` needs the
 // `std.io` file imported wherever the copy lands. A std module's declarations count as another module's.
-std::map<std::string, std::set<std::string>> crossModuleReferences(const ir::Module& m, const std::string& fileOrigin,
+std::map<std::string, std::set<std::string>> crossModuleReferences(const ClosureIndex& index,
+                                                                   const std::string& fileOrigin,
                                                                    bool holdsPrelude = false);
 
 } // namespace mintplayer::polyglot

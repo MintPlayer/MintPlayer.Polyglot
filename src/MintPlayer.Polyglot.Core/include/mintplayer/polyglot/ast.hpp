@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "mintplayer/polyglot/diagnostics.hpp"
@@ -70,10 +72,55 @@ inline Ty scalarTyOf(const TypeRef& t) {
     return Ty::Unknown;
 }
 
+// P42 R8 (D16): the owning pointer of an AST node. It is `std::unique_ptr` with one addition: COPYING it clones
+// the node, so a whole parse (a CompilationUnit) is a value. The per-process parse cache (parse_cache.hpp) keeps one
+// pristine parse per module and hands every compile its own copy (sema annotates the tree it is given). Moving
+// never allocates and is noexcept, so a vector of nodes still moves (never copies) when it grows: the nodes below
+// an element keep their addresses, which sema's pointer maps rely on (asserted at the end of this file).
+template <class T>
+class Own {
+public:
+    Own() noexcept = default;
+    Own(std::nullptr_t) noexcept {}
+    explicit Own(T* p) noexcept : p_(p) {}
+    template <class U>
+    Own(std::unique_ptr<U>&& p) noexcept : p_(std::move(p)) {}
+    Own(Own&& o) noexcept = default;
+    Own(const Own& o) : p_(o.p_ ? std::make_unique<T>(*o.p_) : nullptr) {}
+    ~Own() = default;
+    Own& operator=(Own&& o) noexcept = default;
+    Own& operator=(const Own& o) {
+        if (this != &o) p_ = o.p_ ? std::make_unique<T>(*o.p_) : nullptr;
+        return *this;
+    }
+    template <class U>
+    Own& operator=(std::unique_ptr<U>&& p) noexcept {
+        p_ = std::move(p);
+        return *this;
+    }
+    Own& operator=(std::nullptr_t) noexcept {
+        p_.reset();
+        return *this;
+    }
+
+    T* get() const noexcept { return p_.get(); }
+    T& operator*() const noexcept { return *p_; }
+    T* operator->() const noexcept { return p_.get(); }
+    explicit operator bool() const noexcept { return static_cast<bool>(p_); }
+    T* release() noexcept { return p_.release(); }
+    void reset(T* p = nullptr) noexcept { p_.reset(p); }
+
+    friend bool operator==(const Own& a, std::nullptr_t) noexcept { return !a.p_; }
+    friend bool operator==(const Own& a, const Own& b) noexcept { return a.p_ == b.p_; }
+
+private:
+    std::unique_ptr<T> p_;
+};
+
 struct Expr;
-using ExprPtr = std::unique_ptr<Expr>;
+using ExprPtr = Own<Expr>;
 struct Stmt;
-using StmtPtr = std::unique_ptr<Stmt>;
+using StmtPtr = Own<Stmt>;
 
 // P37 D — an attribute attached to a declaration: `[Name(args)]`. One usage syntax for both tiers;
 // the resolved DECLARATION picks the tier (Tier 1 `extern attribute` pass-through vs Tier 2
@@ -516,5 +563,21 @@ struct CompilationUnit {
     // an attached-but-unqueried attribute record emits ZERO output).
     std::vector<std::string> metaMaterialized;
 };
+
+// P42 R8: a growing vector must MOVE its elements (see Own): every node type moves without throwing. A new node
+// type joins this list; a new SourcePos / TypeRef / node field also joins the parse cache's restamp walk
+// (parse_cache.cpp), or a cached module's positions would keep the file id of the compile that parsed it.
+static_assert(std::is_nothrow_move_constructible_v<Expr> && std::is_nothrow_move_constructible_v<Stmt> &&
+              std::is_nothrow_move_constructible_v<Param> && std::is_nothrow_move_constructible_v<AttrArg> &&
+              std::is_nothrow_move_constructible_v<AttrUse> && std::is_nothrow_move_constructible_v<Pattern> &&
+              std::is_nothrow_move_constructible_v<MatchArm> && std::is_nothrow_move_constructible_v<FieldInit> &&
+              std::is_nothrow_move_constructible_v<CatchClause> && std::is_nothrow_move_constructible_v<Member> &&
+              std::is_nothrow_move_constructible_v<FunctionDecl> && std::is_nothrow_move_constructible_v<RecordDecl> &&
+              std::is_nothrow_move_constructible_v<ClassDecl> && std::is_nothrow_move_constructible_v<InterfaceDecl> &&
+              std::is_nothrow_move_constructible_v<ExtensionDecl> && std::is_nothrow_move_constructible_v<ValueDecl> &&
+              std::is_nothrow_move_constructible_v<EnumDecl> && std::is_nothrow_move_constructible_v<UnionDecl> &&
+              std::is_nothrow_move_constructible_v<UnionCase> && std::is_nothrow_move_constructible_v<ExternAttrDecl> &&
+              std::is_nothrow_move_constructible_v<ImportDecl> && std::is_nothrow_move_constructible_v<TypeRef>,
+              "an AST node type must be nothrow-move-constructible (a vector of it would copy, i.e. deep-clone, on growth)");
 
 } // namespace mintplayer::polyglot

@@ -12,6 +12,7 @@
 #include "mintplayer/polyglot/capability.hpp"
 #include "mintplayer/polyglot/lexer.hpp"
 #include "mintplayer/polyglot/lower.hpp"
+#include "mintplayer/polyglot/parse_cache.hpp"
 #include "mintplayer/polyglot/parser.hpp"
 #include "mintplayer/polyglot/pg_printer.hpp"
 #include "mintplayer/polyglot/reachability.hpp"
@@ -2490,11 +2491,10 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
             if (!stdSrc) { diags.error(imp.pos, "unknown module '" + imp.path + "'"); continue; }
             source = stdSrc;
             canon = imp.path;
-        } else { // user module: ask the resolver (none => unresolvable)
-            std::optional<ResolvedModule> r = resolver ? resolver->resolve(imp.path, selfPath) : std::nullopt;
-            if (!r) { diags.error(imp.pos, "unknown module '" + imp.path + "'"); continue; }
-            source = std::move(r->source);
-            canon = std::move(r->canonicalPath);
+        } else { // user module: ask the resolver where it is (none => unresolvable); it is read below, once
+            std::optional<std::string> located = resolver ? resolver->locate(imp.path, selfPath) : std::nullopt;
+            if (!located) { diags.error(imp.pos, "unknown module '" + imp.path + "'"); continue; }
+            canon = std::move(*located);
         }
 
         if (std::find(stack.begin(), stack.end(), canon) != stack.end()) {
@@ -2513,13 +2513,16 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
             if (!isStd) scope->userModules.insert(canon);
         }
         if (!visited.insert(canon).second) continue; // already loaded (imported more than once)
+        if (!isStd) { // P42 R8: read only now — a module imported again was located, never re-read
+            std::optional<std::string> text = resolver->read(canon);
+            if (!text) { diags.error(imp.pos, "cannot read module '" + imp.path + "' (" + canon + ")"); continue; }
+            source = std::move(*text);
+        }
 
         int fileId = src ? src->add(canon) : 0; // stamp this module's tokens so its positions stay unambiguous
         if (scope) scope->fileOf[canon] = fileId;
-        std::vector<Token> toks = lex(source, diags, fileId);
-        if (diags.hasErrors()) return;
-        CompilationUnit mod = parse(toks, diags);
-        if (diags.hasErrors()) return;
+        CompilationUnit mod; // P42 R8 (D16): parsed once per process, whichever closure reaches it first
+        if (!parseCached(canon, source, fileId, diags, mod)) return;
 
         validateImportNames(imp, mod, diags);
         loadImports(root, mod, canon, resolver, diags, visited, stack, src, graph, scope); // dependencies first (post-order)
@@ -2533,10 +2536,8 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
 // double-merged. Runs before any import linking so the core types are authoritative.
 int linkCoreModule(CompilationUnit& unit, DiagnosticBag& diags, SourceMap* src) {
     const int coreFile = src ? src->add(kCoreModuleName) : 0;
-    std::vector<Token> toks = lex(STD_CORE, diags, coreFile);
-    if (diags.hasErrors()) return coreFile;
-    CompilationUnit core = parse(toks, diags);
-    if (diags.hasErrors()) return coreFile;
+    CompilationUnit core;
+    if (!parseCached(kCoreModuleName, STD_CORE, coreFile, diags, core)) return coreFile;
     std::unordered_map<std::string, SourcePos> have;
     for (const auto& c : unit.classes) have.emplace(c.name, c.namePos.line ? c.namePos : c.pos);
     for (const auto& u : unit.unions)  have.emplace(u.name, u.pos);
@@ -3333,18 +3334,23 @@ static void deriveAttrImports(ir::Module& m) {
 // destructor returns them — the whole module is intact again for the next file. List order is preserved both
 // ways, so emission order is unchanged. (`ir::Method::pairedSetter` points into its class's `methods` buffer,
 // which a move carries along, so the pointer stays valid across the borrow.)
+// P42 R8: the kept declarations are found through `slots` (every origin's slots, computed once per compile), not by
+// scanning every list per file — at 800 modules that scan was O(files × declarations). Ascending slots borrow in list
+// order, exactly as the scan did; the borrow returns every declaration to its slot, so `slots` stays valid.
 class ModuleSlice {
 public:
-    ModuleSlice(ir::Module& whole, const std::set<std::string>& keep) : whole_(whole) {
-        auto kept = [&](const auto& d) { return keep.count(d.originModule) != 0; };
-        borrow(whole_.enums, module.enums, enums_, kept);
-        borrow(whole_.unions, module.unions, unions_, kept);
-        borrow(whole_.records, module.records, records_, kept);
-        borrow(whole_.classes, module.classes, classes_, kept);
-        borrow(whole_.interfaces, module.interfaces, interfaces_, kept);
-        borrow(whole_.globals, module.globals, globals_, kept);
-        borrow(whole_.extensions, module.extensions, extensions_, kept);
-        borrow(whole_.functions, module.functions, functions_, kept);
+    ModuleSlice(ir::Module& whole, const SlotsByOrigin& slots, const std::set<std::string>& keep) : whole_(whole) {
+        std::vector<const OriginSlots*> kept;
+        for (const auto& origin : keep)
+            if (const auto it = slots.find(origin); it != slots.end()) kept.push_back(&it->second);
+        borrow(whole_.enums, module.enums, enums_, kept, &OriginSlots::enums);
+        borrow(whole_.unions, module.unions, unions_, kept, &OriginSlots::unions);
+        borrow(whole_.records, module.records, records_, kept, &OriginSlots::records);
+        borrow(whole_.classes, module.classes, classes_, kept, &OriginSlots::classes);
+        borrow(whole_.interfaces, module.interfaces, interfaces_, kept, &OriginSlots::interfaces);
+        borrow(whole_.globals, module.globals, globals_, kept, &OriginSlots::globals);
+        borrow(whole_.extensions, module.extensions, extensions_, kept, &OriginSlots::extensions);
+        borrow(whole_.functions, module.functions, functions_, kept, &OriginSlots::functions);
     }
     ModuleSlice(const ModuleSlice&) = delete;
     ModuleSlice& operator=(const ModuleSlice&) = delete;
@@ -3383,10 +3389,13 @@ public:
     ir::Module module; // the slice: this file's declarations; the per-file header fields are the caller's to fill
 
 private:
-    template <class T, class Pred>
-    static void borrow(std::vector<T>& from, std::vector<T>& to, std::vector<std::size_t>& at, Pred keep) {
-        for (std::size_t i = 0; i < from.size(); ++i)
-            if (keep(from[i])) { to.push_back(std::move(from[i])); at.push_back(i); }
+    template <class T>
+    static void borrow(std::vector<T>& from, std::vector<T>& to, std::vector<std::size_t>& at,
+                       const std::vector<const OriginSlots*>& kept, std::vector<std::size_t> OriginSlots::*list) {
+        for (const OriginSlots* s : kept) at.insert(at.end(), (s->*list).begin(), (s->*list).end());
+        std::sort(at.begin(), at.end()); // (several kept origins: back into list order)
+        to.reserve(at.size());
+        for (std::size_t i : at) to.push_back(std::move(from[i]));
     }
     // Return the entries of `to` that satisfy `back` to their recorded slots in `from`; the rest stay, compacted
     // in order (so `at` stays parallel to `to`).
@@ -3424,13 +3433,11 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // origin info was unavailable to the emitter, and every diagnostic was misattributed to the entry file.
     // The entry keeps id 1 (analyze() establishes that invariant and the LSP's `fileId != 1` filter relies
     // on it). The path is stored verbatim; canonicalization is the caller's job (the Core does no IO).
-    const int entryFileId = result.sources.add(entryPath.empty() ? "<entry>" : entryPath);
+    const std::string entryKey = entryPath.empty() ? "<entry>" : entryPath;
+    const int entryFileId = result.sources.add(entryKey);
 
-    std::vector<Token> tokens = lex(source, diags, entryFileId);
-    if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
-
-    CompilationUnit unit = parse(tokens, diags);
-    if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
+    CompilationUnit unit;
+    if (!parseCached(entryKey, source, entryFileId, diags, unit)) { result.diagnostics = diags.items(); return result; }
 
     ImportGraph importGraph; // §4.5: user cross-module import edges, keyed by importer ("" = entry)
     std::set<std::string> importedStd; // P42: the std modules a user module or the lib config imports
@@ -3688,6 +3695,11 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         if (!closureReach) closureReach = preludeReach(whole);
         return *closureReach;
     };
+    // P42 R8 (D16): every origin's declaration slots, once — `whole` is final here, and a slice returns what it
+    // borrows slot for slot. The closure-wide index the import completion reads is built once too, on first use
+    // (a target that links without imports never asks), instead of once per emitted file.
+    const SlotsByOrigin slots = slotsByOrigin(whole);
+    std::optional<ClosureIndex> closureIndex;
 
     // Emit one file: slice `whole` to the `keep`-origin decls, set link/access, resolve imports, emit.
     // P40 §0: `forcedReach` names prelude declarations reached ELSEWHERE (the shared prelude's union across
@@ -3697,20 +3709,39 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         const bool holdsPrelude = keep.count(kPreludeOrigin) != 0;
         const bool holdsForOthers = holdsPrelude && !preludeEverywhere;
         if (holdsForOthers && !forcedReach) forcedReach = &wholeReach();
-        // P40 review r6 #6: read off the WHOLE module — the other modules' declarations are what it resolves.
-        const auto spelledRefs = target.backend()->linksWithoutImports()
-                                     ? std::map<std::string, std::set<std::string>>()
-                                     : crossModuleReferences(whole, importOrigin, holdsPrelude);
-        ModuleSlice slice(whole, keep); // borrows this file's declarations; returns them when it goes out of scope
+        // P40 review r6 #6: read off the WHOLE module — the other modules' declarations are what it resolves (so
+        // before the slice borrows any of them).
+        std::map<std::string, std::set<std::string>> spelledRefs;
+        if (!target.backend()->linksWithoutImports()) {
+            if (!closureIndex) closureIndex.emplace(whole, slots);
+            spelledRefs = crossModuleReferences(*closureIndex, importOrigin, holdsPrelude);
+        }
+        ModuleSlice slice(whole, slots, keep); // borrows this file's declarations; returns them on scope exit
         ir::Module& m = slice.module;
         if (holdsPrelude) slice.pruneUnreachablePrelude(holdsForOthers ? forcedReach : nullptr);
+        // P42 R8: the closure-wide lists every file reads are LENT to the slice (swapped in, swapped back on scope
+        // exit — this guard is declared after the slice, so it runs first), not copied per file: O(closure) each.
+        struct Loan {
+            ir::Module& m;
+            std::vector<std::string>& interfaces;
+            std::vector<std::string>& files;
+            Loan(ir::Module& mod, std::vector<std::string>& i, std::vector<std::string>& f)
+                : m(mod), interfaces(i), files(f) {
+                m.linkedInterfaceNames.swap(interfaces);
+                m.sourceFiles.swap(files);
+            }
+            ~Loan() {
+                m.linkedInterfaceNames.swap(interfaces);
+                m.sourceFiles.swap(files);
+            }
+            Loan(const Loan&) = delete;
+            Loan& operator=(const Loan&) = delete;
+        } loan(m, allInterfaceNames, result.sources.files); // review r7 / P38
         m.externTypes = whole.externTypes;          // the target's extern spellings: every file consults them
-        m.linkedInterfaceNames = allInterfaceNames; // review r7
         deriveAttrImports(m);                       // P41 D5: exactly the lines this file's declarations use
         m.linked = true;
         m.options = optionsOf(importOrigin); // the prelude file (importOrigin = its basename) takes the entry's
         m.originInfo = lib.originInfo;      // P38: off => byte-identical
-        m.sourceFiles = result.sources.files;
         // P40 B7: the entry and the prelude file (which follows the entry's directory) route as origin "" — and so
         // does a std file (P42 D21).
         if (lib.originInfo && lib.originBaseDir)
@@ -3749,6 +3780,12 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     result.code = emitFile(""); // the entry file (the CLI names it after the input)
     result.origins = lastOrigins; // P38
     for (const auto& canon : userOrigins) {
+        if (lib.moduleProduced && lib.moduleProduced(canon, baseByCanon[canon])) { // P42 R8: the host has it
+            ModuleFile mf{baseByCanon[canon], {}, canon, {}};
+            mf.produced = true;
+            result.modules.push_back(std::move(mf));
+            continue;
+        }
         std::string code = emitFile(canon);
         result.modules.push_back({baseByCanon[canon], std::move(code), canon, lastOrigins});
     }
@@ -3860,12 +3897,14 @@ AnalysisResult analyze(const std::string& source, ModuleResolver* resolver, cons
     AnalysisResult result;
     DiagnosticBag diags;
 
-    int entryFileId = result.sources.add(entryPath.empty() ? "<entry>" : entryPath); // fileId 1 = the entry
-    std::vector<Token> tokens = lex(source, diags, entryFileId);
-    if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
-
-    CompilationUnit unit = parse(tokens, diags);
-    if (diags.hasErrors()) { result.diagnostics = diags.items(); result.unit = std::move(unit); return result; }
+    const std::string entryKey = entryPath.empty() ? "<entry>" : entryPath;
+    int entryFileId = result.sources.add(entryKey); // fileId 1 = the entry
+    CompilationUnit unit; // a parse error leaves the partial unit here (a lex error leaves it empty)
+    if (!parseCached(entryKey, source, entryFileId, diags, unit)) {
+        result.diagnostics = diags.items();
+        result.unit = std::move(unit);
+        return result;
+    }
 
     // The entry file's own decls occupy indices [0, count) in each vector; the front end APPENDS merged
     // std/import/lib decls after them, so this boundary tells the semantic model which symbols are file-local.

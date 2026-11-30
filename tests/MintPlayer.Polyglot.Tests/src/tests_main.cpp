@@ -48,6 +48,7 @@ int main() {
     run_p42_super();
     run_p42_sequences();
     run_p42_i53();
+    run_p42_scale();
 
     if (g_failures == 0) {
         std::cout << "\nAll tests passed.\n";

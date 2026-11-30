@@ -809,6 +809,26 @@ inline bool isReservedOutputStem(const std::string& stem) {
     return f == "__polyglot_prelude";
 }
 
+// The output path of one SOURCE-BACKED file of a closure (the entry, or a user module): its include rule
+// (unless `flagRouted`), else `fallbackDir / stem`, plus `ext`. A rule's template error fails (`err`).
+inline bool routeSourceOutput(const PgConfig& pc, bool flagRouted, const std::filesystem::path& sourceAbs,
+                              const std::string& stem, const std::string& targetName, const char* ext,
+                              const std::filesystem::path& fallbackDir, std::filesystem::path& out,
+                              std::string& err) {
+    if (!flagRouted) {
+        std::string terr;
+        if (auto r = routeIncludeOutput(pc, sourceAbs, targetName, terr)) {
+            out = *r;
+            out += ext;
+            return true;
+        }
+        if (!terr.empty()) { err = terr; return false; }
+    }
+    out = fallbackDir / stem;
+    out += ext;
+    return true;
+}
+
 // Resolve the OUTPUT PATHS for one compiled closure (entry + linked modules) for one target
 // (PRD D7). `outs` is filled parallel to [entry, result.modules...]:
 //  * include-rule routing per file (skipped entirely under `flagRouted` — explicit --target+--out),
@@ -835,18 +855,7 @@ inline bool resolveClosureOutputs(const PgConfig& pc, bool flagRouted, const std
             out += ext;
             return true;
         }
-        if (!flagRouted) {
-            std::string terr;
-            if (auto r = routeIncludeOutput(pc, sourceAbs, targetName, terr)) {
-                out = *r;
-                out += ext;
-                return true;
-            }
-            if (!terr.empty()) { err = terr; return false; }
-        }
-        out = fallbackDir / stem;
-        out += ext;
-        return true;
+        return routeSourceOutput(pc, flagRouted, sourceAbs, stem, targetName, ext, fallbackDir, out, err);
     };
 
     auto reserved = [&](const fs::path& out, const std::string& source) -> bool {

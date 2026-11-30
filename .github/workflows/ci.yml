@@ -171,6 +171,36 @@ jobs:
       - name: Run leg
         run: ${{ matrix.run }}
 
+  # P42 slice 8 (T8.3, D17): the scale guard, BLOCKING. One job per target on the build artifact, in parallel with the
+  # legs. Each generates the T8.1 fixture (an ACadSharp-shaped library) at 400 and 800 modules, one top and 50 tops,
+  # and builds it with the Release CLI: the one-top fixture cold, unchanged and with one file touched, the 50-top
+  # fixture cold. It fails when an 800-module cold build takes more than 60 s or cold(800)/cold(400) exceeds 2.3
+  # (tests/scale/run-scale.ps1). Issue #83's acceptance is <= 30 s per target; the table in the log shows it.
+  scale:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    name: scale / ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [typescript, csharp]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download binaries + plugins
+        uses: actions/download-artifact@v4
+        with:
+          name: polyglot-linux
+          path: build
+
+      - name: Restore executable bits
+        run: chmod +x build/polyglot build/polyglot-tests
+
+      - name: Build the scale fixture and check the gates
+        run: pwsh -NoProfile -File tests/scale/run-scale.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" -Target ${{ matrix.target }} -Work /tmp/polyglot-scale
+
   # P42 slice 3 (T2.10, S12): std.encoding's code-page tables and the encoding goldens are GENERATED from .NET 10.
   # `-Verify` regenerates both in memory from this runner's .NET 10 and fails on any difference from the committed
   # files (CRLF-normalized), so a hand edit, a stale table or a .NET patch that moved a mapping cannot merge. Needs

@@ -105,6 +105,7 @@
     <ClCompile Include="src\tests_p42_super.cpp" />
     <ClCompile Include="src\tests_p42_sequences.cpp" />
     <ClCompile Include="src\tests_p42_i53.cpp" />
+    <ClCompile Include="src\tests_p42_scale.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\test_support.hpp" />

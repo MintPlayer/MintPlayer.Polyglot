@@ -628,6 +628,16 @@ the rest. The guard legs measure the result in CI; if a profile is needed again,
   runs; a shortfall goes back to the maintainer.
 - File the LSP incremental-analysis issue (D18); link it from the PRD.
 - Tests: T8.1–T8.6.
+- **Built (2026-11-30).** Settled while building it (PRD §3.8 "Settled while building slice 8"):
+  - The per-root facts are one lazily built `ClosureIndex`.
+  - The buckets are per-origin slot lists that `ModuleSlice` moves out and back.
+  - `ModuleResolver` is `locate` + `read`.
+  - The **emit-skip** (`LibConfig::moduleProduced`): a module the build already produced is not lowered or
+    emitted again.
+  - The parse cache keeps clean parses, compares the full text, and serves a deep copy (`Own<T>`) with the file
+    ids rewritten.
+  - The 50-top fixture is timed cold only.
+  - The LSP issue is #86.
 
 ## Slice 9 — docs
 

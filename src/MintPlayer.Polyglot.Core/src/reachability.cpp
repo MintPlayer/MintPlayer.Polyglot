@@ -25,33 +25,54 @@ struct PreludeIndex {
     std::unordered_map<std::string, std::vector<const ir::Global*>> globals;
     // functions + extensions, keyed by source name AND mangled name (overloads share a source name)
     std::unordered_map<std::string, std::vector<const ir::Function*>> functions;
-    std::unordered_map<std::string, std::string> caseToUnion; // a prelude union case name -> its union
+    // A union case name -> every indexed union declaring it, with that union's origin, in declaration order.
+    std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> caseToUnion;
     std::unordered_map<std::string, std::string> externTypeText; // extern type name -> its target spelling
+    // P42 R8: every indexed name (each kind above; a function under both spellings) -> the origins declaring it.
+    std::unordered_map<std::string, std::vector<std::string>> origins;
 
-    bool names(const std::string& n) const {
-        return unions.count(n) || records.count(n) || classes.count(n) || interfaces.count(n) || enums.count(n) ||
-               globals.count(n) || functions.count(n);
+    // Whether an indexed declaration has the name. `exclude` (the per-root index, R8) leaves one origin's out:
+    // the answer is the one an index built WITHOUT that origin's declarations would give.
+    bool names(const std::string& n, const std::string* exclude = nullptr) const {
+        const auto it = origins.find(n);
+        if (it == origins.end()) return false;
+        if (!exclude) return true;
+        for (const auto& o : it->second)
+            if (o != *exclude) return true;
+        return false;
+    }
+    // The union a case name reaches — the LAST indexed union declaring it (outside `exclude`), or null.
+    const std::string* unionOfCase(const std::string& n, const std::string* exclude = nullptr) const {
+        const auto it = caseToUnion.find(n);
+        if (it == caseToUnion.end()) return nullptr;
+        for (auto e = it->second.rbegin(); e != it->second.rend(); ++e)
+            if (!exclude || e->second != *exclude) return &e->first;
+        return nullptr;
     }
 };
 
-// `in(origin)` picks the declarations indexed: the prelude's (reachability), or another user module's (r6 #6).
+// `in(origin)` picks the declarations indexed: the prelude's (reachability), or the user modules' (r6 #6).
 template <class In>
 PreludeIndex buildIndex(const ir::Module& m, In in) {
     PreludeIndex ix;
+    auto named = [&](auto& map, const std::string& n, const auto* d) {
+        map[n].push_back(d);
+        ix.origins[n].push_back(d->originModule);
+    };
     for (const auto& d : m.unions)
         if (in(d.originModule)) {
-            ix.unions[d.name].push_back(&d);
-            for (const auto& c : d.cases) ix.caseToUnion[c.name] = d.name;
+            named(ix.unions, d.name, &d);
+            for (const auto& c : d.cases) ix.caseToUnion[c.name].emplace_back(d.name, d.originModule);
         }
-    for (const auto& d : m.records)    if (in(d.originModule)) ix.records[d.name].push_back(&d);
-    for (const auto& d : m.classes)    if (in(d.originModule)) ix.classes[d.name].push_back(&d);
-    for (const auto& d : m.interfaces) if (in(d.originModule)) ix.interfaces[d.name].push_back(&d);
-    for (const auto& d : m.enums)      if (in(d.originModule)) ix.enums[d.name].push_back(&d);
-    for (const auto& d : m.globals)    if (in(d.originModule)) ix.globals[d.name].push_back(&d);
+    for (const auto& d : m.records)    if (in(d.originModule)) named(ix.records, d.name, &d);
+    for (const auto& d : m.classes)    if (in(d.originModule)) named(ix.classes, d.name, &d);
+    for (const auto& d : m.interfaces) if (in(d.originModule)) named(ix.interfaces, d.name, &d);
+    for (const auto& d : m.enums)      if (in(d.originModule)) named(ix.enums, d.name, &d);
+    for (const auto& d : m.globals)    if (in(d.originModule)) named(ix.globals, d.name, &d);
     auto fn = [&](const ir::Function& d) {
         if (!in(d.originModule)) return;
-        ix.functions[d.name].push_back(&d);
-        if (!d.mangledName.empty() && d.mangledName != d.name) ix.functions[d.mangledName].push_back(&d);
+        named(ix.functions, d.name, &d);
+        if (!d.mangledName.empty() && d.mangledName != d.name) named(ix.functions, d.mangledName, &d);
     };
     for (const auto& d : m.functions)  fn(d);
     for (const auto& d : m.extensions) fn(d);
@@ -65,19 +86,22 @@ public:
     // `spelledOnly` (P40 review r6 #6): mark only names the emitted code can SPELL — declared and resolved types
     // at declaration positions, callees, constructions, static receivers, cases, patterns — not every
     // expression's own type, and not the opaque target text (no user name hides in a std template).
-    explicit Walker(const PreludeIndex& ix, bool spelledOnly = false) : ix_(ix), spelledOnly_(spelledOnly) {}
+    // `exclude` (P42 R8): the index's declarations of that origin count as absent (the per-root index, read for one
+    // file). Only a spelledOnly walker takes one: it never drains, so it never walks an excluded declaration.
+    explicit Walker(const PreludeIndex& ix, bool spelledOnly = false, const std::string* exclude = nullptr)
+        : ix_(ix), spelledOnly_(spelledOnly), exclude_(exclude) {}
 
     std::set<std::string> reached;
 
     // Mark a referenced name. A prelude declaration enters the worklist once; a union case reaches its union.
     void mark(const std::string& n) {
         if (n.empty()) return;
-        if (ix_.names(n)) {
+        if (ix_.names(n, exclude_)) {
             if (reached.insert(n).second) work_.push_back(n);
             return;
         }
-        if (auto c = ix_.caseToUnion.find(n); c != ix_.caseToUnion.end())
-            if (reached.insert(c->second).second) work_.push_back(c->second);
+        if (const std::string* u = ix_.unionOfCase(n, exclude_))
+            if (reached.insert(*u).second) work_.push_back(*u);
     }
 
     // The backstop: every identifier in opaque target text that names a prelude declaration (or case).
@@ -170,6 +194,7 @@ public:
 private:
     const PreludeIndex& ix_;
     bool spelledOnly_ = false;
+    const std::string* exclude_ = nullptr;
     std::deque<std::string> work_;
     // P42 slice 3: the names bound in the enclosing bodies (parameters, locals, loop/catch/pattern binders), innermost
     // last. A `Var` names a local or a MODULE value. Only the second is a reference to a declaration, so a bound name
@@ -509,61 +534,104 @@ std::set<std::string> reachFrom(const ir::Module& m, Root root, const std::set<s
     return w.reached;
 }
 
+// Walk the declarations in `s` (the walker roots of one origin; an enum references nothing), in list order.
+template <class Pick>
+void walkSlots(const ir::Module& m, const OriginSlots& s, Walker& w, Pick pick) {
+    for (std::size_t i : s.unions)     if (pick(m.unions[i]))     w.unionDecl(m.unions[i]);
+    for (std::size_t i : s.records)    if (pick(m.records[i]))    w.record(m.records[i]);
+    for (std::size_t i : s.classes)    if (pick(m.classes[i]))    w.klass(m.classes[i]);
+    for (std::size_t i : s.interfaces) if (pick(m.interfaces[i])) w.iface(m.interfaces[i]);
+    for (std::size_t i : s.globals)    if (pick(m.globals[i]))    w.global(m.globals[i]);
+    for (std::size_t i : s.functions)  if (pick(m.functions[i]))  w.function(m.functions[i]);
+    for (std::size_t i : s.extensions) if (pick(m.extensions[i])) w.function(m.extensions[i]);
+}
+
 } // namespace
 
-std::map<std::string, std::set<std::string>> crossModuleReferences(const ir::Module& m, const std::string& fileOrigin,
-                                                                   bool holdsPrelude) {
-    auto other = [&](const std::string& o) { return o != fileOrigin && !ir::isPreludeOrigin(o); };
-    const PreludeIndex ix = buildIndex(m, other);
-    // Every indexed name -> (declaring module, the name its module emits it under). Modules merge into one flat
+SlotsByOrigin slotsByOrigin(const ir::Module& m) {
+    SlotsByOrigin out;
+    auto slot = [&](const auto& vec, std::vector<std::size_t> OriginSlots::*list) {
+        for (std::size_t i = 0; i < vec.size(); ++i) (out[vec[i].originModule].*list).push_back(i);
+    };
+    slot(m.enums, &OriginSlots::enums);
+    slot(m.unions, &OriginSlots::unions);
+    slot(m.records, &OriginSlots::records);
+    slot(m.classes, &OriginSlots::classes);
+    slot(m.interfaces, &OriginSlots::interfaces);
+    slot(m.globals, &OriginSlots::globals);
+    slot(m.extensions, &OriginSlots::extensions);
+    slot(m.functions, &OriginSlots::functions);
+    return out;
+}
+
+struct ClosureIndex::Impl {
+    const ir::Module& m;
+    const SlotsByOrigin& slots;
+    PreludeIndex user;    // every user declaration (std modules' included); a file's own are excluded per query
+    PreludeIndex prelude; // the prelude's, for the copy a per-file-prelude file holds (D21)
+    // Every user name -> (declaring module, the name its module emits it under). Modules merge into one flat
     // namespace (§4.5), so a name names one declaration; overloads are told apart by their mangled names.
     // Types and values are one flat namespace (§4.5); FUNCTIONS are not — two modules may each declare a `run` —
-    // so a name declared by more than one module (this file included) is ambiguous and is never added here.
+    // so a name declared by more than one module is ambiguous and is never added here.
     std::unordered_map<std::string, std::pair<std::string, std::string>> owner;
-    std::unordered_map<std::string, std::set<std::string>> declaredIn; // name -> every user module declaring it
-    auto note = [&](const std::string& n, const std::string& origin, const std::string& emitted) {
-        if (ir::isPreludeOrigin(origin)) return;
-        declaredIn[n].insert(origin);
-        if (other(origin)) owner[n] = {origin, emitted};
-    };
-    auto own = [&](const auto& vec) { for (const auto& d : vec) note(d.name, d.originModule, d.name); };
-    own(m.unions); own(m.records); own(m.classes); own(m.interfaces); own(m.enums); own(m.globals);
-    auto ownFn = [&](const std::vector<ir::Function>& vec) {
-        for (const auto& d : vec) {
-            const std::string emitted = d.mangledName.empty() ? d.name : d.mangledName;
-            note(emitted, d.originModule, emitted);
-            if (emitted != d.name) note(d.name, d.originModule, std::string()); // a source name of overloads: none alone
-        }
-    };
-    ownFn(m.functions); ownFn(m.extensions);
-    for (const auto& [n, origins] : declaredIn)
-        if (origins.size() > 1) owner.erase(n);
-    Walker w(ix, /*spelledOnly=*/true);
-    for (const auto& d : m.unions)     if (d.originModule == fileOrigin) w.unionDecl(d);
-    for (const auto& d : m.records)    if (d.originModule == fileOrigin) w.record(d);
-    for (const auto& d : m.classes)    if (d.originModule == fileOrigin) w.klass(d);
-    for (const auto& d : m.interfaces) if (d.originModule == fileOrigin) w.iface(d);
-    for (const auto& d : m.globals)    if (d.originModule == fileOrigin) w.global(d);
-    for (const auto& d : m.functions)  if (d.originModule == fileOrigin) w.function(d);
-    for (const auto& d : m.extensions) if (d.originModule == fileOrigin) w.function(d);
-    if (holdsPrelude) { // P42 D21: the prelude copy this file carries — exactly what the per-file pruning keeps
-        const std::set<std::string> held =
-            reachFrom(m, [&](const std::string& o) { return o == fileOrigin; }, nullptr);
-        auto heldNamed = [&](const auto& d) { return ir::isPreludeOrigin(d.originModule) && held.count(d.name); };
-        auto heldFn = [&](const ir::Function& d) {
-            return ir::isPreludeOrigin(d.originModule) && (held.count(d.name) || held.count(d.mangledName));
+
+    Impl(const ir::Module& mod, const SlotsByOrigin& s)
+        : m(mod), slots(s), user(buildIndex(mod, [](const std::string& o) { return !ir::isPreludeOrigin(o); })),
+          prelude(buildIndex(mod, [](const std::string& o) { return ir::isPreludeOrigin(o); })) {
+        std::unordered_map<std::string, std::set<std::string>> declaredIn; // name -> every user module declaring it
+        auto note = [&](const std::string& n, const std::string& origin, const std::string& emitted) {
+            if (ir::isPreludeOrigin(origin)) return;
+            declaredIn[n].insert(origin);
+            owner[n] = {origin, emitted};
         };
-        for (const auto& d : m.unions)     if (heldNamed(d)) w.unionDecl(d);
-        for (const auto& d : m.records)    if (heldNamed(d)) w.record(d);
-        for (const auto& d : m.classes)    if (heldNamed(d)) w.klass(d);
-        for (const auto& d : m.interfaces) if (heldNamed(d)) w.iface(d);
-        for (const auto& d : m.globals)    if (heldNamed(d)) w.global(d);
-        for (const auto& d : m.functions)  if (heldFn(d)) w.function(d);
-        for (const auto& d : m.extensions) if (heldFn(d)) w.function(d);
+        auto own = [&](const auto& vec) { for (const auto& d : vec) note(d.name, d.originModule, d.name); };
+        own(m.unions); own(m.records); own(m.classes); own(m.interfaces); own(m.enums); own(m.globals);
+        auto ownFn = [&](const std::vector<ir::Function>& vec) {
+            for (const auto& d : vec) {
+                const std::string emitted = d.mangledName.empty() ? d.name : d.mangledName;
+                note(emitted, d.originModule, emitted);
+                if (emitted != d.name) note(d.name, d.originModule, std::string()); // overloads' source name: none alone
+            }
+        };
+        ownFn(m.functions); ownFn(m.extensions);
+        for (const auto& [n, origins] : declaredIn)
+            if (origins.size() > 1) owner.erase(n);
+    }
+};
+
+ClosureIndex::ClosureIndex(const ir::Module& m, const SlotsByOrigin& slots) : impl_(std::make_unique<Impl>(m, slots)) {}
+ClosureIndex::~ClosureIndex() = default;
+
+std::map<std::string, std::set<std::string>> crossModuleReferences(const ClosureIndex& index,
+                                                                   const std::string& fileOrigin, bool holdsPrelude) {
+    const ClosureIndex::Impl& ix = index.impl();
+    const auto any = [](const auto&) { return true; };
+    const auto own = ix.slots.find(fileOrigin);
+    // The file's own declarations are excluded from the index for this query: only the OTHER modules' count.
+    Walker w(ix.user, /*spelledOnly=*/true, &fileOrigin);
+    if (own != ix.slots.end()) walkSlots(ix.m, own->second, w, any);
+    if (holdsPrelude) { // P42 D21: the prelude copy this file carries — exactly what the per-file pruning keeps
+        Walker reach(ix.prelude);
+        if (own != ix.slots.end()) walkSlots(ix.m, own->second, reach, any);
+        reach.drain();
+        const std::set<std::string>& held = reach.reached;
+        if (const auto p = ix.slots.find(ir::kPreludeOrigin); p != ix.slots.end()) {
+            struct Held {
+                const std::set<std::string>& held;
+                bool operator()(const ir::Function& d) const { return held.count(d.name) || held.count(d.mangledName); }
+                bool operator()(const ir::Union& d) const { return held.count(d.name) != 0; }
+                bool operator()(const ir::Record& d) const { return held.count(d.name) != 0; }
+                bool operator()(const ir::Class& d) const { return held.count(d.name) != 0; }
+                bool operator()(const ir::Interface& d) const { return held.count(d.name) != 0; }
+                bool operator()(const ir::Global& d) const { return held.count(d.name) != 0; }
+            };
+            walkSlots(ix.m, p->second, w, Held{held});
+        }
     }
     std::map<std::string, std::set<std::string>> out; // (no drain: only what THIS file's code spells)
     for (const auto& n : w.reached)
-        if (auto it = owner.find(n); it != owner.end() && !it->second.second.empty())
+        if (auto it = ix.owner.find(n);
+            it != ix.owner.end() && it->second.first != fileOrigin && !it->second.second.empty())
             out[it->second.first].insert(it->second.second);
     return out;
 }
