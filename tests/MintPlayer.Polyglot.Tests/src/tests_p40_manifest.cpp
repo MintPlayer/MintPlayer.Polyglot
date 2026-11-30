@@ -711,7 +711,10 @@ void run_p40_manifest() {
         check(!mix.ok && has(firstErr(mix), "incompatible types i64 and u64"), "P40 s4: an incompatible bound pair is an error");
         EmitResult sm = compile("open class A {\n  open fn g(): i32 => 1\n}\nclass B : A {\n  override fn g(): i32 => super.g() + 1\n}\n",
                                 findTarget("csharp"));
-        check(!sm.ok && has(firstErr(sm), "'super' is only supported as a base-constructor call"), "P40 s4: super.m() is refused (D6)");
+        check(sm.ok && has(sm.code, "base.g() + 1"), "P40 s4 / P42 R4: super.m() compiles (D6 lifted by P42 D11)");
+        EmitResult sv = compile("open class A {\n  open fn g(): i32 => 1\n}\nclass B : A {\n  fn h(): A => super\n}\n",
+                                findTarget("csharp"));
+        check(!sv.ok && has(firstErr(sv), "'super' is not a value"), "P40 s4 / P42 R4: a bare super value is still refused");
         EmitResult sc = compileStd("class E2 : Error {\n  constructor() {\n    super(\"x\")\n  }\n}\n", findTarget("csharp"));
         check(sc.ok, "P40 s4: the hoisted base-constructor super(...) stays legal");
 

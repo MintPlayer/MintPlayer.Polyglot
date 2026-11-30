@@ -1536,7 +1536,9 @@ private:
             case ExprKind::Super: {
                 // P42 D11: sema admits `super` only as the receiver of a member call, read or property write
                 // inside an instance member of a derived class (the base-constructor call is hoisted in
-                // lowerClass). It is that same object, so it lowers as a `this` marked isSuper.
+                // lowerClass). It is that same object, so it lowers as a `this` marked isSuper. Outside every
+                // class there is no base to name, so reaching one is the compiler bug the backstop records.
+                if (curClass_.empty()) return unlowered(e, "super");
                 auto t = std::make_unique<ir::This>(e.pos, e.type);
                 t->isSuper = true;
                 t->enclosingClass = curClass_;

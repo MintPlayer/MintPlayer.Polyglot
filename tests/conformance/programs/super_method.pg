@@ -6,20 +6,20 @@ import "std.io"
 open class Animal {
   var name: string = "animal"
   open fn speak(times: i32): string => this.name + "x${times}"
-  open fn tag(): string => "A"
-  fn describe(): string => this.tag() + ":" + this.speak(1)
+  open fn label(): string => "A"
+  fn describe(): string => this.label() + ":" + this.speak(1)
 }
 
 class Dog : Animal {
   override fn speak(times: i32): string => super.speak(times + 1) + " woof"
-  override fn tag(): string => "D" + super.tag()
+  override fn label(): string => "D" + super.label()
   fn baseView(): string => super.describe()
 }
 
 fn main() {
   let d = Dog()
   print(d.speak(2))
-  print(d.tag())
+  print(d.label())
   print(d.describe())
   let a: Animal = d
   print(a.speak(0))
