@@ -385,6 +385,39 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
 - Nothing reaches lowering that lowering does not already handle (lambdas, PHP property-method stamping, the
   block-lambda capability).
 - Tests: T3.1–T3.14.
+- **Built (2026-11-30).** Settled while building it (PRD §3.3 "Settled while building slice 4"):
+  - **std.meta is linked on demand.** After the user and lib modules are linked, a scan looks for a
+    `Meta.members`/`memberGroups` call. If one is found and no module imported `std.meta`, the front end links it
+    as an implicit std module under its own file id. It is not ambient, so a program without a table neither
+    links nor emits it. The merge that libs use (`mergeUnshadowed`) is shared.
+  - **The rewrite is typed like user code but marked.** The list literal goes through `checkExpr` and
+    `checkConvert` into the explicit result type (an empty table needs it), with model recording off, because
+    there is no source text for it. The node is flagged `synthesized` and keeps the intrinsic's spelled type
+    arguments. Two passes respect the flag. The D16 scope check judges only those type arguments, so std.meta
+    and the case names need no import. The reserved-name check skips the subtree, because the desugaring's own
+    locals use the `_pg_` prefix. The inner `Meta.member` and `Meta.get` calls carry `metaPresent`, which makes
+    their result `A` rather than `A?`: the compiler wrote them, so the value is known to exist.
+  - **Record fields count.** A record's positional fields come first (never settable), then attributed
+    `var`/`let` fields and properties in declaration order. Settable means a mutable field or a property with a
+    setter.
+  - **Refused, beyond the PRD's list:**
+    - a static, private or method member carrying `A`;
+    - a generic `T`, and a generic `V`;
+    - a nullable enum member (the `i32` case cannot carry the null);
+    - a member that fits several cases *exactly*.
+    Each message names the member, its type and the cases.
+  - **Interface members are gated by the capability pass, not by sema.** Rule 5 is met without a target check.
+    A settable member that fits by subtype gets a setter with `as I`, and `as` on an interface already needs
+    `interfaces:runtimeIdentity`, which TS refuses by name. A read-only interface member has no setter and no
+    test, so TS accepts it. The Core compares no target names.
+  - **Extern bases end the group walk.** Nothing above an extern class can be `.pg`, so stopping there and
+    skipping are the same.
+  - **The PHP property setter.** `meta_members_property_setter.pg` is a pinned PHP refuser, because PHP's
+    manifest has `propertySetters: false` and the class itself is refused there. `meta_members_properties.pg`
+    covers PHP's emulated getter path without a setter.
+  - **The setter texts.** A wrong case gives `"<Owner>.<member>: the value is not a <V>.<Case>"`, and a wrong
+    subtype gives `"<Owner>.<member>: the <V>.<Case> payload is not a <Sub>"`. `<Owner>` is the declaring level,
+    which under `memberGroups` can be a base class.
 
 ## Slice 5 — R4: `super.m()` / `super.prop` (D11)
 

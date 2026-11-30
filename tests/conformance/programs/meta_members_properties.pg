@@ -1,0 +1,44 @@
+// P42 R3 (T3.2): attributed computed PROPERTIES in a member table, beside a field. A getter-only property gets
+// `set == null`, and its getter runs through each target's property access, PHP's emulated-property call path
+// included. The read-write half (a property with a setter) is meta_members_property_setter.pg: PHP has no
+// property setters (< 8.4), so that program is a pinned PHP refuser.
+import "std.io"
+
+attribute Dxf(code: i32)
+
+union DxfValue {
+  Real(f: f64),
+  Text(s: string)
+}
+
+class Circle {
+  [Dxf(40)] var radius: f64 = 1.5
+  [Dxf(41)] let diameter: f64 => this.radius * 2.0
+  [Dxf(1)] let label: string {
+    get => "circle r=${this.radius}"
+  }
+}
+
+fn show(v: DxfValue): string => match v {
+  Real(f) => "Real ${f}",
+  Text(s) => "Text " + s
+}
+
+fn main() {
+  var c = Circle()
+  let table = Meta.members<Circle, Dxf, DxfValue>()
+  for m in table {
+    var access = "get/set"
+    if m.set == null {
+      access = "get"
+    }
+    print(m.name + " ${m.attr.code} " + access + " " + show(m.get(c)))
+  }
+  let s = table[0].set
+  if s != null {
+    s(c, Real(2.25))
+  }
+  for m in table {
+    print(m.name + " = " + show(m.get(c)))
+  }
+}

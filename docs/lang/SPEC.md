@@ -605,6 +605,43 @@ extern attribute JsonProp(name: string) {
   each spelled from plugin-spec data (`trueLit`/`falseLit`, `enumMemberOp`, `constArrayOpen/Close`).
   Recorded deferrals: enum-case and `return:` targets, `AllowMultiple`, variable argument values.
 
+**Member tables (P42 R3).** `Meta.members<T, A, V>()` is a `List<MetaMember<T, A, V>>`, with one entry per
+member of `T` that carries `A`, in declaration order. Each entry has `name`, `attr` (the whole `A` value), a
+`get: (T) => V` and a `set: ((T, V) => unit)?`. `V` is a union the library declares once:
+
+```pg
+attribute Code(n: i32)
+union DxfValue { Real(f: f64), Int(n: i32), Obj(o: CadObject?) }
+
+for m in Meta.members<Line, Code, DxfValue>() {
+  let v = m.get(line)              // Real(0.25)
+  let set = m.set                  // null for a `let` field or a getter-only property
+  if set != null { set(line, Real(1.0)) }   // a setter given another case throws an Error naming the member
+}
+```
+
+`Meta.memberGroups<T, A, V, C>()` is a `List<MetaGroup<T, A, V, C>>` with one group per class level of `T`, root
+base first. Every level is listed, including empty ones. Each group holds `typeName`, `classAttr: C?` (the whole
+`C` value of that level, or `null`) and the `members` declared at that level. `MetaMember` and `MetaGroup` live
+in `std.meta`. A table links it without an import; import it only to spell the type.
+
+Each member is matched to one case of `V`, by these rules:
+- A case whose payload type equals the member's type wins.
+- Otherwise the member takes the single case whose payload is a class or interface the member's type extends.
+  The setter downcasts with a checked `as`, and a wrong subtype throws.
+- An enum member takes the `i32` case, unchecked: an undeclared value round-trips.
+- Nullability must match exactly. Scalars and generic types match exactly only.
+- A member that fits no case, or fits several, is an error naming the member and the cases.
+- `T` must be a concrete, non-generic class or record. `A` and `C` must be `attribute`s. `V` must be a non-generic
+  union whose cases each carry exactly one value.
+- A static, private or method member that carries `A` is refused, and so is a generic base under
+  `memberGroups`.
+- A settable interface-typed member that fits by subtype needs `interfaces:runtimeIdentity`, so TS refuses it.
+  A read-only one needs no test and is accepted.
+
+The table is built at transpile time, as an ordinary list literal of constructions and lambdas. There is no
+reflection, and the result depends only on `T`'s declarations.
+
 ---
 
 ## 5. Statements & control flow

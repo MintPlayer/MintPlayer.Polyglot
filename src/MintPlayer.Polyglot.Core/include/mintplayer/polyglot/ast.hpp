@@ -168,6 +168,13 @@ struct Expr {
     bool callStable = false;
     // Name (set by sema — P40 review r5, part 2): a read of a MODULE value from inside a lambda (see ir::Var).
     bool liveModuleRead = false;
+    // Call `Meta.member` / `Meta.get` written by the `Meta.members` desugaring (P42 D8), for a member or level
+    // known to carry the attribute: its result is `A`, not `A?`.
+    bool metaPresent = false;
+    // P42 D8: the compiler-written result of a desugared intrinsic (`Meta.members<T, A, V>()` becomes a list
+    // literal of `MetaMember(...)` constructions). Only its `typeArgs` were spelled by the user: the D16 scope pass
+    // judges those and nothing below, and the user-name checks skip the subtree (its `_pg_` locals are ours).
+    bool synthesized = false;
 
     ExprPtr lhs;                // operand/object/left/callee/base/cond/scrutinee
     ExprPtr rhs;                // Binary/Range right | IfExpr then

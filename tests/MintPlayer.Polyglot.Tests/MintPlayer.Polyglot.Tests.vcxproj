@@ -101,6 +101,7 @@
     <ClCompile Include="src\tests_p42_stdfiles.cpp" />
     <ClCompile Include="src\tests_p42_binary.cpp" />
     <ClCompile Include="src\tests_p42_encoding.cpp" />
+    <ClCompile Include="src\tests_p42_meta.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\test_support.hpp" />

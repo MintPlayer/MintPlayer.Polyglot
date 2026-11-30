@@ -1,0 +1,82 @@
+// P42 R3 (T3.1): `Meta.members<T, A, V>()` builds one MetaMember per member of T carrying A, in declaration
+// order, each matched to the case of V that carries its exact type: f64, i32, bool, string and a record. `get`
+// wraps the member in its case and `set` writes one back. A `let` member has no setter, and a setter handed the
+// wrong case throws one Error text. No std.meta import: the desugaring links it itself.
+import "std.io"
+import { List } from "std.collections"
+
+attribute Dxf(codes: i32[])
+
+record Point(x: f64, y: f64)
+
+union DxfValue {
+  Real(f: f64),
+  Int(n: i32),
+  Flag(b: bool),
+  Text(s: string),
+  Pt(p: Point)
+}
+
+class Line {
+  [Dxf([39])] var thickness: f64 = 0.25
+  [Dxf([70])] var flags: i32 = 4
+  var unlisted: i32 = 0
+  [Dxf([60])] var hidden: bool = false
+  [Dxf([8])] var layer: string = "0"
+  [Dxf([10, 20, 30])] var start: Point = Point(1.0, 2.5)
+  [Dxf([5])] let handle: string = "1F"
+}
+
+fn show(v: DxfValue): string => match v {
+  Real(f) => "Real ${f}",
+  Int(n) => "Int ${n}",
+  Flag(b) => "Flag ${b}",
+  Text(s) => "Text " + s,
+  Pt(p) => "Pt ${p.x},${p.y}"
+}
+
+fn codesOf(codes: i32[]): string {
+  var s = ""
+  for c in codes {
+    if s != "" {
+      s = s + ","
+    }
+    s = s + "${c}"
+  }
+  return s
+}
+
+fn main() {
+  var line = Line()
+  let table = Meta.members<Line, Dxf, DxfValue>()
+  print(table.count)
+  for m in table {
+    var access = "get/set"
+    if m.set == null {
+      access = "get"
+    }
+    print(m.name + " [" + codesOf(m.attr.codes) + "] " + access + " " + show(m.get(line)))
+  }
+  let values: List<DxfValue> = [Real(1.5), Int(7), Flag(true), Text("Walls"), Pt(Point(9.5, -4.0)), Text("2A")]
+  var i = 0
+  for m in table {
+    let s = m.set
+    if s != null {
+      s(line, values[i])
+    }
+    i = i + 1
+  }
+  for m in table {
+    print(m.name + " = " + show(m.get(line)))
+  }
+  let first = table[0].set
+  if first != null {
+    try {
+      first(line, Text("oops"))
+      print("no throw")
+    } catch (e: Error) {
+      print(e.message)
+    }
+  }
+  print(line.thickness)
+}

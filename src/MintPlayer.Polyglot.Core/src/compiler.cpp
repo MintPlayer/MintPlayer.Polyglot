@@ -1091,6 +1091,39 @@ class Encoding {
 }
 )PG";
 
+// std.meta (P42 R3, D8/D9) — the shapes `Meta.members<T, A, V>()` and `Meta.memberGroups<T, A, V, C>()` desugar
+// into: one `MetaMember` per member of T carrying A (its name, its A value, a getter wrapping the member in V's
+// case, and a setter, null for a read-only member), and one `MetaGroup` per class level, root base first. Plain
+// .pg, so each target emits it like any user class. The desugaring links it without a user import
+// (linkImplicitStd); a module naming the types imports them as usual. D21 emits it once, as its own file.
+const char* STD_META = R"PG(
+import { List } from "std.collections"
+
+class MetaMember<T, A, V> {
+  let name: string
+  let attr: A
+  let get: (T) => V
+  let set: ((T, V) => unit)?
+  constructor(name: string, attr: A, get: (T) => V, set: ((T, V) => unit)?) {
+    this.name = name
+    this.attr = attr
+    this.get = get
+    this.set = set
+  }
+}
+
+class MetaGroup<T, A, V, C> {
+  let typeName: string
+  let classAttr: C?
+  let members: List<MetaMember<T, A, V>>
+  constructor(typeName: string, classAttr: C?, members: List<MetaMember<T, A, V>>) {
+    this.typeName = typeName
+    this.classAttr = classAttr
+    this.members = members
+  }
+}
+)PG";
+
 // The core prelude — `extern class`es always linked into every compilation (no import: `throw`/typed
 // `catch`/`Error`/`yield`/`Iterable` are core language surface, not std). They declare their per-target
 // type spelling (and, for Error, construction + the `message` property) via the binding mechanism, so the
@@ -1654,6 +1687,7 @@ const StdModule STD_MODULES[] = {
     {"std.encoding", STD_ENCODING},
     {"std.io", STD_IO},
     {"std.math", STD_MATH},
+    {"std.meta", STD_META},
     {"std.strings", STD_STRINGS},
 };
 
@@ -2023,6 +2057,10 @@ private:
     }
     void expr(const Expr* e, const Locals& loc) {
         if (!e) return;
+        if (e->synthesized) { // P42 D8: compiler-written below; the user spelled only the intrinsic's type arguments
+            for (const auto& ta : e->typeArgs) type(ta, e->pos, loc);
+            return;
+        }
         switch (e->kind) {
             case ExprKind::Name:
                 if (e->staticOwner.empty() && !loc.names.count(e->text)) {
@@ -2191,6 +2229,7 @@ std::string fnSigKey(const std::string& name, const std::vector<Param>& ps) {
 // declaration or an explicitly-imported one (functions compared by name+signature, so user overloads of a
 // lib function survive). Shadowed lib decls are dropped SILENTLY (ambient, lowest priority). A name exported
 // by two different lib entries is left to collide in sema (a prelude must be internally consistent).
+void mergeUnshadowed(CompilationUnit& unit, CompilationUnit& staging);
 void linkLibModules(CompilationUnit& unit, const LibConfig& lib, ModuleResolver* resolver, DiagnosticBag& diags,
                     SourceMap* src, std::set<std::string>* ambient = nullptr) {
     if (lib.libs.empty()) return;
@@ -2211,7 +2250,13 @@ void linkLibModules(CompilationUnit& unit, const LibConfig& lib, ModuleResolver*
     // D16: the lib entries themselves are ambient (visible to every user module) — not what THEY import.
     if (ambient)
         for (const auto& imp : libScope.edges[""]) ambient->insert(imp.canon);
+    mergeUnshadowed(unit, staging);
+}
 
+// Merge a linked staging unit's declarations into `unit` as prelude, skipping every identity `unit` already has: a
+// user declaration or an explicitly imported one (functions compared by name and signature, so a user overload of
+// a lib function survives). A skipped declaration is dropped silently.
+void mergeUnshadowed(CompilationUnit& unit, CompilationUnit& staging) {
     std::unordered_set<std::string> types, values, fns, exts;
     for (const auto& d : unit.records)    types.insert(d.name);
     for (const auto& d : unit.classes)    types.insert(d.name);
@@ -2231,6 +2276,78 @@ void linkLibModules(CompilationUnit& unit, const LibConfig& lib, ModuleResolver*
     for (auto& f : staging.functions)  if (!fns.count(fnSigKey(f.name, f.params))) { f.originModule = kPreludeOrigin; unit.functions.push_back(std::move(f)); }
     for (auto& e : staging.extensions) if (!exts.count(e.receiver.name + "." + e.name)) { e.originModule = kPreludeOrigin; unit.extensions.push_back(std::move(e)); }
 }
+
+// P42 D8: link a std module the compiler itself needs (std.meta, for the `Meta.members` desugaring) when no module
+// imported it. Not ambient: user code still imports its names to spell them; only the desugared code reaches them.
+// Each module gets its own fileId (src), so D21 gives it its own output file when the emitted code reaches it.
+void linkImplicitStd(CompilationUnit& unit, const std::string& module, ModuleResolver* resolver, DiagnosticBag& diags,
+                     SourceMap* src) {
+    CompilationUnit staging;
+    ImportDecl d;
+    d.path = module;
+    staging.imports.push_back(std::move(d));
+    linkModules(staging, resolver, diags, src);
+    if (diags.hasErrors()) return;
+    mergeUnshadowed(unit, staging);
+}
+
+// Does any body in `unit` call `Meta.members` / `Meta.memberGroups`? An AST scan before sema (the desugaring needs
+// std.meta's declarations in the unit when it runs). A `Meta` the user declares is checked in sema; linking
+// std.meta for it anyway costs nothing, since nothing reaches it.
+struct MetaTableScan {
+    bool found = false;
+    void expr(const Expr* e) {
+        if (!e || found) return;
+        if (e->kind == ExprKind::Call && e->lhs && e->lhs->kind == ExprKind::Member && e->lhs->lhs &&
+            e->lhs->lhs->kind == ExprKind::Name && e->lhs->lhs->text == "Meta" &&
+            (e->lhs->text == "members" || e->lhs->text == "memberGroups")) {
+            found = true;
+            return;
+        }
+        expr(e->lhs.get());
+        expr(e->rhs.get());
+        expr(e->extra.get());
+        for (const auto& a : e->args) expr(a.get());
+        for (const auto& p : e->params) expr(p.defaultValue.get());
+        stmts(e->block);
+        for (const auto& f : e->fields) expr(f.value.get());
+        for (const auto& arm : e->arms) {
+            expr(arm.guard.get());
+            expr(arm.body.get());
+            stmts(arm.block);
+        }
+    }
+    void stmts(const std::vector<StmtPtr>& body) {
+        for (const auto& s : body) {
+            if (!s || found) continue;
+            expr(s->value.get());
+            expr(s->target.get());
+            stmts(s->thenBody);
+            stmts(s->elseBody);
+            for (const auto& c : s->catches) { expr(c.guard.get()); stmts(c.body); }
+            stmts(s->finallyBody);
+        }
+    }
+    void params(const std::vector<Param>& ps) { for (const auto& p : ps) expr(p.defaultValue.get()); }
+    void members(const std::vector<Member>& ms) {
+        for (const auto& m : ms) {
+            params(m.params);
+            expr(m.init.get());
+            expr(m.exprBody.get());
+            stmts(m.body);
+            stmts(m.setterBody);
+        }
+    }
+    bool run(const CompilationUnit& u) {
+        for (const auto& f : u.functions) { params(f.params); stmts(f.body); }
+        for (const auto& x : u.extensions) { params(x.params); stmts(x.body); expr(x.exprBody.get()); }
+        for (const auto& v : u.values) expr(v.init.get());
+        for (const auto& r : u.records) { params(r.fields); members(r.members); }
+        for (const auto& c : u.classes) members(c.members);
+        for (const auto& i : u.interfaces) members(i.members);
+        return found;
+    }
+};
 
 } // namespace
 
@@ -2255,6 +2372,11 @@ bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfi
     const int coreFile = linkCoreModule(unit, diags, src); if (diags.hasErrors()) return false; // Error/Iterable (no import)
     linkModules(unit, resolver, diags, src, graph, &scope); if (diags.hasErrors()) return false; // imported std + user modules
     linkLibModules(unit, lib, resolver, diags, src, &ambient); if (diags.hasErrors()) return false; // ambient prelude (not recorded)
+    // P42 D8: the `Meta.members` desugaring constructs std.meta's classes, imported or not.
+    if (!scope.fileOf.count("std.meta") && MetaTableScan{}.run(unit)) {
+        linkImplicitStd(unit, "std.meta", resolver, diags, src);
+        if (diags.hasErrors()) return false;
+    }
     if (importedStd) { // P42: what the USER side asks for — a module only another std module imports is not in it
         for (const auto& [importer, imports] : scope.edges)
             if (scope.userModules.count(importer))

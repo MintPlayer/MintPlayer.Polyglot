@@ -1,0 +1,27 @@
+// REFUSED (P42 R3, T3.9): a member table's V must be a union whose every case carries exactly one value: not a
+// record, not a case with two payloads, not a payload-free case.
+import "std.io"
+
+attribute Code(n: i32)
+
+record Point(x: f64, y: f64)
+
+union Pair {
+  One(n: i32),
+  Two(a: i32, b: i32)
+}
+
+union Maybe {
+  Empty,
+  Some1(n: i32)
+}
+
+class Line {
+  [Code(70)] var flags: i32 = 0
+}
+
+fn main() {
+  print(Meta.members<Line, Code, Point>().count)
+  print(Meta.members<Line, Code, Pair>().count)
+  print(Meta.members<Line, Code, Maybe>().count)
+}

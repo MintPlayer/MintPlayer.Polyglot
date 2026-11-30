@@ -226,6 +226,15 @@ $cases = [ordered]@{
     "extension_member_collision.pg" = @("extension 'List.count' collides with the member 'count' of 'List<T>'",
                                         "extension 'Box.size' collides with the member 'size' of 'Box'")
     "map_index.pg"              = @("has no indexer (``operator fn get``), so it cannot be indexed", "call its 'get' method instead")
+    # --- P42 slice 4 (R3: Meta.members / Meta.memberGroups) ---
+    "meta_members_unmatched_case.pg" = @("Meta.members: 'Line.flags' (i32) matches no case of 'DxfValue'")
+    "meta_members_ambiguous_case.pg" = @("'Line.next' (Line?) fits several base-class cases of 'DxfValue'",
+                                         "'Obj' (CadObject?) and 'Ent' (Entity?)")
+    "meta_members_type_param.pg"     = @("Meta's subject type <T> cannot be a type parameter ('T')")
+    "meta_members_not_attribute.pg"  = @('''Code'' is not an `attribute` declaration', '''Marker'' is not an `attribute` declaration')
+    "meta_members_bad_union.pg"      = @("'Point' is not a union", "'Pair.Two' carries 2", "'Maybe.Empty' carries 0")
+    "meta_member_groups_generic_base.pg" = @("Meta.memberGroups: 'Derived' extends the generic base 'Base<i32>'")
+    "meta_members_nullability.pg"    = @("'Line.layer' (Layer?) would fit 'Obj' (CadObject) of 'DxfValue', but nullability must match")
 }
 
 foreach ($fx in $cases.Keys) {

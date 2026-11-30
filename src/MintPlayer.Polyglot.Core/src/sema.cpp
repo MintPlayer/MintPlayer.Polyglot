@@ -3620,51 +3620,64 @@ private:
     // compile-time-concrete names (never a type parameter: the compiler is generic-preserving, so there
     // is no point at which `T` is one type) and the member name a string literal. All diagnosed here in
     // target-independent sema so build/check/LSP agree.
+    // A Meta type argument: a compile-time-concrete name, never a type parameter or an instantiation (M6).
+    bool metaConcrete(const Expr& e, const std::string& method, const TypeRef& t, const char* what) {
+        if (t.kind != TypeRef::Kind::Named || t.name.empty()) {
+            diags_.error(e.pos, std::string("Meta's ") + what + " must be a named type");
+            return false;
+        }
+        if (genericsInScope_.count(t.name)) {
+            diags_.error(e.pos, std::string("Meta's ") + what + " cannot be a type parameter ('" +
+                                    t.name + "') — Meta resolves at transpile time and generics are "
+                                    "emitted generically, never specialized (M6, permanent)");
+            return false;
+        }
+        if (!t.args.empty()) {
+            diags_.error(e.pos, std::string("Meta's ") + what + " cannot be a generic instantiation");
+            return false;
+        }
+        if (!typeNames_.count(t.name)) {
+            diags_.error(e.pos, "unknown type '" + t.name + "' in Meta." + method);
+            return false;
+        }
+        return true;
+    }
+    // Meta's subject type: a user class or record.
+    bool metaSubject(const Expr& e, const std::string& tn) {
+        if (interfaceNames_.count(tn) || enumNames_.count(tn) || unionAllCases_.count(tn) ||
+            externClassNames_.count(tn) || attributeNames_.count(tn)) {
+            diags_.error(e.pos, "Meta's subject type <T> must be a user class or record ('" + tn + "')");
+            return false;
+        }
+        return true;
+    }
+    bool metaAttribute(const Expr& e, const std::string& an) {
+        if (!attributeNames_.count(an)) {
+            diags_.error(e.pos, "'" + an + "' is not an `attribute` declaration — Meta queries portable "
+                                    "(Tier 2) metadata only");
+            return false;
+        }
+        return true;
+    }
+
     TypeRef checkMetaCall(Expr& e) {
-        const std::string& method = e.lhs->text;
+        const std::string method = e.lhs->text; // a copy: the table forms replace `e`
+        if (method == "members" || method == "memberGroups") return desugarMetaTable(e, method == "memberGroups");
         if (method != "has" && method != "get" && method != "member" && method != "param") {
-            diags_.error(e.pos, "unknown Meta intrinsic '" + method + "' (has / get / member / param)");
+            diags_.error(e.pos, "unknown Meta intrinsic '" + method +
+                                    "' (has / get / member / param / members / memberGroups)");
             return tUnknown();
         }
         if (e.typeArgs.size() != 2) {
             diags_.error(e.pos, "Meta." + method + " takes exactly two type arguments: <T, A>");
             return tUnknown();
         }
-        auto concrete = [&](const TypeRef& t, const char* what) -> bool {
-            if (t.kind != TypeRef::Kind::Named || t.name.empty()) {
-                diags_.error(e.pos, std::string("Meta's ") + what + " must be a named type");
-                return false;
-            }
-            if (genericsInScope_.count(t.name)) {
-                diags_.error(e.pos, std::string("Meta's ") + what + " cannot be a type parameter ('" +
-                                        t.name + "') — Meta resolves at transpile time and generics are "
-                                        "emitted generically, never specialized (M6, permanent)");
-                return false;
-            }
-            if (!t.args.empty()) {
-                diags_.error(e.pos, std::string("Meta's ") + what + " cannot be a generic instantiation");
-                return false;
-            }
-            if (!typeNames_.count(t.name)) {
-                diags_.error(e.pos, "unknown type '" + t.name + "' in Meta." + method);
-                return false;
-            }
-            return true;
-        };
-        if (!concrete(e.typeArgs[0], "subject type <T>") || !concrete(e.typeArgs[1], "attribute type <A>"))
+        if (!metaConcrete(e, method, e.typeArgs[0], "subject type <T>") ||
+            !metaConcrete(e, method, e.typeArgs[1], "attribute type <A>"))
             return tUnknown();
         const std::string& tn = e.typeArgs[0].name;
         const std::string& an = e.typeArgs[1].name;
-        if (interfaceNames_.count(tn) || enumNames_.count(tn) || unionAllCases_.count(tn) ||
-            externClassNames_.count(tn) || attributeNames_.count(tn)) {
-            diags_.error(e.pos, "Meta's subject type <T> must be a user class or record ('" + tn + "')");
-            return tUnknown();
-        }
-        if (!attributeNames_.count(an)) {
-            diags_.error(e.pos, "'" + an + "' is not an `attribute` declaration — Meta queries portable "
-                                    "(Tier 2) metadata only");
-            return tUnknown();
-        }
+        if (!metaSubject(e, tn) || !metaAttribute(e, an)) return tUnknown();
         if (method == "param") {
             // Meta.param<T, A>("method", "param") — both names are string literals resolved at
             // transpile time against the declaration (M6: computed names cannot resolve).
@@ -3728,8 +3741,496 @@ private:
         }
         if (method == "has") return tNamed("bool");
         TypeRef result = e.typeArgs[1];
-        result.nullable = true;
+        result.nullable = !e.metaPresent; // the desugaring's own queries are of members known to carry A
         return result;
+    }
+
+    // ---- P42 D8/D9 (R3): `Meta.members<T, A, V>()` and `Meta.memberGroups<T, A, V, C>()` ----
+    // Rewritten HERE, in sema, into an ordinary list literal of std.meta constructions (PRD §3.3), so nothing new
+    // reaches lowering — per member of T carrying A:
+    //   MetaMember<T, A, V>("m", Meta.member<Owner, A>("m"), (_pg_o: T) => Case(_pg_o.m), <setter> | null)
+    // and for memberGroups one `MetaGroup<T, A, V, C>("Level", <Level's C or null>, [members])` per class level, root
+    // base first. A setter is a block lambda: `throw` is a statement, so it matches into a nullable local and throws
+    // after it, and a case with a nullable payload tests the case before it reads the payload (S5).
+    struct MetaTableMember {
+        std::string owner; // the declaring level
+        std::string name;
+        TypeRef type;
+        bool settable = false;
+    };
+    struct MetaCaseFit {
+        enum class How { Exact, Enum, Base } how = How::Exact;
+        std::string kase;
+        TypeRef payload;
+    };
+    static bool exactTypeRef(const TypeRef& a, const TypeRef& b) {
+        if (a.kind != b.kind || a.name != b.name || a.nullable != b.nullable || a.args.size() != b.args.size() ||
+            a.ret.size() != b.ret.size())
+            return false;
+        for (std::size_t i = 0; i < a.args.size(); ++i) if (!exactTypeRef(a.args[i], b.args[i])) return false;
+        for (std::size_t i = 0; i < a.ret.size(); ++i) if (!exactTypeRef(a.ret[i], b.ret[i])) return false;
+        return true;
+    }
+    static bool carries(const std::vector<AttrUse>& attrs, const std::string& an) {
+        for (const auto& a : attrs) if (a.name == an) return true;
+        return false;
+    }
+    static bool hasModifier(const std::vector<std::string>& mods, const char* m) {
+        for (const auto& x : mods) if (x == m) return true;
+        return false;
+    }
+
+    TypeRef desugarMetaTable(Expr& e, bool groups) {
+        const std::string method = groups ? "memberGroups" : "members";
+        const std::size_t want = groups ? 4 : 3;
+        if (e.typeArgs.size() != want) {
+            diags_.error(e.pos, "Meta." + method + " takes exactly " +
+                                    (groups ? "four type arguments: <T, A, V, C>" : "three type arguments: <T, A, V>"));
+            return tUnknown();
+        }
+        if (!e.args.empty()) {
+            diags_.error(e.pos, "Meta." + method + " takes no value arguments");
+            return tUnknown();
+        }
+        static const char* const what[] = {"subject type <T>", "attribute type <A>", "value union <V>",
+                                           "class attribute type <C>"};
+        for (std::size_t i = 0; i < want; ++i)
+            if (!metaConcrete(e, method, e.typeArgs[i], what[i])) return tUnknown();
+        const std::string tn = e.typeArgs[0].name, an = e.typeArgs[1].name, vn = e.typeArgs[2].name;
+        const std::string cn = groups ? e.typeArgs[3].name : std::string();
+        if (!metaSubject(e, tn) || !metaAttribute(e, an) || (groups && !metaAttribute(e, cn))) return tUnknown();
+        if (const TypeInfo* ti = typeInfoOf(tn); ti && !ti->generics.empty()) {
+            diags_.error(e.pos, "Meta." + method + "'s subject type <T> cannot be a generic class ('" + tn +
+                                    "') — the table's getters and setters take one concrete T");
+            return tUnknown();
+        }
+        // V: a non-generic union whose every case carries exactly one value.
+        auto vc = unionAllCases_.find(vn);
+        if (vc == unionAllCases_.end()) {
+            diags_.error(e.pos, "Meta." + method + "'s value type <V> must be a union whose cases each carry one value ('" +
+                                    vn + "' is not a union)");
+            return tUnknown();
+        }
+        for (const auto& c : vc->second) {
+            const FnSig& sig = unionCtors_.at(c);
+            if (!sig.generics.empty()) {
+                diags_.error(e.pos, "Meta." + method + "'s value union <V> cannot be generic ('" + vn + "')");
+                return tUnknown();
+            }
+            if (sig.params.size() != 1) {
+                diags_.error(e.pos, "Meta." + method + "'s value union <V> must carry exactly one value per case: '" + vn +
+                                        "." + c + "' carries " + std::to_string(sig.params.size()));
+                return tUnknown();
+            }
+        }
+        // std.meta's classes: linked by the front end for every program calling a table form (linkImplicitStd).
+        for (const char* cls : {"MetaMember", "MetaGroup"}) {
+            const ClassDecl* found = nullptr;
+            for (const auto& c : unit_->classes) if (c.name == cls) found = &c;
+            if (!found || found->originModule != "<prelude>") {
+                diags_.error(e.pos, std::string("Meta.") + method + " builds std.meta's '" + cls + "', but " +
+                                        (found ? "this program declares its own '" + std::string(cls) + "'; rename it"
+                                               : "std.meta is not linked"));
+                return tUnknown();
+            }
+        }
+        std::vector<std::string> levels;
+        if (groups) {
+            if (!metaLevels(e, tn, levels)) return tUnknown();
+        } else {
+            levels.push_back(tn);
+        }
+        // Every member carrying A, matched to its case — all diagnosed before anything is built.
+        std::vector<std::vector<std::pair<MetaTableMember, MetaCaseFit>>> table(levels.size());
+        bool ok = true;
+        for (std::size_t li = 0; li < levels.size(); ++li) {
+            std::vector<MetaTableMember> ms;
+            if (!metaLevelMembers(e, method, levels[li], an, ms)) ok = false;
+            for (auto& m : ms) {
+                MetaCaseFit fit;
+                if (!metaFitCase(e, method, m, vn, an, fit)) { ok = false; continue; }
+                table[li].push_back({std::move(m), std::move(fit)});
+            }
+        }
+        if (!ok) return tUnknown();
+
+        // A and C are named by the result's type, so their records are emitted even when no member carries A.
+        auto materialize = [&](const std::string& n) {
+            for (const auto& x : unit_->metaMaterialized) if (x == n) return;
+            unit_->metaMaterialized.push_back(n);
+        };
+        materialize(an);
+        if (groups) materialize(cn);
+
+        const SourcePos p = e.pos;
+        const TypeRef tT = e.typeArgs[0], tA = e.typeArgs[1], tV = e.typeArgs[2];
+        TypeRef memberT = tNamed("MetaMember");
+        memberT.args = {tT, tA, tV};
+        TypeRef memberList = tNamed("List");
+        memberList.args = {memberT};
+        auto membersOf = [&](std::size_t li) {
+            auto list = mtNode(ExprKind::ListLit, p);
+            for (const auto& [m, fit] : table[li]) list->args.push_back(metaEntry(p, tT, tA, tV, m, fit, vn));
+            return list;
+        };
+        ExprPtr result;
+        TypeRef resultType;
+        if (!groups) {
+            result = membersOf(0);
+            resultType = memberList;
+        } else {
+            TypeRef groupT = tNamed("MetaGroup");
+            groupT.args = {tT, tA, tV, e.typeArgs[3]};
+            resultType = tNamed("List");
+            resultType.args = {groupT};
+            result = mtNode(ExprKind::ListLit, p);
+            for (std::size_t li = 0; li < levels.size(); ++li) {
+                auto g = mtCall(mtName("MetaGroup", p), p);
+                g->typeArgs = groupT.args;
+                g->args.push_back(mtStr(levels[li], p));
+                bool levelCarries = false;
+                for (const auto& c : unit_->classes) if (c.name == levels[li]) levelCarries = carries(c.attributes, cn);
+                for (const auto& r : unit_->records) if (r.name == levels[li]) levelCarries = carries(r.attributes, cn);
+                if (levelCarries) {
+                    auto get = mtCall(mtMember(mtName("Meta", p), "get", p), p);
+                    get->typeArgs = {tNamed(levels[li]), e.typeArgs[3]};
+                    get->metaPresent = true;
+                    g->args.push_back(std::move(get));
+                } else {
+                    g->args.push_back(mtNode(ExprKind::NullLit, p));
+                }
+                g->args.push_back(membersOf(li));
+                result->args.push_back(std::move(g));
+            }
+        }
+        // Type the rewritten tree like any user code (the model records nothing: there is no source for it), then
+        // take its place. The intrinsic's type arguments stay on it for the D16 scope pass.
+        const bool savedRecord = recordModel_;
+        recordModel_ = false;
+        checkExpr(*result);
+        checkConvert(result, resultType, "Meta." + method);
+        recordModel_ = savedRecord;
+        std::vector<TypeRef> spelled = std::move(e.typeArgs);
+        e = std::move(*result);
+        e.typeArgs = std::move(spelled);
+        e.synthesized = true;
+        return resultType;
+    }
+
+    // memberGroups' levels: T and its base classes, root first. An extern base ends the chain (its members are native
+    // and carry no portable metadata); a generic base is refused.
+    bool metaLevels(const Expr& e, const std::string& tn, std::vector<std::string>& levels) {
+        std::string cur = tn;
+        for (int depth = 0; depth < 64 && !cur.empty(); ++depth) {
+            levels.push_back(cur);
+            std::string next;
+            for (const auto& c : unit_->classes) {
+                if (c.name != cur) continue;
+                for (const auto& b : c.bases) {
+                    if (b.kind != TypeRef::Kind::Named || interfaceNames_.count(b.name)) continue;
+                    if (externClassNames_.count(b.name)) break;
+                    if (!b.args.empty()) {
+                        diags_.error(e.pos, "Meta.memberGroups: '" + cur + "' extends the generic base '" + showTy(b) +
+                                                "' — memberGroups walks non-generic class levels only (a level's "
+                                                "members would need the base's type arguments)");
+                        return false;
+                    }
+                    next = b.name;
+                    break;
+                }
+            }
+            cur = next;
+        }
+        std::reverse(levels.begin(), levels.end());
+        return true;
+    }
+
+    // The members of `level` carrying `an`, in declaration order (a record's positional fields first). False after
+    // reporting a member a table cannot list.
+    bool metaLevelMembers(const Expr& e, const std::string& method, const std::string& level, const std::string& an,
+                          std::vector<MetaTableMember>& out) {
+        bool ok = true;
+        auto refuse = [&](const std::string& m, const std::string& why) {
+            diags_.error(e.pos, "Meta." + method + ": '" + level + "." + m + "' carries '" + an + "' but " + why);
+            ok = false;
+        };
+        auto body = [&](const std::vector<Member>& ms) {
+            for (const auto& m : ms) {
+                if (!carries(m.attributes, an)) continue;
+                if (m.kind != MemberKind::Field && m.kind != MemberKind::Property) {
+                    refuse(m.name, "is not a field or property (a table lists fields and properties)");
+                    continue;
+                }
+                if (hasModifier(m.modifiers, "static")) { refuse(m.name, "is static (a table lists instance members)"); continue; }
+                if (hasModifier(m.modifiers, "private")) {
+                    refuse(m.name, "is private (the table's getter and setter reach it from outside the class)");
+                    continue;
+                }
+                MetaTableMember mm;
+                mm.owner = level;
+                mm.name = m.name;
+                mm.type = m.type;
+                mm.settable = (m.kind == MemberKind::Field && m.isMutable) || (m.kind == MemberKind::Property && m.hasSetter);
+                out.push_back(std::move(mm));
+            }
+        };
+        for (const auto& r : unit_->records) {
+            if (r.name != level) continue;
+            for (const auto& f : r.fields) {
+                if (!carries(f.attributes, an)) continue;
+                MetaTableMember mm;
+                mm.owner = level;
+                mm.name = f.name;
+                mm.type = f.type;
+                out.push_back(std::move(mm)); // a record field is immutable: no setter
+            }
+            body(r.members);
+        }
+        for (const auto& c : unit_->classes) if (c.name == level) body(c.members);
+        return ok;
+    }
+
+    // PRD §3.3: the case of V a member's value travels in — exact payload type, else an enum's `i32` case, else the
+    // single case whose payload is a class or interface the member's type derives from. Nullability must agree. False
+    // after reporting why no case fits.
+    bool metaFitCase(const Expr& e, const std::string& method, const MetaTableMember& m, const std::string& vn,
+                     const std::string& an, MetaCaseFit& fit) {
+        const std::vector<std::string>& cases = unionAllCases_.at(vn);
+        auto payloadOf = [&](const std::string& c) { return unionCtors_.at(c).params[0]; };
+        const std::string shown = "Meta." + method + ": '" + m.owner + "." + m.name + "' (" + showTy(m.type) + ")";
+        auto list = [&](const std::vector<std::string>& cs) {
+            std::string s;
+            for (std::size_t i = 0; i < cs.size(); ++i)
+                s += (i ? (i + 1 == cs.size() ? " and '" : ", '") : "'") + cs[i] + "' (" + showTy(payloadOf(cs[i])) + ")";
+            return s;
+        };
+        std::vector<std::string> exact;
+        for (const auto& c : cases) if (exactTypeRef(m.type, payloadOf(c))) exact.push_back(c);
+        if (exact.size() > 1) {
+            diags_.error(e.pos, shown + " fits several cases of '" + vn + "' exactly, " + list(exact) +
+                                    " — its setter could not tell which to accept; give each type one case");
+            return false;
+        }
+        if (exact.size() == 1) {
+            fit.how = MetaCaseFit::How::Exact;
+            fit.kase = exact[0];
+            fit.payload = payloadOf(exact[0]);
+            return true;
+        }
+        const bool isEnum = m.type.kind == TypeRef::Kind::Named && m.type.args.empty() && enumNames_.count(m.type.name);
+        if (isEnum) {
+            if (m.type.nullable) {
+                diags_.error(e.pos, shown + " is a nullable enum, which no case of '" + vn + "' carries — an enum "
+                                        "travels in the union's non-null 'i32' case");
+                return false;
+            }
+            std::vector<std::string> ints;
+            for (const auto& c : cases) if (exactTypeRef(payloadOf(c), tNamed("i32"))) ints.push_back(c);
+            if (ints.size() > 1) {
+                diags_.error(e.pos, shown + " is an enum, which travels as i32, and several cases of '" + vn +
+                                        "' carry i32: " + list(ints));
+                return false;
+            }
+            if (ints.size() == 1) {
+                fit.how = MetaCaseFit::How::Enum;
+                fit.kase = ints[0];
+                fit.payload = tNamed("i32");
+                return true;
+            }
+        }
+        // A nominal member type may travel in a case of a class or interface it derives from (the setter checks the
+        // subtype with `as`, so an extern type, which has no runtime test, matches exactly only).
+        const std::string& mn = m.type.name;
+        const bool nominal = m.type.kind == TypeRef::Kind::Named && m.type.args.empty() && !mn.empty() && !isEnum &&
+                             !isBuiltinType(mn) && !externClassNames_.count(mn) && !unionAllCases_.count(mn) &&
+                             typeNames_.count(mn);
+        std::vector<std::string> bases, nullability;
+        if (nominal)
+            for (const auto& c : cases) {
+                const TypeRef pt = payloadOf(c);
+                if (pt.kind != TypeRef::Kind::Named || !pt.args.empty() || pt.name == mn || !derivesFrom(mn, pt.name)) continue;
+                (pt.nullable == m.type.nullable ? bases : nullability).push_back(c);
+            }
+        if (bases.size() > 1) {
+            diags_.error(e.pos, shown + " fits several base-class cases of '" + vn + "', " + list(bases) +
+                                    " — add a case for its own type, or remove one of them");
+            return false;
+        }
+        if (bases.size() == 1) {
+            fit.how = MetaCaseFit::How::Base;
+            fit.kase = bases[0];
+            fit.payload = payloadOf(bases[0]);
+            return true;
+        }
+        for (const auto& c : cases) { // the same type up to `?`
+            TypeRef pt = payloadOf(c), mt = m.type;
+            pt.nullable = mt.nullable = false;
+            if (exactTypeRef(pt, mt)) nullability.push_back(c);
+        }
+        if (!nullability.empty()) {
+            diags_.error(e.pos, shown + " would fit " + list(nullability) + " of '" + vn +
+                                    "', but nullability must match: give it a case carrying '" + showTy(m.type) + "'");
+            return false;
+        }
+        diags_.error(e.pos, shown + " matches no case of '" + vn + "' — every member carrying '" + an +
+                                "' needs a case carrying its type, a class it derives from, or i32 for an enum");
+        return false;
+    }
+
+    // ---- the desugaring's AST builders (every node sits at the intrinsic's position) ----
+    static ExprPtr mtNode(ExprKind k, SourcePos p) {
+        auto x = std::make_unique<Expr>();
+        x->kind = k;
+        x->pos = p;
+        return x;
+    }
+    static ExprPtr mtName(const std::string& n, SourcePos p) { auto x = mtNode(ExprKind::Name, p); x->text = n; return x; }
+    static ExprPtr mtStr(const std::string& s, SourcePos p) { auto x = mtNode(ExprKind::StringLit, p); x->text = s; return x; }
+    static ExprPtr mtBool(bool b, SourcePos p) { auto x = mtNode(ExprKind::BoolLit, p); x->boolVal = b; return x; }
+    static ExprPtr mtMember(ExprPtr recv, const std::string& n, SourcePos p) {
+        auto x = mtNode(ExprKind::Member, p);
+        x->lhs = std::move(recv);
+        x->text = n;
+        return x;
+    }
+    static ExprPtr mtCall(ExprPtr callee, SourcePos p) { auto x = mtNode(ExprKind::Call, p); x->lhs = std::move(callee); return x; }
+    static ExprPtr mtWrap(ExprKind k, ExprPtr operand, SourcePos p, const TypeRef& t = {}) { // Cast / As / NullAssert
+        auto x = mtNode(k, p);
+        x->lhs = std::move(operand);
+        x->castType = t;
+        return x;
+    }
+    static ExprPtr mtBinary(const char* op, ExprPtr l, ExprPtr r, SourcePos p) {
+        auto x = mtNode(ExprKind::Binary, p);
+        x->text = op;
+        x->lhs = std::move(l);
+        x->rhs = std::move(r);
+        return x;
+    }
+    static ExprPtr mtNot(ExprPtr operand, SourcePos p) { auto x = mtNode(ExprKind::Unary, p); x->text = "!"; x->lhs = std::move(operand); return x; }
+    static StmtPtr mtStmt(StmtKind k, SourcePos p) { auto s = std::make_unique<Stmt>(); s->kind = k; s->pos = p; s->namePos = p; return s; }
+    static StmtPtr mtLet(const std::string& n, ExprPtr v, SourcePos p, const TypeRef* declType = nullptr) {
+        auto s = mtStmt(StmtKind::Let, p);
+        s->name = n;
+        s->value = std::move(v);
+        if (declType) { s->declType = *declType; s->hasDeclType = true; }
+        return s;
+    }
+    static StmtPtr mtAssign(ExprPtr target, ExprPtr value, SourcePos p) {
+        auto s = mtStmt(StmtKind::Assign, p);
+        s->target = std::move(target);
+        s->op = "=";
+        s->value = std::move(value);
+        return s;
+    }
+    // `if cond { throw Error("text") }`
+    static StmtPtr mtThrowIf(ExprPtr cond, const std::string& text, SourcePos p) {
+        auto th = mtStmt(StmtKind::Throw, p);
+        auto err = mtCall(mtName("Error", p), p);
+        err->args.push_back(mtStr(text, p));
+        th->value = std::move(err);
+        auto s = mtStmt(StmtKind::If, p);
+        s->value = std::move(cond);
+        s->thenBody.push_back(std::move(th));
+        return s;
+    }
+    // `match _pg_v { Case(_pg_x) => _pg_x, _ => null }`, or with `test` `match _pg_v { Case(_) => true, _ => false }`.
+    static ExprPtr mtCaseMatch(const std::string& kase, bool test, SourcePos p) {
+        auto m = mtNode(ExprKind::Match, p);
+        m->lhs = mtName("_pg_v", p);
+        MatchArm hit;
+        hit.pattern.kind = PatKind::Ctor;
+        hit.pattern.name = kase;
+        hit.pattern.pos = p;
+        Pattern sub;
+        sub.kind = test ? PatKind::Wildcard : PatKind::Binding;
+        sub.name = test ? std::string() : std::string("_pg_x");
+        sub.pos = p;
+        hit.pattern.sub.push_back(std::move(sub));
+        hit.body = test ? mtBool(true, p) : mtName("_pg_x", p);
+        MatchArm miss;
+        miss.pattern.kind = PatKind::Wildcard;
+        miss.pattern.pos = p;
+        miss.body = test ? mtBool(false, p) : mtNode(ExprKind::NullLit, p);
+        m->arms.push_back(std::move(hit));
+        m->arms.push_back(std::move(miss));
+        return m;
+    }
+    static Param mtParam(const std::string& n, const TypeRef& t, SourcePos p) {
+        Param prm;
+        prm.name = n;
+        prm.type = t;
+        prm.pos = p;
+        return prm;
+    }
+
+    // One `MetaMember<T, A, V>(…)` construction.
+    ExprPtr metaEntry(SourcePos p, const TypeRef& tT, const TypeRef& tA, const TypeRef& tV, const MetaTableMember& m,
+                      const MetaCaseFit& fit, const std::string& vn) {
+        using How = MetaCaseFit::How;
+        auto field = [&] { return mtMember(mtName("_pg_o", p), m.name, p); };
+        auto entry = mtCall(mtName("MetaMember", p), p);
+        entry->typeArgs = {tT, tA, tV};
+        entry->args.push_back(mtStr(m.name, p));
+        auto attr = mtCall(mtMember(mtName("Meta", p), "member", p), p);
+        attr->typeArgs = {tNamed(m.owner), tA};
+        attr->args.push_back(mtStr(m.name, p));
+        attr->metaPresent = true;
+        entry->args.push_back(std::move(attr));
+        // the getter: (_pg_o: T) => Case(_pg_o.m), an enum through `(i32)`
+        auto getter = mtNode(ExprKind::Lambda, p);
+        getter->params.push_back(mtParam("_pg_o", tT, p));
+        auto wrap = mtCall(mtName(fit.kase, p), p);
+        wrap->args.push_back(fit.how == How::Enum ? mtWrap(ExprKind::Cast, field(), p, tNamed("i32")) : field());
+        getter->lhs = std::move(wrap);
+        entry->args.push_back(std::move(getter));
+        if (!m.settable) {
+            entry->args.push_back(mtNode(ExprKind::NullLit, p));
+            return entry;
+        }
+        // the setter: (_pg_o: T, _pg_v: V) => { … }
+        const std::string where = m.owner + "." + m.name + ": ";
+        const std::string caseText = where + "the value is not a " + vn + "." + fit.kase;
+        auto setter = mtNode(ExprKind::Lambda, p);
+        setter->flag = true;
+        setter->params.push_back(mtParam("_pg_o", tT, p));
+        setter->params.push_back(mtParam("_pg_v", tV, p));
+        auto& b = setter->block;
+        auto isNull = [&](const char* n, const char* op) { return mtBinary(op, mtName(n, p), mtNode(ExprKind::NullLit, p), p); };
+        TypeRef slot = fit.payload; // the payload, made nullable for the null sentinel
+        slot.nullable = true;
+        if (!m.type.nullable) {
+            // let _pg_r: P? = match …;  if _pg_r == null { throw };  then the member takes _pg_r!
+            b.push_back(mtLet("_pg_r", mtCaseMatch(fit.kase, false, p), p, &slot));
+            b.push_back(mtThrowIf(isNull("_pg_r", "=="), caseText, p));
+            auto value = mtWrap(ExprKind::NullAssert, mtName("_pg_r", p), p);
+            if (fit.how == How::Enum) {
+                value = mtWrap(ExprKind::Cast, std::move(value), p, m.type); // unchecked `(E)n`, D22
+            } else if (fit.how == How::Base) {
+                b.push_back(mtLet("_pg_d", mtWrap(ExprKind::As, std::move(value), p, m.type), p));
+                b.push_back(mtThrowIf(isNull("_pg_d", "=="), where + "the " + vn + "." + fit.kase +
+                                                                  " payload is not a " + m.type.name, p));
+                value = mtWrap(ExprKind::NullAssert, mtName("_pg_d", p), p);
+            }
+            b.push_back(mtAssign(field(), std::move(value), p));
+        } else {
+            // A nullable payload has no null sentinel: test the case first.
+            b.push_back(mtLet("_pg_ok", mtCaseMatch(fit.kase, true, p), p));
+            b.push_back(mtThrowIf(mtNot(mtName("_pg_ok", p), p), caseText, p));
+            if (fit.how == How::Base) {
+                TypeRef sub = m.type;
+                sub.nullable = false;
+                b.push_back(mtLet("_pg_r", mtCaseMatch(fit.kase, false, p), p, &slot));
+                b.push_back(mtLet("_pg_d", mtWrap(ExprKind::As, mtName("_pg_r", p), p, sub), p));
+                b.push_back(mtThrowIf(mtBinary("&&", isNull("_pg_r", "!="), isNull("_pg_d", "=="), p),
+                                      where + "the " + vn + "." + fit.kase + " payload is not a " + m.type.name, p));
+                b.push_back(mtAssign(field(), mtName("_pg_d", p), p));
+            } else {
+                b.push_back(mtAssign(field(), mtCaseMatch(fit.kase, false, p), p));
+            }
+        }
+        entry->args.push_back(std::move(setter));
+        return entry;
     }
 
     // P37 B3: check an `if` condition, accepting `is` bindings along its top-level `&&` spine only —

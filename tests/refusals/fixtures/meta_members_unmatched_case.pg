@@ -1,0 +1,19 @@
+// REFUSED (P42 R3, T3.5): a member carrying the attribute whose type matches no case of the value union. The
+// message names the member and its type.
+import "std.io"
+
+attribute Code(n: i32)
+
+union DxfValue {
+  Real(f: f64),
+  Text(s: string)
+}
+
+class Line {
+  [Code(39)] var thickness: f64 = 0.0
+  [Code(70)] var flags: i32 = 0
+}
+
+fn main() {
+  print(Meta.members<Line, Code, DxfValue>().count)
+}

@@ -186,3 +186,4 @@ void run_p42_enums();         // P42 (issue #83) slice 1, D22: enums are i32 und
 void run_p42_stdfiles();      // P42 (issue #83) slice 1b, D21: std modules as shared output files
 void run_p42_binary();        // P42 (issue #83) slice 2: std.binary spellings, per-use refusal, reachability
 void run_p42_encoding();      // P42 (issue #83) slice 3: std.encoding's page modules and the generated tables
+void run_p42_meta();          // P42 (issue #83) slice 4: Meta.members / memberGroups desugaring

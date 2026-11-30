@@ -1,0 +1,3 @@
+radius get/set
+Circle.radius: the value is not a DxfValue.Real
+Real 2.5 after 1 write

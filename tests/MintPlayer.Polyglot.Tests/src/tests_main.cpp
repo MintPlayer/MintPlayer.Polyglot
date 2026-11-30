@@ -44,6 +44,7 @@ int main() {
     run_p42_stdfiles();
     run_p42_binary();
     run_p42_encoding();
+    run_p42_meta();
 
     if (g_failures == 0) {
         std::cout << "\nAll tests passed.\n";

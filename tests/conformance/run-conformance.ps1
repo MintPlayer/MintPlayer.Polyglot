@@ -87,6 +87,8 @@ $expectedRefusers = @(
     'operator_unary', 'operator_bitwise', 'operator_compound', 'operator_convert',
     # Same gate as prop_accessors: PHP has no property setters (< 8.4).
     'prop_block_accessors',
+    # P42 R3 (T3.2): a Meta.members table over a read-write property (the same property-setter gate).
+    'meta_members_property_setter',
     # Review round 6 — init-order/constructors half: a property setter + an arithmetic operator (both gates above).
     'init_order_setter_op',
     # Review round 7 — language half: a compound `+=` through a user arithmetic operator (the gate above).

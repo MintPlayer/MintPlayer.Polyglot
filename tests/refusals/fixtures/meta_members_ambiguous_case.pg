@@ -1,0 +1,26 @@
+// REFUSED (P42 R3, T3.6): a `Line?` member with no case of its own fits two base-class cases, `Obj(CadObject?)` and
+// `Ent(Entity?)`. Its setter could not tell which to accept; the message names the member and both cases.
+import "std.io"
+
+attribute Code(n: i32)
+
+abstract class CadObject {
+  var handle: i32 = 0
+}
+
+abstract class Entity : CadObject {
+}
+
+class Line : Entity {
+  [Code(330)] var next: Line? = null
+}
+
+union DxfValue {
+  Int(n: i32),
+  Obj(o: CadObject?),
+  Ent(e: Entity?)
+}
+
+fn main() {
+  print(Meta.members<Line, Code, DxfValue>().count)
+}
