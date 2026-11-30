@@ -639,7 +639,7 @@ the rest. The guard legs measure the result in CI; if a profile is needed again,
   - The 50-top fixture is timed cold only.
   - The ratio gate is scaled to the work (closure lines over the roots), because the 50-top fixture's work grows
     ×2.16 when N doubles. The limit stays 2.3, read as "linear is 2.0".
-  - Measured on three CI runs (cold, 800 modules): one top 1.7–3.4 s, 50 tops 31–42 s, on either target; which
+  - Measured on four CI runs (cold, 800 modules): one top 1.7–3.4 s, 50 tops 31–42 s, on either target; which
     target is slower is runner variance. All are under the 60 s gate (~1.4× headroom over the worst). The 50-top
     shape misses the ≤ 30 s acceptance; per D17 that goes to the maintainer, and the cross-root reuse it needs
     is #86 item 3.

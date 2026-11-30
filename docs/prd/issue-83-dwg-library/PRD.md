@@ -615,18 +615,21 @@ instead. LSP incremental analysis becomes a separate issue (D18): #86.
   it twice per size, interleaved (400, 800, 400, 800), so a slow stretch lands on both sides, and the ratio
   reads the fastest build of each size. The 60 s gate reads every cold build at 800 modules: the slowest must
   pass. The second round costs the leg about 55 s, which keeps it inside the five-minute wall beside `coverage`.
-- **Measured** (three CI runs on `ubuntu-22.04`, cold builds of 800 modules):
+- **Measured** (four CI runs on `ubuntu-22.04`, cold builds of 800 modules; no commit after `61458dd` touches the
+  compiler):
 
   | Run | C# 1 top | TS 1 top | C# 50 tops | TS 50 tops |
   |---|---|---|---|---|
   | 46351956193 (`4595fd6`) | 3.04 s | 1.83 s | 41.0 s | 32.4 s |
   | 46352524326 (`61458dd`) | 1.70 s | 3.35 s | 31.0 s | 42.1 s |
   | 46353048553 (`347ec51`) | 3.07 s | 1.98 s | 40.2 s | 35.2 s |
+  | 46354535767 (`6231839`) | 2.65 s | 2.59 s | 39.4 s | 38.5 s |
 
   - **The gap between the targets is runner variance.** Which target is slower changes from run to run, and the
     same build moves by up to 30 % between runs (TS at 50 tops: 32.4 s, then 42.1 s).
   - **Ratios.** On `347ec51`, the 50-top raw ratio t(800)/t(400) is 2.19 (C#) and 2.22 (TS) over ×2.16 the
-    work, which scales to 2.03 and 2.06.
+    work, which scales to 2.03 and 2.06. On `6231839`, the same code read 2.41 raw for TS (16.0 s / 38.5 s),
+    2.23 scaled: noise alone, 3 % under the limit. That is why the shape now runs two rounds (see above).
   - **Against S10's baseline:**
     - one top went from 9.3 s to 1.7–3.1 s (C#) and from 25.8 s to 1.8–3.4 s (TS);
     - 50 tops went from 50 s to 31–41 s (C#) and from 353 s to 32–42 s (TS).
