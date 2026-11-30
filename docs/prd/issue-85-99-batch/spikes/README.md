@@ -86,9 +86,22 @@ is in `python-packages/results.txt` (Python 3.13.3).
 
 Resolved by reading the code when slice 11 starts. *Pending.*
 
-## S6 — bounded generics at the edges (D9, D10)
+## S6 — bounded generics at the edges (D9, D10) — done 2026-11-30, by reading the code
 
-Resolved when slices 6 and 7 start. *Pending.*
+The three cases the PLAN named, read in sema.cpp, the four manifests and the prelude:
+
+| Case | What the code does today | What slices 6–7 must do |
+|---|---|---|
+| The `Option<X>` / native `X?` boundary with `X` a type parameter | `normalizeOptional` rewrites **every** `T?` of a type parameter in scope to `Option<T>`, before the tables are built (sema `normalizeOptionalGenerics`, and lazily for `let` types, casts and type arguments). Lifting only the extern refusal (as D9 was written) would leave #93's own repro, `fn get(name): T? => this.byName.get(name)`, returning an `Option<T>`: the binding's native null would be converted at the boundary into `None`, and the C# API would read `Option<Layer>` instead of `Layer?`. | **Slice 6 (D9 extended):** the predicate that lifts the refusal also decides the normalization — a *reference* type parameter's `T?` stays native (`optionGenerics()` excludes it). `unifyGeneric` binds `T` to the argument's non-null form for a native `T?` parameter (it could not meet one before). |
+| C# `T?` under `where T : class, IFoo` and `where T : Named` | The C# file starts with `#nullable enable`; `Map.get` binds to `(… ? $tmp : ($T)null)`, so `$T` is the call's type, `T?`. Under either constraint, `T?` is a nullable reference and `(T?)null` is legal. Under an interface-only constraint, `(T?)null` is CS0037 territory (a struct could implement it). `where T : class, Named` is CS0450 and `class` with `notnull` (our `IMapKey`) CS0449. Python writes no annotations; PHP writes no parameter type hints (`identType` is only used for `new`, statics and declarations), so a native `T?` needs nothing there. | Slice 6: the C# where-clause emits the marker first (`generics.classMarker`); sema refuses the redundant/contradictory combinations instead of emitting them. |
+| An operator a bound declares (the comment above `refuseTypeParamOperator` vs. the code) | The comment says a bounded `T` whose bound declares the operator "resolves before this check"; it does not. `checkBinary` looks for an operator method only when `knownType(lt)`, which is false for a type parameter, so `refuseTypeParamOperator` refuses `a + b` on `T: Vec` like on an unbounded `T`. Member reads and method calls on `T` are typed `Unknown` and emitted as written (#94). | **Slice 7:** `resolveMemberReceiver(T)` maps a bounded `T` to its bound before the operator/member/indexer lookups, then `refuseTypeParamOperator` only sees the unbounded case. |
+
+Also found: `popGenerics` erased a name from `genericsInScope_` even when an enclosing declaration's parameter of
+the same name was still in scope (a method `<T>` inside a class `<T>`). Slice 6's `genericBounds_` stack fixes it.
+The **value types** a `class` marker must refuse are the numeric scalars, `bool`, `char`, enums and tuples (C#
+`ValueTuple`); every other extern class in the prelude (`List`, `Map`, `Bytes`, `Error`, `Array`, `string`) is a
+reference type on all four targets, and the scalar "member carrier" extern classes (`extern class i32`) are caught
+by the scalar test.
 
 ## S7 — the size of the module-scoping change (D15)
 

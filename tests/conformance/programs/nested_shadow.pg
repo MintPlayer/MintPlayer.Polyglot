@@ -4,7 +4,10 @@
 // function, so a true shadow (`trueShadow`) overwrote the outer `x` and returned 20; they rename it (`x__sh0`). Every
 // binder kind is here: a nested `let`, a `while` body's `let`, a loop binding, a `use` and a `catch` variable, a match
 // arm's pattern variable and an `is` binding. A lambda's own locals are a fresh declaration space (C# 8), so they keep
-// their names.
+// their names. A `use` variable and an `is` binding escape on EVERY target — each is emitted in the enclosing block
+// while Polyglot scopes it to one statement — so two sibling `use s` blocks (`scoped`: a TS redeclaration) and an
+// `is` binding that shadows a live `d` read after its `if` (`named`: it used to read the test's binding) are renamed
+// on TS too.
 import "std.io"
 
 class Scope {
@@ -81,6 +84,9 @@ fn scoped(): i32 {
   use s = Scope(1) {
     print(s.id)
   }
+  use s = Scope(2) {
+    print(s.id)
+  }
   let s = 5
   return s
 }
@@ -110,6 +116,15 @@ fn named(a: Animal, deep: bool): string {
     }
   }
   let d = "-"
+  if deep {
+    if a is Dog d {
+      out = out + d.name
+    }
+    out = out + d
+  }
+  if a is Dog d {
+    out = out + d.name
+  }
   return out + d
 }
 

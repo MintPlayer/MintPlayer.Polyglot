@@ -224,6 +224,22 @@ void slice5ScopeLegalizer() {
     EmitResult tsShadow = compile(shadow, findTarget("typescript"), nullptr, LibConfig{{"io"}});
     check(tsShadow.ok && !has(tsShadow.code, "__sh") && !has(tsShadow.code, "__cs"),
           "P43 D4: TS (lexical) renames nothing");
+    // Escaping binders (every target): two sibling `use s` blocks are two declarations in one emitted block.
+    const char* uses = "class R {\n  let id: i32\n  constructor(id: i32) {\n    this.id = id\n  }\n"
+                       "  fn dispose() {\n    print(this.id)\n  }\n}\n"
+                       "fn u(): i32 {\n  use s = R(1) {\n    print(s.id)\n  }\n  use s = R(2) {\n    print(s.id)\n  }\n"
+                       "  return 0\n}\n";
+    EmitResult tsUse = compile(uses, findTarget("typescript"), nullptr, LibConfig{{"io"}});
+    check(tsUse.ok && has(tsUse.code, "s__sh0") && has(tsUse.code, "s__sh1"),
+          "P43 D4: TS renames sibling `use` variables of one name (" + firstErr(tsUse) + ")");
+    // Function-scoped targets: a local named like a module value would make the name local to the whole function.
+    const char* global = "let limit = 10\nfn g(c: bool): i32 {\n  var r = limit\n  if c {\n    let limit = 3\n"
+                         "    r = r + limit\n  }\n  return r\n}\n";
+    for (const char* t : {"python", "php"}) {
+        EmitResult r = compile(global, findTarget(t), nullptr, LibConfig{{"io"}});
+        check(r.ok && has(r.code, "limit__sh0"),
+              "P43 D4: " + std::string(t) + " renames a local that shadows a module value (" + firstErr(r) + ")");
+    }
     // The manifest trait: the old boolean refuses at load and names its replacement; an unknown value refuses.
     SpecLoadResult old = loadBackendSpec(R"({"name":"t","assignmentOrder":"targetFirst","forbidsShadowedLocals":true})");
     check(!old.ok && anySpecError(old, "'forbidsShadowedLocals' was replaced by 'localScoping'"),
@@ -232,6 +248,72 @@ void slice5ScopeLegalizer() {
     check(!bogus.ok && anySpecError(bogus, "'localScoping' must be"), "P43 D4: an unknown localScoping refuses");
     SpecLoadResult fn = loadBackendSpec(R"({"name":"t","assignmentOrder":"targetFirst","localScoping":"function"})");
     check(fn.ok && fn.spec.localScoping == LocalScoping::Function, "P43 D4: localScoping loads");
+}
+
+void slice6ReferenceTypeParams() {
+    // #93 (D9): a class bound or the `class` marker makes `T?` a native nullable; Map<string, T>.get is allowed.
+    const std::string decls =
+        "import { Map } from \"std.collections\"\n"
+        "abstract class Named {\n  var name: string = \"\"\n}\n"
+        "interface IStyle {\n  fn font(): string\n}\n"
+        "class Registry<T: Named> {\n  private let byName: Map<string, T> = Map<string, T>()\n"
+        "  fn get(key: string): T? => this.byName.get(key)\n}\n"
+        "class Table<T: class & IStyle> {\n  private let rows: Map<string, T> = Map<string, T>()\n"
+        "  fn find(key: string): T? => this.rows.get(key)\n}\n";
+    for (const char* t : {"csharp", "typescript", "python", "php"}) {
+        EmitResult r = compileStd(decls, findTarget(t));
+        check(r.ok, "P43 D9: " + std::string(t) + " compiles a reference T's native `T?` (" + firstErr(r) + ")");
+        check(!has(r.code, "Option<T> get(") && !has(r.code, "Option<T> find("),
+              "P43 D9: " + std::string(t) + " keeps a reference T's `T?` native (" + firstErr(r) + ")");
+    }
+    EmitResult cs = compileStd(decls, findTarget("csharp"));
+    check(cs.ok && has(cs.code, "public T? get(string key)") && has(cs.code, "public T? find(string key)") &&
+              has(cs.code, "where T : Named") && has(cs.code, "where T : class, IStyle"),
+          "P43 D9: C# spells the class bound, and the `class` marker first in its where-clause");
+    EmitResult ts = compileStd(decls, findTarget("typescript"));
+    check(ts.ok && has(ts.code, "T extends IStyle") && !has(ts.code, "extends class") && has(ts.code, "T | null"),
+          "P43 D9: TS erases the marker and writes `T | null`");
+    // An unconstrained or interface-only T still has no faithful native null: refused, and the fix is named.
+    const std::string iface =
+        "import { Map } from \"std.collections\"\ninterface IStyle {\n  fn font(): string\n}\n"
+        "class Table<T: IStyle> {\n  private let rows: Map<string, T> = Map<string, T>()\n"
+        "  fn has(key: string): bool => this.rows.get(key) != null\n}\n";
+    EmitResult ir = compileStd(iface, findTarget("csharp"));
+    check(!ir.ok && has(firstErr(ir), "'Map.get' yields 'T?' while 'T' may be a value type") &&
+              has(firstErr(ir), "add the 'class' marker"),
+          "P43 D9: an interface-only T is still refused, with the marker suggested (" + firstErr(ir) + ")");
+    // A user-written `T?` of an interface-only T stays an Option (unchanged).
+    EmitResult opt = compileStd("interface IStyle {\n  fn font(): string\n}\n"
+                                "fn first<T: IStyle>(xs: List<T>): T? => if xs.count > 0 { xs[0] } else { null }\n",
+                                findTarget("csharp"));
+    check(opt.ok && has(opt.code, "Option<T>"), "P43 D9: an interface-only T's `T?` is still an Option (" + firstErr(opt) + ")");
+    // The marker's own rules.
+    auto err = [](const std::string& src) { return typeErr(src); }; // the first error ("" = it compiled)
+    check(has(err("abstract class Named {\n  var name: string = \"\"\n}\nclass R<T: class & Named> {\n}\n"),
+              "the 'class' marker on 'T' is redundant: its bound 'Named' is already a reference type"),
+          "P43 D9: `class` beside a class bound is refused (C# CS0450)");
+    check(has(err("class R<T: class & INumber> {\n}\n"), "'T' cannot be both 'class' and 'INumber'"),
+          "P43 D9: `class` with INumber is refused");
+    check(has(err("class R<T: class & class> {\n}\n"), "duplicate 'class' in the bounds of 'T'"),
+          "P43 D9: a duplicate marker is refused");
+    check(has(err("class Box<T: class> {\n}\nfn f(): i32 {\n  let b = Box<i32>()\n  return 0\n}\n"),
+              "'i32' is a value type, but 'T: class' takes reference types only"),
+          "P43 D9: a value-type argument for a `class` T is refused");
+    check(has(err("class Box<T: class> {\n}\nfn f<U>(u: U): Box<U> => Box<U>()\n"),
+              "the type parameter 'U' may be a value type"),
+          "P43 D9: forwarding an unmarked type parameter to a `class` T is refused (C# CS0452)");
+    const std::string marked = err("class Box<T: class> {\n}\nfn f<U: class>(u: U): Box<U> => Box<U>()\n");
+    check(marked.empty(), "P43 D9: forwarding a marked type parameter is accepted (" + marked + ")");
+    check(has(err("abstract class Named {\n  var name: string = \"\"\n}\nclass Layer : Named {\n}\n"
+                  "class Reg<T: Named> {\n}\nfn f(): i32 {\n  let r = Reg<Layer?>()\n  return 0\n}\n"),
+              "a nullable argument is refused, since 'T' is a reference type parameter"),
+          "P43 D9: a nullable argument for a reference T is refused");
+    // Inference: a native `T?` parameter binds T to the argument's non-null type.
+    EmitResult inf = compileStd("abstract class Named {\n  var name: string = \"\"\n}\nclass Layer : Named {\n}\n"
+                                "fn orElse<T: Named>(a: T?, b: T): T => a ?? b\n"
+                                "fn g(m: Layer?): Layer => orElse(m, Layer())\n",
+                                findTarget("csharp"));
+    check(inf.ok, "P43 D9: `orElse(Layer?, Layer)` infers T = Layer, so its `T` result fits a `Layer` (" + firstErr(inf) + ")");
 }
 
 } // namespace
@@ -250,4 +332,6 @@ void run_p43() {
     slice4LiteralTyping();
     // ---- Slice 5: the scope legalizer, every binder, per target scoping (#96, D4) ---------------------------------
     slice5ScopeLegalizer();
+    // ---- Slice 6: reference type parameters — the `class` marker and a native `T?` (#93, D9) ----------------------
+    slice6ReferenceTypeParams();
 }

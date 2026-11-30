@@ -552,7 +552,23 @@ compile-time-only — erased from the emitted C#/TS, which already type-check nu
 Bounds are enforced on **generic types as well as functions** — on every spelled type
 (`let b: NumBox<string>` is refused for `class NumBox<T: INumber>`), on explicit construction type
 arguments, and on inferred ones (`NumBox("x")`). An interface/class bound needs that type or a subtype
-(nominal, by name); a type parameter forwarded from an enclosing generic is not judged.
+(nominal, by name); a type parameter forwarded from an enclosing generic is not judged against a nominal bound.
+
+**Reference type parameters** (P43 D9, #93). A type parameter is a *reference type parameter* when every
+argument it can take is a reference type: a bound is a record, a class (abstract or not) or a union, or its
+bound list carries the **`class` marker** — `T: class`, `T: class & IEntry` (`class` is one of the
+`&`-joined items, in any position). Its `T?` is then a **native nullable**, not an `Option<T>`: C# `where T :
+Named` / `where T : class, IEntry` make `T?` a nullable reference, TS writes `T | null`, Python and PHP hold
+`None`/`null`. So `fn get(name: string): T? => this.byName.get(name)` inside `class Registry<T: Named>` returns
+the `Map` binding's null as is, and `Registry<Layer>.get` is a `Layer?`. A parameter typed `T?` binds `T` to the
+argument's non-null form (`orElse(maybeLayer, layer)` infers `T = Layer`). Every other type parameter
+(unbounded, or bounded only by interfaces — C# lets a struct implement an interface, and `(T)null` is then
+CS0037) keeps the `Option<T>` form. The rules: a value type (a numeric scalar, `bool`, `char`, an enum, a
+tuple) cannot instantiate a `class`-marked `T`, nor can a forwarded type parameter that is not itself a
+reference type parameter (C# CS0452); a **nullable** argument is refused for any reference type parameter
+(`Registry<Layer?>` would make `T?` both "absent" and "a stored null"); and `class` beside a class/record/union
+bound is refused as redundant (C# CS0450), as is `class` with `INumber` or `IMapKey`. The marker is spelled by
+the manifest's `generics.classMarker` (C# `class`, first among the constraints) and erased elsewhere.
 
 **Members of a generic type are typed through the receiver** (P40 slice 7): `Cell<string>.first(): V`
 is a `string`, `Box<i32>.value` an `i32`, `Box<i32>.set(v: T)` takes an `i32`, and a member inherited
@@ -560,8 +576,9 @@ through `class D<U> : B<List<U>>` sees `B`'s parameter as `List<…>`. A constru
 infers them from the constructor arguments (`Cell(3)` is `Cell<i32>`, and every target spells it). A
 user class's `T?` member reads as `Option<i32>` (the representation its body uses, exactly like a generic
 function's `T?` result); an **`extern class`**'s `V?` member is a *native* nullable once `V` is concrete
-(`int?` on C#), and is refused while `V` is still a type parameter (a binding's native null has no
-faithful form there, §3.C).
+(`int?` on C#), and is refused while `V` is still a type parameter that may be a value type (a binding's
+native null has no faithful form there, §3.C) — a reference type parameter (above, P43 D9) reads it as its own
+native `V?`.
 
 **The `T?`-representation boundary** (P40). Those are two distinct types with one meaning: `Option<X>` (a
 user generic's `T?` at a concrete use site) and the native `X?` (a concrete type's nullable). The checker
@@ -648,8 +665,11 @@ print(d?.nick ?? "not a dog")
 
 Emission: C# `is`/declaration-pattern + `as`; TS/PHP `instanceof` guards (never a bare TS `as` assertion —
 that has no runtime check); Python `isinstance`. The `if`-binding form lowers to a hoisted
-`let name = x as T` + `name != null`, so the emitted binding **outlives the branch** — redeclaring the
-name later in the same block is refused. Refused: tests on unions/cases, enums, scalars, extern/std types,
+`let name = x as T` + `name != null`, so the emitted binding **outlives the branch**; the name is still
+scoped to the `if` in Polyglot. The scope legalizer (P43 D4) renames that binding on every target when the block
+declares the name again or when it shadows a live binding (which may be read after the `if`), so both are
+allowed — as for a `use` variable, emitted as `<decl> = init; try { … } finally { … }` in the enclosing block.
+Refused: tests on unions/cases, enums, scalars, extern/std types,
 type parameters (generics are emitted generically — no runtime test can exist), generic instantiations
 (type args erase on TS/Python), and provably-unrelated types. Interface tests gate per-target
 (`interfaces:runtimeIdentity`, §10.1 #38).

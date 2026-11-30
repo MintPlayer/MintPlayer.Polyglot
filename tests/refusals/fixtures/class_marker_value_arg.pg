@@ -1,0 +1,12 @@
+// REFUSED (P43 D9): a `class`-marked type parameter takes reference types only — `i32` is a value type, so its
+// `T?` would have no faithful native null (C# `where T : class` refuses it too, CS0452).
+import "std.io"
+
+class Box<T: class> {
+  var held: T? = null
+}
+
+fn main() {
+  let b = Box<i32>()
+  print(b.held == null)
+}

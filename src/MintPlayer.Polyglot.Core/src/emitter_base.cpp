@@ -913,6 +913,10 @@ std::string DeclHooks::generics(const std::vector<ir::GenericParam>& gs) const {
         out += gs[i].name;
         if (s.genericsStyle == "inlineBounds") {
             bool first = true;
+            if (gs[i].classMarker && !s.genericsClassMarker.empty()) { // P43 D9: the marker leads
+                out += s.genericsBoundsIntro + s.genericsClassMarker;
+                first = false;
+            }
             for (const auto& b : gs[i].bounds) {
                 if (s.genericsErase.count(b.name)) continue; // compile-time-only marker (INumber)
                 out += first ? s.genericsBoundsIntro : s.genericsBoundsSep;
@@ -930,6 +934,10 @@ std::string DeclHooks::where(const std::vector<ir::GenericParam>& gs) const {
     std::string out;
     for (const auto& g : gs) {
         bool first = true;
+        if (g.classMarker && !s.genericsClassMarker.empty()) { // P43 D9: C# wants `class` before any other constraint
+            out += " where " + g.name + s.genericsBoundsIntro + s.genericsClassMarker;
+            first = false;
+        }
         for (const auto& b : g.bounds) {
             if (s.genericsErase.count(b.name)) continue; // compile-time-only marker (INumber)
             out += first ? " where " + g.name + s.genericsBoundsIntro : s.genericsBoundsSep;

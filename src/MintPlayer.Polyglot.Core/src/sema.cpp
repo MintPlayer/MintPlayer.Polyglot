@@ -1094,6 +1094,12 @@ private:
         return extensions_.find(recv.name + "." + method);
     }
     std::unordered_set<std::string> genericsInScope_;
+    // P43 D9/D10: each type parameter in scope with its bound list, innermost last — a method's own `T` shadows its
+    // class's `T` and the class's comes back when the method ends (genericsInScope_ holds the same names).
+    std::unordered_map<std::string, std::vector<GenericParam>> genericBounds_;
+    // P43 D9: the declared types that are reference types on every target — records, user classes, unions. A type
+    // parameter bounded by one of them (or carrying the `class` marker) only ever holds a reference.
+    std::unordered_set<std::string> refTypeNames_;
     std::unordered_set<std::string> declaredTypeParams_; // every type-param name any declaration introduces
     std::deque<std::unordered_map<std::string, Local>> scopes_; // deque: a Local* (narrowing saves) survives a push
     TypeRef currentReturn_ = namedType("unit");
@@ -1111,10 +1117,6 @@ private:
     CompilationUnit* unit_ = nullptr; // for P37 D: Meta materialization is recorded onto the unit
     std::unordered_map<std::string, const ExternAttrDecl*> externAttrs_; // Tier 1 declarations by name
     std::unordered_set<std::string> attributeNames_;                    // Tier 2 `attribute` record names
-    // Per-enclosing-block names bound by `if … is T name` (P37 B3): the emitted binding outlives the
-    // branch on every target (it's hoisted before the `if`), so redeclaring the name later in the same
-    // block would collide in the OUTPUT even though the language scope ended — refused here instead.
-    std::vector<std::unordered_set<std::string>> blockIsBindings_;
     // P40 D14: narrowing state. One saved-state frame per statement list (an early-exit narrowing lasts to
     // the end of its list); `closureAssigned_` = names a lambda assigns somewhere in the current top-level
     // body (a mutable local a closure can reassign is never narrowed — the closure may run at any point).
@@ -1451,11 +1453,41 @@ private:
                               "rename one (SPEC §11)");
     }
     void collectTypeNames(const CompilationUnit& u) {
-        for (const auto& d : u.records)    { declareType(d.name, d.pos); recordNames_.insert(d.name); }
-        for (const auto& d : u.classes)    { declareType(d.name, d.pos, d.isExtern); if (d.isExtern) externClassNames_.insert(d.name); }
+        for (const auto& d : u.records)    { declareType(d.name, d.pos); recordNames_.insert(d.name); refTypeNames_.insert(d.name); }
+        for (const auto& d : u.classes) {
+            declareType(d.name, d.pos, d.isExtern);
+            if (d.isExtern) externClassNames_.insert(d.name);
+            else refTypeNames_.insert(d.name);
+        }
         for (const auto& d : u.interfaces) declareType(d.name, d.pos);
         for (const auto& d : u.enums)      { declareType(d.name, d.pos); enumNames_.insert(d.name); }
-        for (const auto& d : u.unions)     declareType(d.name, d.pos);
+        for (const auto& d : u.unions)     { declareType(d.name, d.pos); refTypeNames_.insert(d.name); }
+    }
+
+    // P43 D9: is every argument of this type parameter a reference type? It is when the bound list carries the
+    // `class` marker or a bound is a record, a user class or a union. Then its `T?` is a native nullable, faithful
+    // on every target (C# `where T : Named` / `where T : class` make `T?` a nullable reference) — not an Option.
+    // An interface-only bound is not enough: C# lets a struct implement it, and `(T)null` is then CS0037.
+    bool referenceParam(const GenericParam& g) const {
+        if (g.classMarker) return true;
+        for (const auto& b : g.bounds)
+            if (b.kind == TypeRef::Kind::Named && refTypeNames_.count(b.name)) return true;
+        return false;
+    }
+    bool isReferenceTypeParam(const std::string& n) const {
+        auto it = genericBounds_.find(n);
+        return it != genericBounds_.end() && !it->second.empty() && referenceParam(it->second.back());
+    }
+    // The type parameters in scope whose `T?` is an Option — every one that is not a reference type parameter.
+    std::unordered_set<std::string> optionGenerics() const {
+        std::unordered_set<std::string> s;
+        for (const auto& n : genericsInScope_) if (!isReferenceTypeParam(n)) s.insert(n);
+        return s;
+    }
+    std::unordered_set<std::string> optionGenerics(const std::vector<GenericParam>& gs) const {
+        std::unordered_set<std::string> s;
+        for (const auto& g : gs) if (!referenceParam(g)) s.insert(g.name);
+        return s;
     }
 
     // An extension's type variables are written on the receiver — SPEC §6.3 `extension fn List<T>.m(): T?`.
@@ -1484,7 +1516,8 @@ private:
     }
 
     // `T?` where `T` is a type parameter in scope has no faithful native nullable (PRD §3.C): rewrite it to
-    // the core `Option<T>` union. Concrete `T?` (`string?`, `i32?`, `List<T>?`) keeps the native nullable.
+    // the core `Option<T>` union. Concrete `T?` (`string?`, `i32?`, `List<T>?`) keeps the native nullable, and so
+    // (P43 D9) does a reference type parameter's `T?` — `gens` holds only the Option ones (optionGenerics).
     // Runs before buildTables so every table + downstream pass sees the normalized type.
     static void normalizeOptional(TypeRef& t, const std::unordered_set<std::string>& gens) {
         for (auto& a : t.args) normalizeOptional(a, gens);
@@ -1494,15 +1527,19 @@ private:
             t.name = "Option"; t.nullable = false; t.args = { std::move(inner) };
         }
     }
-    static void normalizeMembers(std::vector<Member>& ms, std::unordered_set<std::string> classGens) {
+    void normalizeMembers(std::vector<Member>& ms, const std::unordered_set<std::string>& classGens) const {
         for (auto& m : ms) {
-            auto g = classGens; for (const auto& mg : m.generics) g.insert(mg.name);
+            auto g = classGens;
+            for (const auto& mg : m.generics) { // a method's own `T` shadows the class's, reference-ness included
+                g.erase(mg.name);
+                if (!referenceParam(mg)) g.insert(mg.name);
+            }
             if (m.kind == MemberKind::Field || m.kind == MemberKind::Const || m.kind == MemberKind::Property) normalizeOptional(m.type, g);
             else { for (auto& p : m.params) normalizeOptional(p.type, g); normalizeOptional(m.returnType, g); }
         }
     }
     void normalizeOptionalGenerics(CompilationUnit& u) {
-        auto setOf = [](const std::vector<GenericParam>& gs) { std::unordered_set<std::string> s; for (const auto& g : gs) s.insert(g.name); return s; };
+        auto setOf = [this](const std::vector<GenericParam>& gs) { return optionGenerics(gs); };
         for (auto& fn : u.functions)  { auto g = setOf(fn.generics); for (auto& p : fn.params) normalizeOptional(p.type, g); normalizeOptional(fn.returnType, g); }
         for (auto& d : u.records)     { auto g = setOf(d.generics); for (auto& f : d.fields) normalizeOptional(f.type, g); normalizeMembers(d.members, g); }
         // An `extern class` keeps its class-level `T?` as written: its members are bindings that return a NATIVE
@@ -1809,12 +1846,27 @@ private:
         if (hit.m) for (const auto& g : hit.m->generics) gen.erase(g);
         TypeRef r = substGeneric(declared, gen, hit.binds);
         if (hit.ownerExtern && isResult) {
-            std::string leaked = nullableTypeParamIn(r, gen, genericsInScope_);
-            if (!leaked.empty())
-                diags_.error(pos, "'" + hit.owner + "." + (hit.m ? hit.m->name : std::string()) + "' yields '" +
-                                      leaked + "?' while '" + leaked + "' is still a type parameter — a binding "
-                                      "returns a native null, which has no faithful form for an unresolved type "
-                                      "parameter (PRD §3.C); use it where the type argument is concrete");
+            // P43 D9: a reference type parameter of the scope (`T: Named`, `T: class & IEntry`) has a faithful
+            // native `T?` — only the others leak.
+            // The extern's own parameters still open after substitution — not one bound to a scope's `T` of the
+            // same name (`Map<string, V>` inside a `class Table<V: Named>`).
+            std::unordered_set<std::string> open;
+            for (const auto& g : gen) if (!hit.binds.count(g)) open.insert(g);
+            const std::string leaked = nullableTypeParamIn(r, open, optionGenerics());
+            if (!leaked.empty()) {
+                const std::string what = "'" + hit.owner + "." + (hit.m ? hit.m->name : std::string()) +
+                                         "' yields '" + leaked + "?' while '" + leaked + "' ";
+                if (!open.count(leaked) && genericsInScope_.count(leaked))
+                    diags_.error(pos, what + "may be a value type — a binding returns a native null, which is "
+                                             "faithful only when every argument of '" + leaked + "' is a reference "
+                                             "type (PRD §3.C); bound it by a class or record ('" + leaked +
+                                             ": Named'), or add the 'class' marker ('" + leaked + ": class' or '" +
+                                             leaked + ": class & IEntry')");
+                else
+                    diags_.error(pos, what + "is still a type parameter — a binding returns a native null, which has "
+                                             "no faithful form for an unresolved type parameter (PRD §3.C); use it "
+                                             "where the type argument is concrete");
+            }
         }
         return r;
     }
@@ -2121,8 +2173,20 @@ private:
     }
 
     // ---- type resolution (P4-1) ----
-    void pushGenerics(const std::vector<GenericParam>& gs) { for (const auto& g : gs) genericsInScope_.insert(g.name); }
-    void popGenerics(const std::vector<GenericParam>& gs) { for (const auto& g : gs) genericsInScope_.erase(g.name); }
+    void pushGenerics(const std::vector<GenericParam>& gs) {
+        for (const auto& g : gs) { genericsInScope_.insert(g.name); genericBounds_[g.name].push_back(g); }
+    }
+    void popGenerics(const std::vector<GenericParam>& gs) {
+        for (const auto& g : gs) {
+            auto it = genericBounds_.find(g.name);
+            if (it != genericBounds_.end() && !it->second.empty()) it->second.pop_back();
+            // P43: an enclosing declaration's `T` of the same name is in scope again (it used to be dropped).
+            if (it == genericBounds_.end() || it->second.empty()) {
+                if (it != genericBounds_.end()) genericBounds_.erase(it);
+                genericsInScope_.erase(g.name);
+            }
+        }
+    }
     void resolveTypeRef(const TypeRef& t, SourcePos pos) {
         switch (t.kind) {
             case TypeRef::Kind::Named:
@@ -2144,7 +2208,27 @@ private:
         }
     }
     void resolveParams(const std::vector<Param>& ps, SourcePos fb) { for (const auto& p : ps) if (!p.type.absent()) resolveTypeRef(p.type, p.pos.line ? p.pos : fb); }
-    void resolveBounds(const std::vector<GenericParam>& gs, SourcePos pos) { for (const auto& g : gs) for (const auto& b : g.bounds) resolveTypeRef(b, pos); }
+    void resolveBounds(const std::vector<GenericParam>& gs, SourcePos pos) {
+        for (const auto& g : gs) {
+            for (const auto& b : g.bounds) resolveTypeRef(b, pos);
+            if (!g.classMarker) continue;
+            // P43 D9: the `class` marker beside a bound that already decides reference-ness is refused rather than
+            // emitted — C# rejects `where T : class, Named` (CS0450) and `class` with `notnull` (CS0449), and a
+            // numeric type is never a reference.
+            for (const auto& b : g.bounds) {
+                if (b.kind != TypeRef::Kind::Named) continue;
+                if (refTypeNames_.count(b.name))
+                    diags_.error(pos, "the 'class' marker on '" + g.name + "' is redundant: its bound '" + b.name +
+                                          "' is already a reference type; remove 'class'");
+                else if (b.name == "INumber")
+                    diags_.error(pos, "'" + g.name + "' cannot be both 'class' and 'INumber': every numeric type is "
+                                          "a value type");
+                else if (b.name == "IMapKey")
+                    diags_.error(pos, "'" + g.name + "' cannot be both 'class' and 'IMapKey': a Map key is a string "
+                                          "or an integer scalar, and C# cannot combine 'class' with 'notnull' (CS0449)");
+            }
+        }
+    }
     void resolveMembers(const std::vector<Member>& ms) {
         for (const auto& m : ms) {
             pushGenerics(m.generics); resolveBounds(m.generics, m.pos);
@@ -2503,9 +2587,7 @@ private:
         }
         ++bodyDepth_;
         pushScope();
-        blockIsBindings_.emplace_back();
         checkStmts(body);
-        blockIsBindings_.pop_back();
         popScope();
         --bodyDepth_;
         if (bodyDepth_ == 0) closureAssigned_ = std::move(savedClosureAssigned);
@@ -3335,7 +3417,7 @@ private:
                     }
                     break;
                 }
-                if (s.hasDeclType) { normalizeOptional(s.declType, genericsInScope_); resolveTypeRef(s.declType, s.pos); checkConvert(s.value, s.declType, "initializer of '" + s.name + "'"); }
+                if (s.hasDeclType) { normalizeOptional(s.declType, optionGenerics()); resolveTypeRef(s.declType, s.pos); checkConvert(s.value, s.declType, "initializer of '" + s.name + "'"); }
                 else if (s.value && !intLiteralFits(*s.value, init, "initializer of '" + s.name + "'")) {}
                 else if (s.value && uninferableInit(*s.value, init)) // no annotation + un-inferable init: no target can reconstruct the type (issue #27)
                     diags_.error(s.pos, "cannot infer the type of '" + s.name + "' from its initializer; " + annotationHint(s.name, *s.value, init));
@@ -3346,9 +3428,6 @@ private:
                     s.hasDeclType = true;
                     s.declType = init;
                 }
-                if (!blockIsBindings_.empty() && blockIsBindings_.back().count(s.name))
-                    diags_.error(s.namePos, "'" + s.name + "' was bound by an `is` test earlier in this block; "
-                                            "pick another name (the emitted binding outlives the branch)");
                 {
                     std::vector<std::string> keys = s.value ? lambdaKeysOf(*s.value) : std::vector<std::string>{};
                     declare(s.name, s.hasDeclType ? s.declType : init, s.isMutable, s.namePos);
@@ -3515,14 +3594,12 @@ private:
                 nullFacts(*s.value, false, whenFalse);
                 pushScope();
                 requireBool(checkIfCond(*s.value), s.pos, "'if' condition");
-                blockIsBindings_.emplace_back(); // then-body is its own block for later-redecl purposes
                 {
                     std::vector<NarrowSave> saves;
                     narrow(whenTrue, saves);
                     checkStmts(s.thenBody);
                     restoreNarrow(saves);
                 }
-                blockIsBindings_.pop_back();
                 popScope();
                 if (s.hasElse) {
                     std::vector<NarrowSave> saves;
@@ -3530,7 +3607,6 @@ private:
                     checkBlock(s.elseBody);
                     restoreNarrow(saves);
                 }
-                if (!blockIsBindings_.empty()) collectIsBindingNames(*s.value, blockIsBindings_.back());
                 if (!narrowFrames_.empty()) { // early exit: lasts to the end of the enclosing statement list
                     if (endsInExit(s.thenBody)) narrow(whenFalse, narrowFrames_.back());
                     if (s.hasElse && endsInExit(s.elseBody)) narrow(whenTrue, narrowFrames_.back());
@@ -3580,7 +3656,7 @@ private:
             }
             case StmtKind::Use:
                 if (s.value) checkExpr(*s.value);
-                if (s.hasDeclType) { normalizeOptional(s.declType, genericsInScope_); resolveTypeRef(s.declType, s.pos); }
+                if (s.hasDeclType) { normalizeOptional(s.declType, optionGenerics()); resolveTypeRef(s.declType, s.pos); }
                 pushScope();
                 declare(s.name, s.hasDeclType ? s.declType : tUnknown(), false, s.namePos);
                 checkStmts(s.thenBody);
@@ -4470,15 +4546,6 @@ private:
         }
         return checkExpr(e);
     }
-    // The `is`-binding names on an if-condition's `&&` spine (for the enclosing block's redecl guard).
-    void collectIsBindingNames(const Expr& e, std::unordered_set<std::string>& out) const {
-        if (e.kind == ExprKind::Binary && e.text == "&&") {
-            if (e.lhs) collectIsBindingNames(*e.lhs, out);
-            if (e.rhs) collectIsBindingNames(*e.rhs, out);
-        } else if (e.kind == ExprKind::Is && !e.text.empty()) {
-            out.insert(e.text);
-        }
-    }
 
     // P37 B: `x is T [name]` / `x as T` — runtime tests over class/record hierarchies (M1: `as` yields
     // null on failure, never throws). Interfaces pass here and gate per-target in the capability pass
@@ -4490,7 +4557,7 @@ private:
         TypeRef operand = checkExpr(*e.lhs);
         const char* op = isTest ? "is" : "as";
         TypeRef& target = e.castType;
-        normalizeOptional(target, genericsInScope_);
+        normalizeOptional(target, optionGenerics());
         const std::string& n = target.name;
         auto fail = [&](const std::string& msg) {
             diags_.error(e.pos, msg);
@@ -5493,7 +5560,13 @@ private:
                       std::unordered_map<std::string, TypeRef>& binds) {
         if (p.kind == TypeRef::Kind::Named && p.args.empty() && gen.count(p.name)) {
             // Bind T to the argument type (first binding wins); ignore an unknown arg so we don't bind T=unknown.
-            if (!binds.count(p.name) && !(a.kind == TypeRef::Kind::Named && a.name.empty())) binds[p.name] = a;
+            // P43 D9: a native `T?` parameter (a reference T's) binds T to the argument's non-null form — `Named?`
+            // and `Named` both give `T = Named`, as the Option form does below.
+            if (!binds.count(p.name) && !(a.kind == TypeRef::Kind::Named && a.name.empty())) {
+                TypeRef b = a;
+                if (p.nullable) b.nullable = false;
+                binds[p.name] = std::move(b);
+            }
             return;
         }
         // A `T?` parameter (normalized to `Option<T>`) given a non-Option argument: a native `string?` or a
@@ -5720,6 +5793,30 @@ private:
                    "would key by identity where C# may use an overridden Equals";
         return "only 'string' and the integer scalars can key a Map";
     }
+    // P43 D9: why `arg` cannot instantiate the reference type parameter `g` ("" = it can, or `g` is not one). A
+    // nullable argument would make `T?` hold both an absent value and a stored null (and C# warns, CS8634/CS8631); a
+    // value type (a numeric scalar, bool, char, an enum, a tuple — C# ValueTuple) is not a reference. A type
+    // parameter forwarded to a `class`-marked one must carry the marker (or a reference bound) itself (C# CS0452).
+    // An argument for a class-BOUND `g` is judged by satisfiesBound; a forwarded one stays lenient there, as before.
+    std::string referenceArgRefusal(const TypeRef& arg, const GenericParam& g) const {
+        if (!referenceParam(g)) return "";
+        if (arg.kind == TypeRef::Kind::Named && arg.name.empty()) return ""; // unknown: not judged
+        if (arg.nullable)
+            return "a nullable argument is refused, since '" + g.name + "' is a reference type parameter: '" + g.name +
+                   "?' would then hold both an absent value and a stored null; pass the non-nullable type";
+        if (!g.classMarker) return "";
+        if (arg.kind == TypeRef::Kind::Tuple)
+            return "a tuple is a value type (C# ValueTuple), but '" + g.name + ": class' takes reference types only";
+        if (arg.kind != TypeRef::Kind::Named) return ""; // a function type is a delegate — a reference
+        if (genericsInScope_.count(arg.name))
+            return isReferenceTypeParam(arg.name)
+                       ? ""
+                       : "the type parameter '" + arg.name + "' may be a value type, but '" + g.name + ": class' takes "
+                         "reference types only; add the 'class' marker to its bounds ('" + arg.name + ": class')";
+        if (isNumericTypeName(arg) || arg.name == "bool" || arg.name == "char" || enumNames_.count(arg.name))
+            return "'" + arg.name + "' is a value type, but '" + g.name + ": class' takes reference types only";
+        return "";
+    }
     static std::string describeBound(const TypeRef& b) {
         return b.name == "INumber" || b.name == "IMapKey" ? b.name : sigTypeName(b);
     }
@@ -5761,7 +5858,10 @@ private:
                             const std::vector<TypeRef>& params, const std::vector<TypeRef>& args,
                             const std::string& what, SourcePos pos) {
         bool any = false;
-        for (const auto& g : specs) for (const auto& b : g.bounds) if (b.name != "INumber") any = true;
+        for (const auto& g : specs) {
+            for (const auto& b : g.bounds) if (b.name != "INumber") any = true;
+            if (g.classMarker) any = true; // P43 D9
+        }
         if (!any) return;
         std::unordered_set<std::string> gen(generics.begin(), generics.end());
         std::unordered_map<std::string, TypeRef> binds;
@@ -5773,6 +5873,8 @@ private:
                 if (b.name != "INumber" && !satisfiesBound(it->second, b))
                     diags_.error(pos, what + ": type argument '" + showTy(it->second) + "' does not satisfy the bound '" +
                                           g.name + ": " + describeBound(b) + "'" + boundReason(it->second, b));
+            if (const std::string why = referenceArgRefusal(it->second, g); !why.empty())
+                diags_.error(pos, what + ": type argument '" + showTy(it->second) + "' for '" + g.name + "': " + why);
         }
     }
     // A generic TYPE's arguments against its params' bounds (`class Box<T: INumber>` refuses `Box<string>`),
@@ -5781,12 +5883,16 @@ private:
         auto it = types_.find(typeName);
         if (it == types_.end() || args.empty()) return;
         const auto& gs = it->second.generics;
-        for (std::size_t i = 0; i < gs.size() && i < args.size(); ++i)
+        for (std::size_t i = 0; i < gs.size() && i < args.size(); ++i) {
             for (const auto& b : gs[i].bounds)
                 if (!satisfiesBound(args[i], b))
                     diags_.error(pos, "type argument '" + showTy(args[i]) + "' of '" + typeName +
                                           "' does not satisfy the bound '" + gs[i].name + ": " + describeBound(b) +
                                           "'" + boundReason(args[i], b));
+            if (const std::string why = referenceArgRefusal(args[i], gs[i]); !why.empty())
+                diags_.error(pos, "type argument '" + showTy(args[i]) + "' of '" + typeName + "' for '" + gs[i].name +
+                                      "': " + why);
+        }
         checkNullableExternArgs(typeName, args, pos);
     }
 
@@ -6367,7 +6473,7 @@ private:
                     if (e.typeArgs.size() != gs.size())
                         diags_.error(e.pos, "'" + name + "' takes " + std::to_string(gs.size()) +
                                                 " type argument(s), got " + std::to_string(e.typeArgs.size()));
-                    for (auto& ta : e.typeArgs) { normalizeOptional(ta, genericsInScope_); resolveTypeRef(ta, e.pos); }
+                    for (auto& ta : e.typeArgs) { normalizeOptional(ta, optionGenerics()); resolveTypeRef(ta, e.pos); }
                     for (std::size_t i = 0; i < gs.size() && i < e.typeArgs.size(); ++i) binds[gs[i].name] = e.typeArgs[i];
                     checkTypeArgBounds(name, e.typeArgs, e.pos);
                 } else if (t->second.hasCtor) {
@@ -6428,7 +6534,7 @@ private:
                     diags_.error(e.pos, "'" + name + "' takes " + std::to_string(chosen->generics.size()) +
                                             " type argument(s), got " + std::to_string(e.typeArgs.size()));
                 } else {
-                    for (auto& ta : e.typeArgs) { normalizeOptional(ta, genericsInScope_); resolveTypeRef(ta, e.pos); }
+                    for (auto& ta : e.typeArgs) { normalizeOptional(ta, optionGenerics()); resolveTypeRef(ta, e.pos); }
                     for (std::size_t i = 0; i < chosen->generics.size(); ++i) binds[chosen->generics[i]] = e.typeArgs[i];
                     explicitArgs = true;
                 }

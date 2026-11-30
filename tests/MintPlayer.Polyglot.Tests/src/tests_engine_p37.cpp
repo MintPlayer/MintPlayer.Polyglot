@@ -276,9 +276,20 @@ void run_engine_p37() {
         refuses(std::string(hier) + "class Other {\n  var v: i32\n  constructor() { this.v = 0 }\n}\n"
                 "fn f(o: Other): bool => o is Circle\nfn main() { }\n",
                 "provably impossible", "P37 s2: an unrelated-type test is refused");
-        refuses(std::string(hier) + "fn f(x: Shape): i32 {\n  if x is Circle c {\n    return c.r\n  }\n  let c = 5\n  return c\n}\nfn main() { }\n",
-                "bound by an `is` test earlier in this block",
-                "P37 s2: redeclaring an `is`-binding name later in the block is refused");
+        // P43 D4: redeclaring an `is`-binding name later in the block used to be refused (the emitted binding
+        // outlives the branch); the scope legalizer now renames the escaping binding on every target instead.
+        {
+            const std::string redecl = std::string(hier) +
+                "fn f(x: Shape): i32 {\n  if x is Circle c {\n    return c.r\n  }\n  let c = 5\n  return c\n}\nfn main() { }\n";
+            for (const char* t : {"csharp", "typescript", "python", "php"}) {
+                EmitResult r = compileStd(redecl, findTarget(t));
+                check(r.ok, "P43 D4: a later `let` reusing an `is`-binding name compiles on " + std::string(t) +
+                                " (" + firstErr(r) + ")");
+            }
+            EmitResult ts = compileStd(redecl, findTarget("typescript"));
+            check(ts.ok && has(ts.code, "c__sh0") && has(ts.code, "const c = 5"),
+                  "P43 D4: TS renames the escaping `is` binding, not the later `let`");
+        }
 
         // B4: interface `is` gates per-target — refused when TS is configured, allowed on C#.
         std::string iface = "interface Named {\n  fn label(): string\n}\n"

@@ -234,8 +234,8 @@ void run_p40_nullability() {
                       has(sh.code, "(s.TryGetValue(\"b\", out var __pg_t2) ? __pg_t2 : (int?)null)"),
                   "P40 s7: extern V? -> native int?; `$tmp` is one fresh name per expansion (no CS0128/CS0136)");
             check(has(typeErr((shelf + "fn g<V>(s: Shelf<V>): bool => s.find(\"a\") == null\n").c_str()),
-                      "'Shelf.find' yields 'V?' while 'V' is still a type parameter"),
-                  "P40 s7: an extern `V?` read with V unresolved is refused (no faithful native form)");
+                      "'Shelf.find' yields 'V?' while 'V' may be a value type"),
+                  "P40 s7 / P43 D9: an extern `V?` read with V possibly a value type is refused (no faithful native form)");
             // ---- P40: the T?-representation boundary (SPEC §4.4) — Option<X> <-> native X? converts in every position ----
             {
                 const std::string slot = box + "class Slot<T> {\n  fn take(x: T?): bool => match x { Some(_) => true, None => false }\n}\n"

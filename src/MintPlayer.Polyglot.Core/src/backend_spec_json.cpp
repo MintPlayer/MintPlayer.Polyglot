@@ -301,6 +301,7 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
         r.spec.genericsStyle       = gen["style"].asString();
         r.spec.genericsBoundsIntro = gen["boundsIntro"].asString();
         r.spec.genericsBoundsSep   = gen["boundsSep"].asString();
+        r.spec.genericsClassMarker = gen["classMarker"].asString(); // P43 D9
         for (const json::Value& k : gen["erase"].items())
             if (k.kind == json::Value::Kind::String) r.spec.genericsErase.insert(k.asString());
     }
@@ -432,7 +433,10 @@ std::string backendSpecToJson(const BackendSpec& spec) {
         std::sort(er.begin(), er.end()); // deterministic serialization
         gen = ",\"generics\":{\"style\":" + json::quote(spec.genericsStyle) +
               ",\"boundsIntro\":" + json::quote(spec.genericsBoundsIntro) +
-              ",\"boundsSep\":" + json::quote(spec.genericsBoundsSep) + ",\"erase\":[";
+              ",\"boundsSep\":" + json::quote(spec.genericsBoundsSep) +
+              (spec.genericsClassMarker.empty() ? std::string()
+                                                : ",\"classMarker\":" + json::quote(spec.genericsClassMarker)) +
+              ",\"erase\":[";
         for (std::size_t i = 0; i < er.size(); ++i) { if (i) gen += ","; gen += json::quote(er[i]); }
         gen += "]}";
     }

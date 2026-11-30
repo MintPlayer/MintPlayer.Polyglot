@@ -1,0 +1,15 @@
+// REFUSED (P43 D9): `class` beside a bound that is already a class adds nothing, and C# rejects the pair
+// (`where T : class, Named` is CS0450) — so the redundant marker is refused rather than emitted.
+import "std.io"
+
+abstract class Named {
+  var name: string = ""
+}
+
+class Registry<T: class & Named> {
+  var last: T? = null
+}
+
+fn main() {
+  print(0)
+}

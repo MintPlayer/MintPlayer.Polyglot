@@ -204,7 +204,8 @@ value_decl = visibility , "let" , IDENT , [ ":" , type ] , "=" , expression , ";
 
 generic_params = "<" , generic_param , { "," , generic_param } , ">" ;
 generic_param  = IDENT , [ ":" , type_bound ] ;
-type_bound     = type , { "&" , type } ;        (* multiple bounds: T: A & B *)
+type_bound     = bound_item , { "&" , bound_item } ;  (* multiple bounds: T: A & B *)
+bound_item     = "class" | type ;                  (* P43 D9: the `class` marker — every argument is a reference type *)
 
 
 (* ---- 4. Types ------------------------------------------------------------ *)

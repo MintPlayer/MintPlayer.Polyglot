@@ -170,7 +170,16 @@ private:
             GenericParam g;
             g.name = expect(TokKind::Identifier, "a type parameter").text;
             if (accept(TokKind::Colon)) {
-                do { g.bounds.push_back(parseType()); } while (accept(TokKind::Amp));
+                do {
+                    // P43 D9: `class` is one of the `&`-joined items, in any position (C# spells it first).
+                    if (at(TokKind::KwClass)) {
+                        if (g.classMarker) error("duplicate 'class' in the bounds of '" + g.name + "'");
+                        advance();
+                        g.classMarker = true;
+                    } else {
+                        g.bounds.push_back(parseType());
+                    }
+                } while (accept(TokKind::Amp));
             }
             gs.push_back(std::move(g));
         } while (accept(TokKind::Comma));

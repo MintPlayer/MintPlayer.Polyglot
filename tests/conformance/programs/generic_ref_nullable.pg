@@ -1,0 +1,87 @@
+// P43 #93 (D9): a type parameter that only ever holds a reference type — bounded by a class, record or union, or
+// carrying the `class` marker (`T: class & IStyle`) — has a native `T?`: C# `where T : Named` / `where T : class,
+// IStyle` make it a nullable reference, TS writes `T | null`, Python and PHP hold None/null. So `Map<string, T>.get`
+// (a binding that returns a native null) is allowed inside the generic, and a user-written `T?` stays native rather
+// than becoming an `Option<T>`. An unconstrained or interface-only `T` keeps the Option.
+import "std.io"
+import { Map } from "std.collections"
+
+abstract class Named {
+  var name: string = ""
+}
+
+class Layer : Named {
+  let width: i32
+  constructor(name: string, width: i32) {
+    super()
+    this.name = name
+    this.width = width
+  }
+}
+
+interface IStyle {
+  fn font(): string
+}
+
+class Style : IStyle {
+  let face: string
+  constructor(face: string) {
+    this.face = face
+  }
+  fn font(): string => this.face
+}
+
+class Registry<T: Named> {
+  private let byName: Map<string, T> = Map<string, T>()
+  fn add(key: string, item: T) {
+    this.byName.set(key, item)
+  }
+  fn get(key: string): T? => this.byName.get(key)
+}
+
+class Table<T: class & IStyle> {
+  private let rows: Map<string, T> = Map<string, T>()
+  private var last: T? = null
+  fn put(key: string, row: T) {
+    this.rows.set(key, row)
+    this.last = row
+  }
+  fn find(key: string): T? => this.rows.get(key)
+  fn latest(): T? => this.last
+}
+
+fn orElse<T: Named>(a: T?, b: T): T => a ?? b
+
+fn firstPresent<T: class>(a: T?, b: T?): T? {
+  if a != null {
+    return a
+  }
+  return b
+}
+
+fn main() {
+  let layers = Registry<Layer>()
+  layers.add("A", Layer("A", 3))
+  let a = layers.get("A")
+  let missing = layers.get("Z")
+  print(a != null)                          // true
+  print(missing == null)                    // true
+  if a != null {
+    print(a.width)                          // 3
+  }
+  print(orElse(missing, Layer("B", 7)).width) // 7
+  print(orElse(a, Layer("B", 7)).width)       // 3
+
+  let styles = Table<Style>()
+  print(styles.latest() == null)            // true
+  styles.put("mono", Style("Courier"))
+  let s = styles.find("mono")
+  if s != null {
+    print(s.font())                         // Courier
+  }
+  print(styles.find("serif") == null)       // true
+  let picked = firstPresent(styles.find("serif"), styles.latest())
+  if picked != null {
+    print(picked.face)                      // Courier
+  }
+}

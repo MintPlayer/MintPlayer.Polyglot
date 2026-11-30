@@ -148,6 +148,11 @@ struct Param {
 struct GenericParam {
     std::string name;
     std::vector<TypeRef> bounds;   // `T: A & B`
+    // P43 D9: the `class` marker in the bound list (`T: class`, `T: class & IEntry`) — every argument is a reference
+    // type, so a native `T?` is faithful (C# `where T : class`). A bound that is itself a class, record or union
+    // already implies it (sema refuses the redundant marker). A separate flag, not a bound, so a later `struct`
+    // marker is a sibling and nothing that walks `bounds` meets a non-type.
+    bool classMarker = false;
 };
 
 struct FieldInit {           // `name = value` inside a `with { ... }` expression

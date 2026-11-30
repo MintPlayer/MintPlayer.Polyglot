@@ -122,8 +122,9 @@ private:
         for (std::size_t i = 0; i < gs.size(); ++i) {
             if (i) s += ", ";
             s += gs[i].name;
+            if (gs[i].classMarker) s += ": class"; // P43 D9
             for (std::size_t b = 0; b < gs[i].bounds.size(); ++b)
-                s += (b == 0 ? ": " : " & ") + typeStr(gs[i].bounds[b]);
+                s += (b == 0 && !gs[i].classMarker ? ": " : " & ") + typeStr(gs[i].bounds[b]);
         }
         return s + ">";
     }

@@ -195,6 +195,9 @@ struct BackendSpec {
     std::string genericsBoundsIntro; // between the name and its bounds (TS " extends ", C# where " : ")
     std::string genericsBoundsSep;   // between two bounds (TS " & ", C# ", ")
     std::unordered_set<std::string> genericsErase;
+    // P43 D9: how the `class` marker (`T: class`) is spelled, first among the bounds (C# "class" -> `where T : class`);
+    // empty = erased (TS, Python, PHP: every value there is a reference already).
+    std::string genericsClassMarker;
 
     // Atom-parenthesization policy.
     // RECEIVER (P40 review A6): the safe default is to parenthesize; `wrapAtomRecvPrimary` lists the IR node

@@ -992,7 +992,7 @@ private:
 
     static std::vector<ir::GenericParam> generics(const std::vector<GenericParam>& gs) {
         std::vector<ir::GenericParam> out;
-        for (const auto& g : gs) out.push_back({g.name, g.bounds});
+        for (const auto& g : gs) out.push_back({g.name, g.bounds, g.classMarker});
         return out;
     }
 
@@ -2084,7 +2084,9 @@ private:
         if (e.kind == ExprKind::Is && !e.text.empty()) {
             TypeRef nt = e.castType;
             nt.nullable = true;
-            pendingStmts_.push_back(std::make_unique<ir::Let>(e.pos, e.text, false, nt, makeAsCast(e)));
+            auto bindLet = std::make_unique<ir::Let>(e.pos, e.text, false, nt, makeAsCast(e));
+            bindLet->scopedToNext = true; // P43 D4: Polyglot scopes it to the `if` below; it is emitted above it
+            pendingStmts_.push_back(std::move(bindLet));
             return std::make_unique<ir::Binary>(e.pos, namedType("bool"), "!=",
                                                 std::make_unique<ir::Var>(e.pos, nt, e.text),
                                                 std::make_unique<ir::NullLit>(e.pos, TypeRef{}));
@@ -2165,7 +2167,11 @@ private:
 //     earlier or later (CS0136), so such a binder becomes `<name>__cs<N>`;
 //   * function (Python, PHP): one scope per function, so a nested binder that shadows a binding still in scope would
 //     overwrite it (and a Python `except … as e` deletes `e` afterwards); such a binder becomes `<name>__sh<N>`.
-//     Sequential reuse (two sibling loops over `i`) is the same variable on these targets, and stays as written.
+//     Sequential reuse (two sibling loops over `i`) is the same variable on these targets, and stays as written;
+//   * lexical (TS): nothing beyond the escaping binders below.
+// On every target, an escaping binder — a `use` variable, or an `is` binding hoisted above its `if` — is declared in
+// the enclosing block while Polyglot scopes it to one statement; it is renamed (`escape`) when it shadows a live
+// binding or, on a block-scoped target, when the block declares the name again.
 // Every binder is covered: a `let` and its tuple names, a loop binding, a `use` and a `catch` variable, a match arm's
 // pattern variables, a local function's name; every reference it binds follows, a call of a local function value
 // (`Call.callee`) included. A lambda or local function starts a fresh declaration space (its own function on Python
@@ -2176,7 +2182,7 @@ private:
 namespace {
 struct ScopeLegalizer {
     struct Frame {
-        std::unordered_set<std::string> declared;             // every name declared directly in this scope
+        std::unordered_map<std::string, int> declared;        // every name declared directly in this scope, counted
         std::unordered_map<std::string, std::string> active;  // name -> emitted name, for the binders passed so far
         bool root = false;                                     // a method, lambda or local-function parameter scope
     };
@@ -2185,8 +2191,10 @@ struct ScopeLegalizer {
     std::string suffix;
     std::vector<Frame> frames;
     int seq = 0;
+    std::unordered_set<std::string> moduleValues; // top-level `let`/`const` names an escaping binder may shadow
 
     void run(ir::Module& m) {
+        for (const auto& g : m.globals) moduleValues.insert(g.name);
         for (auto& f : m.functions)  function(f);
         for (auto& f : m.extensions) function(f);
         for (auto& r : m.records) for (auto& mm : r.methods) method(mm);
@@ -2198,9 +2206,9 @@ struct ScopeLegalizer {
                 declaredIn(c.superHoisted, f.declared);
                 declaredIn(c.initBody, f.declared);
                 frames.push_back(std::move(f));
-                for (auto& s : c.superHoisted) stmt(*s);
+                walk(c.superHoisted);
                 for (auto& a : c.superArgs) expr(a);
-                for (auto& s : c.initBody) stmt(*s);
+                walk(c.initBody);
                 frames.pop_back();
             });
             // A field initializer declares no local, but a lambda in it may nest colliding ones.
@@ -2238,7 +2246,7 @@ struct ScopeLegalizer {
         Frame f;
         f.root = true;
         for (const auto& p : params) {
-            f.declared.insert(p);
+            ++f.declared[p];
             f.active[p] = p;
         }
         frames.push_back(std::move(f));
@@ -2249,7 +2257,10 @@ struct ScopeLegalizer {
     // Does `n` collide with an enclosing scope of the same declaration space — a name declared there at all
     // (noShadow), or one bound there and still in scope (function)?
     bool collides(const std::string& n) const {
-        if (frames.back().root) return false;
+        // Function-scoped: a local named like a module value makes the name local for the WHOLE function (Python
+        // then fails a read of the module value elsewhere in it; PHP's `global $g` would be overwritten).
+        if (mode == LocalScoping::Function && moduleValues.count(n)) return true;
+        if (mode == LocalScoping::Lexical || frames.back().root) return false;
         for (std::size_t i = frames.size() - 1; i-- > 0;) {
             if (mode == LocalScoping::NoShadow ? frames[i].declared.count(n) != 0 : frames[i].active.count(n) != 0)
                 return true;
@@ -2271,14 +2282,18 @@ struct ScopeLegalizer {
         return std::string();
     }
 
-    static void declaredIn(const std::vector<ir::StmtPtr>& stmts, std::unordered_set<std::string>& out) {
+    // The names a statement list declares in its own (emitted) block: its lets, local functions and `use`
+    // variables (a `use` is emitted as `<decl> = init; try { … } finally { … }` in the enclosing block).
+    static void declaredIn(const std::vector<ir::StmtPtr>& stmts, std::unordered_map<std::string, int>& out) {
         for (const auto& s : stmts) {
             if (s->kind == ir::StmtKind::Let) {
                 const auto& l = static_cast<const ir::Let&>(*s);
-                if (!l.name.empty()) out.insert(l.name);
-                for (const auto& t : l.tupleNames) out.insert(t);
+                if (!l.name.empty()) ++out[l.name];
+                for (const auto& t : l.tupleNames) ++out[t];
             } else if (s->kind == ir::StmtKind::LocalFunc) {
-                out.insert(static_cast<const ir::LocalFunc&>(*s).name);
+                ++out[static_cast<const ir::LocalFunc&>(*s).name];
+            } else if (s->kind == ir::StmtKind::Use) {
+                ++out[static_cast<const ir::Use&>(*s).binding];
             }
         }
     }
@@ -2287,14 +2302,64 @@ struct ScopeLegalizer {
         Frame f;
         declaredIn(stmts, f.declared);
         frames.push_back(std::move(f));
-        for (auto& s : stmts) stmt(*s);
+        walk(stmts);
         frames.pop_back();
+    }
+    // The current frame's binding of a name, kept so an escaping binder's scope can end.
+    struct Saved {
+        std::string name;
+        bool had = false;
+        std::string prev;
+    };
+    Saved save(const std::string& n) const {
+        const auto& a = frames.back().active;
+        auto it = a.find(n);
+        return Saved{n, it != a.end(), it != a.end() ? it->second : std::string()};
+    }
+    void restore(const Saved& sv) {
+        auto& a = frames.back().active;
+        if (sv.had) a[sv.name] = sv.prev;
+        else a.erase(sv.name);
+    }
+    // The statements of the current frame, in order. An `is` binding hoisted above its `if` is in scope for that
+    // one statement; its binding is taken back once the statement is walked.
+    void walk(std::vector<ir::StmtPtr>& stmts) {
+        std::vector<Saved> pending;
+        for (auto& s : stmts) {
+            if (s->kind == ir::StmtKind::Let && static_cast<ir::Let&>(*s).scopedToNext) {
+                auto& l = static_cast<ir::Let&>(*s);
+                expr(l.init);
+                pending.push_back(save(l.name));
+                l.name = escape(l.name);
+                continue;
+            }
+            stmt(*s);
+            for (auto it = pending.rbegin(); it != pending.rend(); ++it) restore(*it);
+            pending.clear();
+        }
+        for (auto it = pending.rbegin(); it != pending.rend(); ++it) restore(*it);
+    }
+    // P43 D4: an escaping binder — a `use` variable, or an `is` binding hoisted above its `if` — is scoped by
+    // Polyglot to one statement but declared by every target in the enclosing block, where it stays live after that
+    // statement. So on EVERY target it is renamed when it shadows a binding in scope (the shadowed one may be read
+    // after the statement and would then read this one; function-scoped, it would be overwritten), and on a
+    // block-scoped target also when the block declares the name again (a redeclaration: TS SyntaxError, C# CS0128),
+    // besides the target's own rule (noShadow: CS0136).
+    std::string escape(const std::string& n) {
+        if (n.empty() || n == "_") return n;
+        const auto& d = frames.back().declared;
+        auto dc = d.find(n);
+        const bool twice = mode != LocalScoping::Function && dc != d.end() && dc->second > 1;
+        const bool clash = !resolve(n).empty() || moduleValues.count(n) != 0 || twice || collides(n);
+        std::string out = clash ? n + suffix + std::to_string(seq++) : n;
+        frames.back().active[n] = out;
+        return out;
     }
     // A scope that binds `binders` (a loop binding, a `use` or `catch` variable, a match arm's pattern variables)
     // around what `inside` walks; each binder is renamed in place when it collides.
     template <class F> void binderScope(const std::vector<std::string*>& binders, F&& inside) {
         Frame f;
-        for (const std::string* b : binders) if (!b->empty()) f.declared.insert(*b);
+        for (const std::string* b : binders) if (!b->empty()) ++f.declared[*b];
         frames.push_back(std::move(f));
         for (std::string* b : binders) *b = bind(*b);
         inside();
@@ -2335,10 +2400,13 @@ struct ScopeLegalizer {
                 binderScope(bs, [&] { block(f.body); });
                 return;
             }
-            case K::Use: {
+            case K::Use: { // an escaping binder: declared in this block, in Polyglot scope for the body only
                 auto& u = static_cast<ir::Use&>(s);
                 expr(u.init);
-                binderScope({&u.binding}, [&] { block(u.body); });
+                const Saved sv = save(u.binding);
+                u.binding = escape(u.binding);
+                block(u.body);
+                restore(sv);
                 return;
             }
             case K::Try: {
@@ -2420,7 +2488,7 @@ ir::Module lower(const CompilationUnit& unit, const std::string& target) {
     // languages exist): scope legalization for targets that forbid shadowed nested locals (#41,
     // CS0136-class rules), and block-lambda hoisting for expression-only-lambda targets.
     const Backend* b = findBackend(target);
-    if (b && b->localScoping() != LocalScoping::Lexical) { ScopeLegalizer sl(b->localScoping()); sl.run(m); }
+    if (b) { ScopeLegalizer sl(b->localScoping()); sl.run(m); } // every target: `use`/`is` binders escape (P43 D4)
     analyzeCaptures(m); // P25 §4.18: classify closure captures + stamp cell decisions onto the IR
     if (b && b->expressionOnlyLambdas()) hoistBlockLambdas(m);
     return m;

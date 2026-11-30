@@ -376,6 +376,10 @@ struct Let : Stmt {
     // type from the annotation (bare union cases, list literals), so comparing declared-vs-initializer
     // types can no longer tell that the annotation added information — this flag preserves the fact.
     bool declExplicit = false;
+    // P43 D4: an `if x is T name` binding hoisted directly above its `if` (lowerIfCond). Polyglot scopes `name` to
+    // that `if`, but every target declares it in the enclosing block, so the scope legalizer treats it as an
+    // escaping binder (renamed when the enclosing block also declares the name, or when it shadows a live one).
+    bool scopedToNext = false;
     // `let (a, b) = t` destructuring targets (empty = an ordinary single-name let). Emitted via the
     // per-target TupleLet rule: C# `var (a,b)=`, TS `const [a,b]=`, Python `a, b =`, PHP `[$a,$b]=` (#39b).
     std::vector<std::string> tupleNames;
@@ -510,6 +514,7 @@ struct Param {
 struct GenericParam {
     std::string name;
     std::vector<Type> bounds; // `T: A & B` — C# `where T : A, B`, TS `<T extends A & B>`
+    bool classMarker = false; // P43 D9 `T: class` — spelled by the manifest's `generics.classMarker` (C# `class`)
 };
 
 // A lambda / closure: `(params) => expr` or `=> { block }`. Both targets emit a native arrow function;
