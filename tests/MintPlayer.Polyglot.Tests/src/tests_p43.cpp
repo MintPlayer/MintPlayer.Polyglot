@@ -433,7 +433,8 @@ void slice8ModuleScopedNames() {
         check(r.ok && keyFree(r), "P43 D15: two modules each declaring Shape and limit compile on " + std::string(t) +
                                       (r.ok ? "" : " (" + firstErr(r) + ")"));
         const std::string a = moduleCode(r, "a"), b = moduleCode(r, "b");
-        check(has(a, "Shape") && has(a, "limit") && has(b, "Shape") && has(b, "limit") && has(b, "* 3"),
+        check(has(a, "Shape") && has(a, "limit") && has(a, "areaA") && has(b, "Shape") && has(b, "limit") &&
+                  has(b, "areaB"),
               "P43 D15: each module prints its own Shape and limit on " + std::string(t));
     }
     // A target whose modules share one namespace refuses the clash before emitting, naming both modules.
@@ -487,6 +488,70 @@ void slice8ModuleScopedNames() {
           "P43 D15: go-to-def on the entry's own Shape lands on its declaration, by its source name");
 }
 
+void slice9UnionCasesAcrossModules() {
+    // #95 (D7): the issue's three spellings each compile — the union imported alone, the case imported by name, and
+    // the case qualified by its union (also a payload-free one).
+    MapModuleResolver shapes({{"./shapes", "union Shape {\n  Circle(radius: f64)\n  Square(side: f64)\n  Dot\n}\n"
+                                           "fn localCircle(radius: f64): Shape => Circle(radius)\n"}});
+    const char* variants[] = {
+        "import { Shape } from \"./shapes\"\nfn makeCircle(radius: f64): Shape => Circle(radius)\n",
+        "import { Shape, Circle } from \"./shapes\"\nfn makeCircle(radius: f64): Shape => Circle(radius)\n",
+        "import { Shape } from \"./shapes\"\nfn makeSquare(side: f64): Shape => Shape.Square(side)\nfn dot(): Shape => Shape.Dot\n",
+    };
+    for (const char* t : {"csharp", "typescript", "python", "php"})
+        for (std::size_t i = 0; i < 3; ++i) {
+            EmitResult r = compile(variants[i], findTarget(t), &shapes, LibConfig{}, "main.pg");
+            check(r.ok && keyFree(r), "P43 #95: variant " + std::to_string(i + 1) + " builds a case of an imported union on " +
+                                          std::string(t) + (r.ok ? "" : " (" + firstErr(r) + ")"));
+        }
+    // Qualified arms, for a union and for an enum.
+    const char* arms = "import { Shape } from \"./shapes\"\n"
+                       "fn size(s: Shape): f64 => match s { Shape.Circle(r) => r * r, Shape.Square(a) => a * a, Shape.Dot => 0.0 }\n"
+                       "enum Mode { In, Out }\nfn flip(m: Mode): i32 => match m { Mode.In => 1, Mode.Out => 2 }\n";
+    for (const char* t : {"csharp", "typescript", "python", "php"}) {
+        EmitResult r = compile(arms, findTarget(t), &shapes, LibConfig{}, "main.pg");
+        check(r.ok && keyFree(r), "P43 #95: qualified union and enum arms compile on " + std::string(t) +
+                                      (r.ok ? "" : " (" + firstErr(r) + ")"));
+    }
+    EmitResult fmt = format("fn f(s: Shape): i32 => match s { Shape.Circle(r) => 1, Shape.Dot => 2 }\n");
+    check(fmt.ok && has(fmt.code, "Shape.Circle(r) =>") && has(fmt.code, "Shape.Dot =>") && !has(fmt.code, "Shape.Dot()"),
+          "P43 #95: the formatter keeps qualified arms as written");
+
+    // Two unions this module sees share a case name: bare is an error naming the qualified forms; qualified works.
+    MapModuleResolver two({{"./shapes", "union Shape {\n  Circle(radius: f64)\n  Dot\n}\n"},
+                           {"./icons", "union Icon {\n  Circle(size: i32)\n}\n"}});
+    const char* head = "import { Shape } from \"./shapes\"\nimport { Icon } from \"./icons\"\n";
+    EmitResult amb = compile(std::string(head) + "fn c(): Shape => Circle(1.0)\n", findTarget("typescript"), &two,
+                             LibConfig{}, "main.pg");
+    check(!amb.ok && anyErr(amb, "'Circle' is a case of more than one union this module sees — write it qualified") &&
+              anyErr(amb, "`Shape.Circle`") && anyErr(amb, "`Icon.Circle`"),
+          "P43 #95: a bare case two visible unions share asks for the qualified form (" + firstErr(amb) + ")");
+    const std::string both = std::string(head) + "fn c(): Shape => Shape.Circle(1.0)\nfn i(): Icon => Icon.Circle(2)\n"
+                                                 "fn r(s: Shape): f64 => match s { Shape.Circle(x) => x, Shape.Dot => 0.0 }\n";
+    for (const char* t : {"typescript", "python"}) {
+        EmitResult r = compile(both, findTarget(t), &two, LibConfig{}, "main.pg");
+        check(r.ok && keyFree(r), "P43 #95: two unions' Circle cases, qualified, compile on " + std::string(t) +
+                                      (r.ok ? "" : " (" + firstErr(r) + ")"));
+    }
+    // An arm names a case of the matched value's own union.
+    EmitResult wrong = compile(std::string(head) + "fn r(s: Shape): f64 => match s { Icon.Circle(x) => 1.0, _ => 0.0 }\n",
+                               findTarget("typescript"), &two, LibConfig{}, "main.pg");
+    check(!wrong.ok && anyErr(wrong, "this arm names a case of 'Icon', but the matched value is a 'Shape'"),
+          "P43 #95: a qualified arm of another union is refused (" + firstErr(wrong) + ")");
+    EmitResult stray = compile("union A {\n  X\n  Y\n}\nunion B {\n  Z(n: i32)\n}\n"
+                               "fn f(a: A): i32 => match a { Z(n) => n, _ => 0 }\n", findTarget("typescript"));
+    check(!stray.ok && anyErr(stray, "'Z' is not a case of 'A'"),
+          "P43 #95: a constructor arm of another union is refused (" + firstErr(stray) + ")");
+
+    // An import that names only a case leaves no import line where a case has no binding (TS, Python).
+    for (const char* t : {"typescript", "python"}) {
+        EmitResult r = compile("import { Circle } from \"./shapes\"\nfn c(): bool {\n  let s = Circle(1.0)\n  return true\n}\n",
+                               findTarget(t), &shapes, LibConfig{}, "main.pg");
+        check(r.ok && !has(r.code, "shapes"), "P43 #95: importing only a case emits no import line on " + std::string(t) +
+                                                   (r.ok ? "" : " (" + firstErr(r) + ")"));
+    }
+}
+
 void slice13ParseCacheBounds() {
     // #86 (D14(a)): the language server bounds the process-wide parse cache — a deleted or closed file's entry is
     // evicted, and the cache is pruned to the modules the open documents still reach.
@@ -526,6 +591,8 @@ void run_p43() {
     slice7MembersThroughBounds();
     // ---- Slice 8: module-scoped names by identity — declaration keys (#86, D15) ----------------------------------
     slice8ModuleScopedNames();
+    // ---- Slice 9: union cases across modules, bare or qualified (#95, D7) ----------------------------------------
+    slice9UnionCasesAcrossModules();
     // ---- Slice 13: the LSP loop's parse-cache bounds (#86, D14(a)); the loop itself: tests/lsp/run-lsp.ps1 -------
     slice13ParseCacheBounds();
 }

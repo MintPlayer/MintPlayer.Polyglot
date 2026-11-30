@@ -1431,6 +1431,25 @@ private:
             case TokKind::Identifier: {
                 if (peek().text == "_") { advance(); pat.kind = PatKind::Wildcard; return pat; }
                 std::string name = advance().text;
+                // P43 #95 (D7): a case qualified by its union (or enum) — `Shape.Circle(r)`, `Shape.Dot`, `Mode.in`.
+                if (at(TokKind::Dot)) {
+                    advance();
+                    pat.qualifier = std::move(name);
+                    pat.qualifierPos = pat.pos;
+                    const Token caseTok = expectMemberName("a case name after '.'");
+                    pat.pos = caseTok.pos;
+                    pat.kind = PatKind::Ctor;
+                    pat.name = caseTok.text;
+                    if (accept(TokKind::LParen)) {
+                        if (!at(TokKind::RParen)) {
+                            do { pat.sub.push_back(parsePattern()); } while (accept(TokKind::Comma));
+                        }
+                        expect(TokKind::RParen, "')'");
+                    } else {
+                        pat.noParens = true;
+                    }
+                    return pat;
+                }
                 if (at(TokKind::LParen)) {
                     pat.kind = PatKind::Ctor;
                     pat.name = name;

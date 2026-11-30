@@ -1557,7 +1557,8 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
     if (path == "module.records.count")    return std::to_string(m_.records.size());
     if (path == "module.classes.count")    return std::to_string(m_.classes.size());
     if (path == "module.allLowercaseTypeNames.count") { // review r5 (part 2): C# CS8981 under warnings-as-errors
-        auto lower = [](const std::string& n) {
+        auto lower = [](const std::string& keyed) {
+            const std::string n = declkey::strip(keyed); // P43 D15: the printed name decides
             if (n.empty()) return false;
             for (char ch : n) if (ch < 'a' || ch > 'z') return false;
             return true;

@@ -2163,6 +2163,9 @@ struct ScopeImport {
     std::string spec;                // the specifier as written (messages)
     std::vector<std::string> names;  // a selective group; empty = every name (a bare or std import)
     SourcePos pos;                   // the import statement (P43 D15: two imports of one name are refused there)
+    // P43 #95 (D7): the cases of each union `names` lists — importing a union makes its cases visible. Kept apart
+    // from `names`: a case two imported unions share is an error only where it is used bare (ask for `Shape.Circle`).
+    std::vector<std::string> implied;
 };
 struct ScopeRec {
     std::map<std::string, std::vector<ScopeImport>> edges; // importer canon ("" = the entry) -> its imports
@@ -2187,7 +2190,7 @@ static std::map<int, std::string> canonsOf(const SourceMap& src) {
 // used to win the call: C# bound it, TS emitted an unimported `check$i32`).
 static bool scopeVisible(const ScopeRec& rec, int coreFile, const std::set<std::string>& ambient,
                   const std::map<int, std::string>& canonOf, int fromFile, int fid, const std::string& name,
-                  std::string& why, bool anyName = false) {
+                  std::string& why, bool anyName = false, bool implied = true) {
     if (fid == fromFile || fid == coreFile || fid == 0) return true;
     if (auto c = canonOf.find(fid); c != canonOf.end() && ambient.count(c->second)) return true;
     const auto from = canonOf.find(fromFile);
@@ -2201,7 +2204,8 @@ static bool scopeVisible(const ScopeRec& rec, int coreFile, const std::set<std::
             auto f = rec.fileOf.find(imp.canon);
             if (f == rec.fileOf.end() || f->second != fid) continue;
             if (anyName || imp.names.empty() ||
-                std::find(imp.names.begin(), imp.names.end(), name) != imp.names.end())
+                std::find(imp.names.begin(), imp.names.end(), name) != imp.names.end() ||
+                (implied && std::find(imp.implied.begin(), imp.implied.end(), name) != imp.implied.end()))
                 return true;
             if (!firstOfModule) firstOfModule = &imp;
         }
@@ -2423,7 +2427,9 @@ private:
         }
     }
     void patternRefs(const Pattern& p, const Locals& loc) {
-        if ((p.kind == PatKind::Ctor || p.kind == PatKind::Binding) && !loc.names.count(p.name))
+        if (!p.qualifier.empty()) // P43 #95: `Shape.Circle(r)` — the case is reached through its union (or enum)
+            judge(types_, p.qualifier, p.qualifier, p.qualifierPos);
+        else if ((p.kind == PatKind::Ctor || p.kind == PatKind::Binding) && !loc.names.count(p.name))
             judge(values_, p.name, p.name, p.pos);
         if (p.hasType) type(p.type, p.pos, loc);
         expr(p.literal.get(), loc);
@@ -2450,6 +2456,10 @@ private:
         }
         switch (e->kind) {
             case ExprKind::Name:
+                if (!e->caseQualifier.empty()) { // P43 #95: `Shape.Circle` — reached through the union
+                    judge(types_, e->caseQualifier, e->caseQualifier, e->caseQualifierPos);
+                    break;
+                }
                 if (e->staticOwner.empty() && !loc.names.count(e->text)) {
                     judge(values_, e->text, e->text, e->pos);
                     if (!builtinType(e->text) && !loc.generics.count(e->text)) judge(types_, e->text, e->text, e->pos);
@@ -3026,6 +3036,10 @@ private:
     std::map<int, std::string> canonOf_;
     std::map<std::string, std::vector<Decl>> byName_; // source name -> every non-function declaration of it
     std::unordered_set<std::string> fnNames_;          // every function name of the closure (sema's fns_)
+    std::set<std::pair<int, std::string>> callables_;  // (file, name) of every function and extension
+    // P43 #95: each union's cases (by union key: source name, case key), and each case's union (source name)
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> casesOf_;
+    std::map<std::string, std::string> unionOfCase_;
     std::set<std::pair<int, std::string>> reported_;   // (module file, source name): one D15 error each
 
     std::vector<std::unordered_set<std::string>> frames_;   // local scopes, innermost last
@@ -3041,9 +3055,9 @@ private:
         auto c = canonOf_.find(fid);
         return fid > 0 && c != canonOf_.end() && rec_.userModules.count(c->second) != 0;
     }
-    bool visibleFrom(int from, const Decl& d) const {
+    bool visibleFrom(int from, const Decl& d, bool implied = true) const {
         std::string why;
-        return scopeVisible(rec_, coreFile_, ambient_, canonOf_, from, d.file, d.key, why);
+        return scopeVisible(rec_, coreFile_, ambient_, canonOf_, from, d.file, d.key, why, false, implied);
     }
     std::string describe(int fid) const {
         if (fid >= 1 && fid < static_cast<int>(src_.files.size()) && !src_.files[fid].empty()) return src_.files[fid];
@@ -3079,10 +3093,21 @@ private:
         for (const auto& d : unit_.externAttrs) add(d.name, d.pos.fileId, d.namePos.line ? d.namePos : d.pos, Space::Type);
         for (const auto& d : unit_.unions) {
             add(d.name, d.pos.fileId, d.namePos.line ? d.namePos : d.pos, Space::Type);
-            for (const auto& c : d.cases) add(c.name, d.pos.fileId, c.pos.line ? c.pos : d.pos, Space::Case);
+            const std::string unionKey = isUser(d.pos.fileId) ? declkey::make(d.name, d.pos.fileId) : d.name;
+            auto& cases = casesOf_[unionKey];
+            for (const auto& c : d.cases) {
+                add(c.name, d.pos.fileId, c.pos.line ? c.pos : d.pos, Space::Case);
+                const std::string caseKey = isUser(d.pos.fileId) ? declkey::make(c.name, d.pos.fileId) : c.name;
+                cases.push_back({c.name, caseKey});
+                unionOfCase_[caseKey] = d.name;
+            }
         }
         for (const auto& d : unit_.values) add(d.name, d.pos.fileId, d.namePos.line ? d.namePos : d.pos, Space::Value);
-        for (const auto& f : unit_.functions) fnNames_.insert(f.name);
+        for (const auto& f : unit_.functions) {
+            fnNames_.insert(f.name);
+            callables_.insert({f.pos.fileId, f.name});
+        }
+        for (const auto& x : unit_.extensions) callables_.insert({x.pos.fileId, x.name});
     }
     void keyDeclarations() {
         auto rekey = [&](std::string& n, int fid) {
@@ -3108,24 +3133,51 @@ private:
                 if (d.file == fid && d.user) return d.key;
         return n;
     }
-    bool declaresIn(int fid, const std::string& keyOrName) const { // a type, case or value (not a function)?
+    // Does an import-list entry name a type, case or value of module `fid` (not a function or extension)? A user one
+    // is listed by its key; a bare entry of a user module is its callables of that name (see `listed`).
+    bool declaresIn(int fid, const std::string& keyOrName) const {
         if (declkey::isKey(keyOrName)) return true;
         auto it = byName_.find(keyOrName);
         if (it != byName_.end())
             for (const auto& d : it->second)
-                if (d.file == fid) return true;
+                if (d.file == fid && !d.user) return true;
         return false;
+    }
+    // What `import { n }` from module `fid` names: every declaration of `n` there — the type, case or value by its key,
+    // and its functions and extensions by the bare name they keep (P40 review r7: `import { scale }` brings the value
+    // `scale` and the extension `i32.scale` alike).
+    std::vector<std::string> listed(int fid, const std::string& n) const {
+        std::vector<std::string> out{keyIn(fid, n)};
+        if (out.front() != n && callables_.count({fid, n})) out.push_back(n);
+        return out;
     }
     void keyImports() {
         for (auto& [importer, imps] : rec_.edges)
             for (auto& imp : imps)
-                if (auto f = rec_.fileOf.find(imp.canon); f != rec_.fileOf.end())
-                    for (auto& n : imp.names) n = keyIn(f->second, n);
+                if (auto f = rec_.fileOf.find(imp.canon); f != rec_.fileOf.end()) {
+                    std::vector<std::string> names;
+                    for (const auto& n : imp.names)
+                        for (auto& x : listed(f->second, n)) {
+                            // P43 #95 (D7): importing a union makes its cases visible
+                            if (auto cs = casesOf_.find(x); cs != casesOf_.end())
+                                for (const auto& c : cs->second) imp.implied.push_back(c.second);
+                            names.push_back(std::move(x));
+                        }
+                    imp.names = std::move(names);
+                }
         if (graph_)
             for (auto& [importer, edges] : *graph_)
                 for (auto& ri : edges)
-                    if (auto f = rec_.fileOf.find(ri.fromCanon); f != rec_.fileOf.end())
-                        for (auto& n : ri.names) n.name = keyIn(f->second, n.name);
+                    if (auto f = rec_.fileOf.find(ri.fromCanon); f != rec_.fileOf.end()) {
+                        std::vector<ImportName> names;
+                        for (const auto& n : ri.names)
+                            for (auto& x : listed(f->second, n.name)) {
+                                ImportName c = n;
+                                c.name = std::move(x);
+                                names.push_back(std::move(c));
+                            }
+                        ri.names = std::move(names);
+                    }
     }
     // D15 at a declaration: its module also sees another declaration of the name (imported, core or lib).
     void checkDeclarations() {
@@ -3133,7 +3185,8 @@ private:
             for (const auto& d : decls) {
                 if (!d.user) continue;
                 for (const auto& o : decls) {
-                    if (o.file == d.file || !visibleFrom(d.file, o)) continue;
+                    // A case another union import brings is no clash here (P43 D7): only a bare use of it is.
+                    if (o.file == d.file || !visibleFrom(d.file, o, /*implied=*/false)) continue;
                     if (reported_.insert({d.file, name}).second)
                         diags_.error(d.pos, "'" + name + "' is declared in this module, and " + seenVia(o) +
                                                 " — a module may see only one declaration of a name; rename one" +
@@ -3213,12 +3266,25 @@ private:
         std::set<int> files;
         for (const Decl* d : seen) files.insert(d->file);
         if (files.size() > 1) {
+            bool allCases = true;
+            for (const Decl* d : seen) allCases = allCases && d->space == Space::Case;
             if (reported_.insert({file_, n}).second) {
                 std::string list;
-                for (int f : files) list += (list.empty() ? "" : " and ") + std::string("'") + describe(f) + "'";
-                diags_.error(pos, "'" + n + "' is ambiguous here: this module sees its declarations in " + list +
-                                      " — a module may see only one declaration of a name; import it by name from one "
-                                      "module only");
+                if (allCases) { // P43 #95 (D7): name the union
+                    for (const Decl* d : seen) {
+                        auto u = unionOfCase_.find(d->key);
+                        list += (list.empty() ? "" : " or ") + std::string("`") +
+                                (u == unionOfCase_.end() ? std::string("?") : u->second) + "." + n + "` ('" +
+                                describe(d->file) + "')";
+                    }
+                    diags_.error(pos, "'" + n + "' is a case of more than one union this module sees — write it "
+                                          "qualified: " + list);
+                } else {
+                    for (int f : files) list += (list.empty() ? "" : " and ") + std::string("'") + describe(f) + "'";
+                    diags_.error(pos, "'" + n + "' is ambiguous here: this module sees its declarations in " + list +
+                                          " — a module may see only one declaration of a name; import it by name from "
+                                          "one module only");
+                }
             }
             const Decl* own = best(file_);
             return (own ? own : best(seen.front()->file))->key;
@@ -3269,6 +3335,25 @@ private:
         valueName(e);
     }
 
+    // P43 #95 (D7): `Shape.Circle` / `Shape.Circle(r)` — once the left side resolved to a union, the member is that
+    // union's case: the Member becomes a Name holding the case's key (the union kept in `caseQualifier`), so a case
+    // two visible unions share is reachable without ambiguity, and sema and lowering see a plain case.
+    bool qualifiedCase(Expr& e) {
+        auto cs = casesOf_.find(e.lhs->text);
+        if (cs == casesOf_.end()) return false;
+        for (const auto& [name, key] : cs->second)
+            if (name == e.text) {
+                e.caseQualifier = e.lhs->text;
+                e.caseQualifierPos = e.lhs->pos;
+                e.kind = ExprKind::Name; // `pos` stays at the case name
+                e.text = key;
+                e.lhs = nullptr;
+                e.flag = false;
+                return true;
+            }
+        return false;
+    }
+
     void pattern(Pattern& p) {
         switch (p.kind) {
             case PatKind::Binding:
@@ -3276,7 +3361,19 @@ private:
                 declare(p.name);
                 break;
             case PatKind::Ctor:
-                if (auto k = pick(p.name, p.pos, {Space::Case}, true)) p.name = *k;
+                if (!p.qualifier.empty()) {
+                    // A qualified case: the qualifier is a type (sema checks it is the matched one); a union's
+                    // case takes that union's case key, an enum's stays bare (enum cases are not keyed).
+                    if (auto q = pick(p.qualifier, p.qualifierPos, {Space::Type}, true)) p.qualifier = *q;
+                    if (auto cs = casesOf_.find(p.qualifier); cs != casesOf_.end())
+                        for (const auto& [name, key] : cs->second)
+                            if (name == p.name) {
+                                p.name = key;
+                                break;
+                            }
+                } else if (auto k = pick(p.name, p.pos, {Space::Case}, true)) {
+                    p.name = *k;
+                }
                 for (auto& s : p.sub) pattern(s);
                 break;
             case PatKind::Tuple:
@@ -3314,6 +3411,7 @@ private:
                 if (e.lhs && e.lhs->kind == ExprKind::Name) {
                     type(e.lhs->type);
                     memberLhs(*e.lhs);
+                    if (qualifiedCase(e)) return;
                 } else {
                     expr(e.lhs);
                 }
@@ -3916,6 +4014,9 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
                 if (auto an = allNamesByCanon.find(ri.fromCanon); an != allNamesByCanon.end()) mi.allNames = an->second;
             if (!ri.names.empty()) appendMissing(mi, ri.fromCanon);
             splitTypeOnly(mi, ri.fromCanon);
+            // P43 #95: a selective import whose every name has no runtime binding here (`import { Circle }`: a case
+            // is built inline on TS and Python) imports nothing — no empty `import {} from` / `from x import` line.
+            if (!ri.names.empty() && mi.names.empty() && mi.allNames.empty() && mi.typeNames.empty()) continue;
         }
         out.push_back(std::move(mi));
     }
@@ -3926,6 +4027,7 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
         mi.path = pathTo(entry.first, baseByCanon.at(entry.first));
         appendMissing(mi, entry.first);
         splitTypeOnly(mi, entry.first);
+        if (mi.names.empty() && mi.typeNames.empty()) continue; // P43 #95: nothing with a binding left
         out.push_back(std::move(mi));
     }
     return out;
@@ -4087,11 +4189,19 @@ static std::string finishEmit(const std::string& code, const std::string& fileLa
     if (bareImports)
         for (const auto& b : *bareImports)
             if (auto it = spellings.find(b); it != spellings.end()) it->second.insert(b);
+    // Every module a spelling's keys come from (a composite such as `describe$List_A_B` can hold several).
     auto moduleOf = [&](const std::string& raw) {
         if (!declkey::has(raw)) return std::string("a module this file imports it from");
-        const int fid = declkey::fileOf(raw);
-        return fid >= 1 && fid < static_cast<int>(sources.files.size()) ? "'" + sources.files[fid] + "'"
-                                                                          : std::string("another module");
+        std::set<int> fids;
+        for (std::size_t i = raw.find(declkey::kOpen); i != std::string::npos; i = raw.find(declkey::kOpen, i + 1))
+            if (const std::size_t n = declkey::infixAt(raw, i)) fids.insert(std::stoi(raw.substr(i + 1, n - 2)));
+        std::string out;
+        for (int fid : fids) {
+            if (!out.empty()) out += ", ";
+            out += fid >= 1 && fid < static_cast<int>(sources.files.size()) ? "'" + sources.files[fid] + "'"
+                                                                              : std::string("another module");
+        }
+        return out;
     };
     for (const auto& [shown, raws] : spellings) {
         if (raws.size() < 2) continue;

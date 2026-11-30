@@ -140,15 +140,19 @@ public:
         // meet there, and a library compiles for every target.
         // folded emitted name -> {the declaration that claimed it, the name as emitted}
         std::map<std::string, std::pair<std::string, std::string>> freeNameOwner;
+        // P43 D15: compared as PRINTED — a receiver's declaration key (declkey.hpp) leaves with the output, so two
+        // receivers that print alike meet on one name like any other spelling (closure-wide, as a library compiles
+        // for every target, PHP's global functions included).
         auto claimFreeName = [&](const std::string& emitted, const std::string& owner, const SourcePos& pos) {
-            std::string folded = emitted;
+            std::string folded = declkey::strip(emitted);
             for (char& ch : folded)
                 if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
             auto [it, fresh] = freeNameOwner.emplace(folded, std::make_pair(owner, emitted));
             if (fresh || it->second.first == owner) return;
             const std::string& prior = it->second.second;
             failures_.push_back({pos, "", owner + " and " + it->second.first +
-                                              (prior == emitted ? " would both be emitted as the function '" + emitted + "'"
+                                              (declkey::strip(prior) == declkey::strip(emitted)
+                                                   ? " would both be emitted as the function '" + emitted + "'"
                                                                 : " would be emitted as the functions '" + emitted +
                                                                       "' and '" + prior +
                                                                       "', which differ only in case (PHP function names "
@@ -176,13 +180,15 @@ public:
             std::unordered_set<std::string> taken;
             for (const auto& e : unit.extensions)
                 if (e.bindings.empty() && !extEmitName_.count(extensionKey(e))) ++extCount[e.name];
-            for (const auto& f : unit.functions) taken.insert(f.name);
-            for (const auto& v : unit.values) taken.insert(v.name);
-            for (const auto& c : unit.classes) taken.insert(c.name);
-            for (const auto& r : unit.records) taken.insert(r.name);
-            for (const auto& i : unit.interfaces) taken.insert(i.name);
-            for (const auto& en : unit.enums) taken.insert(en.name);
-            for (const auto& u : unit.unions) { taken.insert(u.name); for (const auto& c : u.cases) taken.insert(c.name); }
+            // P43 D15: a value, type or case is named by its declaration key; the clash is with the printed name.
+            auto take = [&](const std::string& n) { taken.insert(declkey::strip(n)); };
+            for (const auto& f : unit.functions) take(f.name);
+            for (const auto& v : unit.values) take(v.name);
+            for (const auto& c : unit.classes) take(c.name);
+            for (const auto& r : unit.records) take(r.name);
+            for (const auto& i : unit.interfaces) take(i.name);
+            for (const auto& en : unit.enums) take(en.name);
+            for (const auto& u : unit.unions) { take(u.name); for (const auto& c : u.cases) take(c.name); }
             for (const auto& e : unit.extensions) {
                 const std::string key = extensionKey(e);
                 if (!e.bindings.empty() || extEmitName_.count(key)) continue;

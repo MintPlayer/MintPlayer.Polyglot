@@ -171,6 +171,12 @@ struct Pattern {
     std::vector<Pattern> sub;    // Ctor arguments / Tuple elements
     TypeRef type;                // typed binding `x: T`
     bool hasType = false;
+    // P43 #95 (D7): a qualified case pattern `Shape.Circle(r)` / `Shape.Dot` (a Ctor). `qualifier` is the union (or
+    // enum) as written; the name pass turns it into that type's declaration key, and sema requires it to be the
+    // matched value's type. `noParens`: written without an argument list (`Shape.Dot`), so the printer keeps it so.
+    std::string qualifier;
+    SourcePos qualifierPos;
+    bool noParens = false;
 };
 
 struct MatchArm {
@@ -243,6 +249,11 @@ struct Expr {
     // agree on one type when the value has no slot. A slot the value then flows into converts each ORIGINAL arm on
     // its own instead (checkConvert unwraps this cast first), so the join never refuses what the slot accepts.
     bool armJoin = false;
+    // P43 #95 (D7): a Name the name pass made from a qualified case `Shape.Circle` — the union's declaration key (the
+    // case is reached through it, so the module needs the union visible, not the case; a local `Circle` does not
+    // shadow it). Empty for every other Name.
+    std::string caseQualifier;
+    SourcePos caseQualifierPos;
 
     ExprPtr lhs;                // operand/object/left/callee/base/cond/scrutinee
     ExprPtr rhs;                // Binary/Range right | IfExpr then

@@ -637,6 +637,15 @@ union Shape {
 `match` over a `union` is **exhaustiveness-checked at compile time** (P3) — a missing case is an error, not
 a fall-through.
 
+**Cases bare or qualified (P43 #95, D7).** A case is written bare (`Circle(r)`, `Empty`) or qualified by its union
+(`Shape.Circle(r)`, `Shape.Empty`), in expressions and in `match` arms alike; an enum's arm may be qualified too
+(`Direction.North =>`). **Importing a union makes its cases visible** (`import { Shape } from "./shapes"` is enough
+to build and match `Circle`); a case can also be imported by its own name. A case that two unions this module sees
+share (two modules may each declare a `Circle`, §11) is an error where it is written bare, naming the qualified
+forms to choose from; the qualified form always works. An arm must name a case of the matched value's own union
+(or enum): `Icon.Circle(r)` against a `Shape` is an error, as is a bare `Circle(r)` that is not one of its cases.
+An import that names only cases emits no target import line where cases have no binding (TS, Python).
+
 **An enum is `i32` underneath** (P42 D22, C#'s model; every target stores it as a plain integer):
 
 - Values must fit `i32`; a negative value is allowed (`ByLayer = -1`), and an implicit one is the previous + 1.

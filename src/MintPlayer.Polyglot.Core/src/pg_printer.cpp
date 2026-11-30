@@ -421,7 +421,9 @@ private:
             case PatKind::Literal:  return expr(*p.literal);
             case PatKind::Binding:  return p.name + (p.hasType ? ": " + typeStr(p.type) : "");
             case PatKind::Ctor: {
-                std::string s = p.name + "(";
+                const std::string head = p.qualifier.empty() ? p.name : p.qualifier + "." + p.name; // P43 #95
+                if (p.noParens) return head;
+                std::string s = head + "(";
                 for (std::size_t i = 0; i < p.sub.size(); ++i) { if (i) s += ", "; s += patternStr(p.sub[i]); }
                 return s + ")";
             }

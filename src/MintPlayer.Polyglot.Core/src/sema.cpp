@@ -5041,16 +5041,18 @@ private:
     TypeRef checkName(Expr& e) {
         // P43 D15: the name pass (compiler.cpp ModuleNamer) decided, with its own scopes, whether this name is a local
         // or a module declaration. Disagreeing with sema's scopes would read the wrong binding, so it is loud.
-        if (declkey::isKey(e.text)) {
+        // P43 #95: `Shape.Circle`, which the name pass made a Name — a case reached through its union, never a local.
+        const bool qualifiedCase = !e.caseQualifier.empty();
+        if (!qualifiedCase && declkey::isKey(e.text)) {
             if (lookup(declkey::strip(e.text)))
                 diags_.error(e.pos, "internal error: the name pass resolved '" + e.text +
                                         "' to a module declaration, but a local of that name is in scope here");
-        } else if (!lookup(e.text) && modules_ && modules_->keyOf) {
+        } else if (!qualifiedCase && !lookup(e.text) && modules_ && modules_->keyOf) {
             if (const std::string k = modules_->keyOf(e.pos.fileId, e.text, false); !k.empty())
                 diags_.error(e.pos, "internal error: the name pass left '" + e.text + "' unresolved, but this module "
                                         "sees the module declaration '" + k + "'");
         }
-        if (const Local* l = lookup(e.text)) {
+        if (const Local* l = qualifiedCase ? nullptr : lookup(e.text)) {
             recordRef(e.pos, e.text, l->defId);
             lookupMut(e.text)->reads++; // P40 review r3: CS0219 tracking
             e.callStable = !l->isMutable || !closureAssigned_.count(e.text); // r5 item 23
@@ -6890,6 +6892,30 @@ private:
         std::vector<ExprPtr*> armBodies; // P43 D1: the value arms, joined after the loop
 
         for (auto& arm : e.arms) {
+            // P43 #95 (D7): a qualified arm (`Shape.Circle(r)`, `Color.Red`) names a case of the matched type; an
+            // unqualified constructor arm names a case of the matched union. A case of another union used to slip
+            // through and test the tag (a silent mismatch once cases are module-scoped and may share names).
+            Pattern& pat = arm.pattern;
+            if (!pat.qualifier.empty()) {
+                if (st.kind != TypeRef::Kind::Named || st.name != pat.qualifier)
+                    diags_.error(pat.qualifierPos, "this arm names a case of '" + pat.qualifier +
+                                                       "', but the matched value is a '" + typeSpelling(st) + "'");
+                else if (enumCases) {
+                    if (!pat.noParens || !pat.sub.empty())
+                        diags_.error(pat.pos, "the enum case '" + pat.qualifier + "." + pat.name + "' takes no arguments");
+                    else if (!isCaseOf(*enumCases, pat.name))
+                        diags_.error(pat.pos, "enum '" + pat.qualifier + "' has no case '" + pat.name + "'");
+                    pat.kind = PatKind::Binding; // the enum case, as its bare arm name is matched
+                    pat.sub.clear();
+                } else if (unionCases) {
+                    if (!isCaseOf(*unionCases, pat.name))
+                        diags_.error(pat.pos, "union '" + pat.qualifier + "' has no case '" + pat.name + "'");
+                } else {
+                    diags_.error(pat.qualifierPos, "a qualified case arm needs a non-null union or enum value to match");
+                }
+            } else if (pat.kind == PatKind::Ctor && unionCases && !isCaseOf(*unionCases, pat.name)) {
+                diags_.error(pat.pos, "'" + pat.name + "' is not a case of '" + typeSpelling(st) + "'");
+            }
             pushScope();
             declarePattern(arm.pattern, st);
             // P43 D15: a bare arm name that is a case of the scrutinee's union (`None =>`) is that case. Which union is
