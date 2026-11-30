@@ -172,7 +172,21 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
     r.spec.constArrayOpen  = strOr("constArrayOpen", "[");
     r.spec.constArrayClose = strOr("constArrayClose", "]");
     r.spec.linksWithoutImports   = doc["linksWithoutImports"].asBool(false);
-    r.spec.forbidsShadowedLocals = doc["forbidsShadowedLocals"].asBool(false);
+    {
+        // P43 D4: `localScoping` replaces the boolean `forbidsShadowedLocals` (which meant "noShadow"); a manifest that
+        // still carries the old key hears its replacement rather than having it ignored.
+        if (doc["forbidsShadowedLocals"].kind != json::Value::Kind::Null)
+            r.errors.push_back("backend spec: 'forbidsShadowedLocals' was replaced by 'localScoping' — write "
+                               "\"localScoping\": \"noShadow\" for a target that forbids a nested local reusing an "
+                               "enclosing name (C# CS0136)");
+        const json::Value& ls = doc["localScoping"];
+        const std::string s = ls.kind == json::Value::Kind::String ? ls.asString() : std::string();
+        if (ls.kind == json::Value::Kind::Null || s == "lexical") r.spec.localScoping = LocalScoping::Lexical;
+        else if (s == "noShadow") r.spec.localScoping = LocalScoping::NoShadow;
+        else if (s == "function") r.spec.localScoping = LocalScoping::Function;
+        else
+            r.errors.push_back("backend spec: 'localScoping' must be \"lexical\", \"noShadow\" or \"function\"");
+    }
     r.spec.expressionOnlyLambdas = doc["expressionOnlyLambdas"].asBool(false);
     r.spec.nativeCompoundAssign  = doc["nativeCompoundAssign"].asBool(false);
     r.spec.operandSnapshot       = doc["operandSnapshot"].asString();
@@ -574,7 +588,10 @@ std::string backendSpecToJson(const BackendSpec& spec) {
            ",\"constArrayOpen\":" + json::quote(spec.constArrayOpen) +
            ",\"constArrayClose\":" + json::quote(spec.constArrayClose) +
            std::string(",\"linksWithoutImports\":") + (spec.linksWithoutImports ? "true" : "false") +
-           std::string(",\"forbidsShadowedLocals\":") + (spec.forbidsShadowedLocals ? "true" : "false") +
+           std::string(",\"localScoping\":") +
+               (spec.localScoping == LocalScoping::NoShadow   ? "\"noShadow\""
+                : spec.localScoping == LocalScoping::Function ? "\"function\""
+                                                              : "\"lexical\"") +
            std::string(",\"expressionOnlyLambdas\":") + (spec.expressionOnlyLambdas ? "true" : "false") +
            std::string(",\"nativeCompoundAssign\":") + (spec.nativeCompoundAssign ? "true" : "false") +
            (spec.operandSnapshot.empty() ? std::string() : ",\"operandSnapshot\":" + json::quote(spec.operandSnapshot)) +

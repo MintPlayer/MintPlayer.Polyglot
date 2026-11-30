@@ -148,7 +148,7 @@
     "constArrayOpen": "new[] {",
     "constArrayClose": "}",
     "linksWithoutImports": true,
-    "forbidsShadowedLocals": true,
+    "localScoping": "noShadow",
     "nativeCompoundAssign": true,
     "nativeCoalesceAssign": true,
     "assignmentOrder": "targetFirst",

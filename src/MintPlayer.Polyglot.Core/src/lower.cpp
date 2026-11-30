@@ -874,11 +874,20 @@ private:
     }
 
     // An unguarded wildcard/binding arm catches everything — precomputed so the C# rule knows whether to
-    // append its unreachable `_ => throw` default (P19).
+    // append its unreachable `_ => throw` default (P19). P43: so do unguarded `true` and `false` arms over a bool;
+    // C# sees that coverage too, so the appended `_ => throw` was unreachable and refused (CS8510), and the other
+    // targets' fallbacks were dead code.
     static void setHasCatchAll(ir::Match& m) {
-        for (const auto& a : m.arms)
-            if (!a.guard && (a.pattern.kind == ir::PatternKind::Wildcard || a.pattern.kind == ir::PatternKind::Binding))
+        bool sawTrue = false, sawFalse = false;
+        for (const auto& a : m.arms) {
+            if (a.guard) continue;
+            if (a.pattern.kind == ir::PatternKind::Wildcard || a.pattern.kind == ir::PatternKind::Binding)
                 m.hasCatchAll = true;
+            else if (a.pattern.kind == ir::PatternKind::Literal && a.pattern.literal &&
+                     a.pattern.literal->kind == ir::ExprKind::Bool)
+                (static_cast<const ir::BoolLit&>(*a.pattern.literal).value ? sawTrue : sawFalse) = true;
+        }
+        if (sawTrue && sawFalse) m.hasCatchAll = true;
     }
 
     ir::ExprPtr matchExpr(const Expr& e) {
@@ -2149,109 +2158,257 @@ private:
 
 } // namespace
 
-// #41: C# forbids a nested-scope local reusing a method-scope local's name (CS0136), unlike TS/Python/PHP.
-// This target-gated pass renames a for-binding that collides with a Let/param name in the same body (and
-// rewrites its in-body references); non-colliding loops are untouched, so existing C# output stays
-// byte-identical. Runs after lowering, only for the C# target.
+// #41 / P43 #96 (D4): Polyglot scopes lexically — an inner `let x` may shadow an outer one, and a nested `let x` may
+// precede an outer `let x` — and a target whose own scoping differs gets its colliding binders renamed, by its
+// manifest's `localScoping` (backend_spec.hpp):
+//   * noShadow (C#): a nested local may not reuse a name declared ANYWHERE in an enclosing scope of the same method,
+//     earlier or later (CS0136), so such a binder becomes `<name>__cs<N>`;
+//   * function (Python, PHP): one scope per function, so a nested binder that shadows a binding still in scope would
+//     overwrite it (and a Python `except … as e` deletes `e` afterwards); such a binder becomes `<name>__sh<N>`.
+//     Sequential reuse (two sibling loops over `i`) is the same variable on these targets, and stays as written.
+// Every binder is covered: a `let` and its tuple names, a loop binding, a `use` and a `catch` variable, a match arm's
+// pattern variables, a local function's name; every reference it binds follows, a call of a local function value
+// (`Call.callee`) included. A lambda or local function starts a fresh declaration space (its own function on Python
+// and PHP; C# 8 lets their parameters and locals shadow the enclosing method's, and Polyglot's C# needs C# 9), but
+// references inside one still follow a rename made outside. Code without a collision is byte-identical; `__` is
+// reserved to the compiler, so a new name never meets a user name. Runs after lowering, over the generic child walk
+// (ir::forEachChild).
 namespace {
-struct CsScopeLegalizer {
+struct ScopeLegalizer {
+    struct Frame {
+        std::unordered_set<std::string> declared;             // every name declared directly in this scope
+        std::unordered_map<std::string, std::string> active;  // name -> emitted name, for the binders passed so far
+        bool root = false;                                     // a method, lambda or local-function parameter scope
+    };
+    explicit ScopeLegalizer(LocalScoping m) : mode(m), suffix(m == LocalScoping::NoShadow ? "__cs" : "__sh") {}
+    LocalScoping mode;
+    std::string suffix;
+    std::vector<Frame> frames;
     int seq = 0;
-    static std::unordered_set<std::string> paramNames(const std::vector<ir::Param>& ps) {
-        std::unordered_set<std::string> s; for (const auto& p : ps) s.insert(p.name); return s;
-    }
+
     void run(ir::Module& m) {
-        for (auto& f : m.functions)  fixBody(f.body, paramNames(f.params));
-        for (auto& f : m.extensions) fixBody(f.body, paramNames(f.params));
-        for (auto& r : m.records) for (auto& mm : r.methods) if (!mm.exprBodied) fixBody(mm.body, paramNames(mm.params));
+        for (auto& f : m.functions)  function(f);
+        for (auto& f : m.extensions) function(f);
+        for (auto& r : m.records) for (auto& mm : r.methods) method(mm);
         for (auto& c : m.classes) {
-            for (auto& mm : c.methods) if (!mm.exprBodied) fixBody(mm.body, paramNames(mm.params));
-            fixBody(c.initBody, paramNames(c.initParams));
+            for (auto& mm : c.methods) method(mm);
+            // The constructor: its parameters, then the base-call arguments and the body as one scope.
+            top(names(c.initParams), [&] {
+                Frame f;
+                declaredIn(c.superHoisted, f.declared);
+                declaredIn(c.initBody, f.declared);
+                frames.push_back(std::move(f));
+                for (auto& s : c.superHoisted) stmt(*s);
+                for (auto& a : c.superArgs) expr(a);
+                for (auto& s : c.initBody) stmt(*s);
+                frames.pop_back();
+            });
+            // A field initializer declares no local, but a lambda in it may nest colliding ones.
+            for (auto& fl : c.fields) top({}, [&] { block(fl.hoisted); expr(fl.init); });
         }
+        for (auto& g : m.globals) top({}, [&] { block(g.hoisted); expr(g.init); });
     }
-    // P41 D3 (issue #76): `<binding>__cs<N>` restarts per body — the renamed loop bindings live in that body
-    // only, so a body's text depends on its own source (same scope as the lowering temps, ir.hpp BODY NODES).
-    void fixBody(std::vector<ir::StmtPtr>& body, std::unordered_set<std::string> declared) {
+
+    static std::vector<std::string> names(const std::vector<ir::Param>& ps) {
+        std::vector<std::string> out;
+        for (const auto& p : ps) out.push_back(p.name);
+        return out;
+    }
+    void function(ir::Function& f) {
+        top(names(f.params), [&] {
+            block(f.body);
+            expr(f.exprBody);
+        });
+    }
+    void method(ir::Method& mm) {
+        top(names(mm.params), [&] {
+            block(mm.body);
+            expr(mm.exprBody);
+        });
+        if (!mm.setterBody.empty()) top({mm.setterParamName}, [&] { block(mm.setterBody); });
+    }
+
+    // One body: `<binding>__cs<N>` restarts per body (P41 D3, issue #76), so a body's text depends on its own source.
+    template <class F> void top(const std::vector<std::string>& params, F&& inside) {
         seq = 0;
-        for (auto& s : body) collectLets(*s, declared);
-        for (auto& s : body) renameFors(*s, declared);
+        rooted(params, inside);
     }
-    void collectLets(ir::Stmt& s, std::unordered_set<std::string>& out) {
-        using K = ir::StmtKind;
-        switch (s.kind) {
-            case K::Let: { auto& l = static_cast<ir::Let&>(s); if (!l.name.empty()) out.insert(l.name); for (auto& n : l.tupleNames) out.insert(n); break; }
-            case K::If: { auto& i = static_cast<ir::If&>(s); for (auto& b : i.thenBody) collectLets(*b, out); for (auto& b : i.elseBody) collectLets(*b, out); break; }
-            case K::While: for (auto& b : static_cast<ir::While&>(s).body) collectLets(*b, out); break;
-            case K::For: for (auto& b : static_cast<ir::For&>(s).body) collectLets(*b, out); break;
-            case K::Use: for (auto& b : static_cast<ir::Use&>(s).body) collectLets(*b, out); break;
-            case K::Try: { auto& t = static_cast<ir::Try&>(s); for (auto& b : t.body) collectLets(*b, out); for (auto& c : t.catches) for (auto& b : c.body) collectLets(*b, out); for (auto& b : t.finallyBody) collectLets(*b, out); break; }
-            default: break;
+    // A parameter scope that starts a fresh declaration space (a method, a lambda, a local function).
+    template <class F> void rooted(const std::vector<std::string>& params, F&& inside) {
+        Frame f;
+        f.root = true;
+        for (const auto& p : params) {
+            f.declared.insert(p);
+            f.active[p] = p;
+        }
+        frames.push_back(std::move(f));
+        inside();
+        frames.pop_back();
+    }
+
+    // Does `n` collide with an enclosing scope of the same declaration space — a name declared there at all
+    // (noShadow), or one bound there and still in scope (function)?
+    bool collides(const std::string& n) const {
+        if (frames.back().root) return false;
+        for (std::size_t i = frames.size() - 1; i-- > 0;) {
+            if (mode == LocalScoping::NoShadow ? frames[i].declared.count(n) != 0 : frames[i].active.count(n) != 0)
+                return true;
+            if (frames[i].root) break;
+        }
+        return false;
+    }
+    // Declares binder `n` in the current scope (from here on), returning its emitted name.
+    std::string bind(const std::string& n) {
+        if (n.empty() || n == "_") return n;
+        std::string out = collides(n) ? n + suffix + std::to_string(seq++) : n;
+        frames.back().active[n] = out;
+        return out;
+    }
+    // The emitted name of the innermost binding of `n` in scope ("" when no local binds it).
+    std::string resolve(const std::string& n) const {
+        for (auto it = frames.rbegin(); it != frames.rend(); ++it)
+            if (auto f = it->active.find(n); f != it->active.end()) return f->second;
+        return std::string();
+    }
+
+    static void declaredIn(const std::vector<ir::StmtPtr>& stmts, std::unordered_set<std::string>& out) {
+        for (const auto& s : stmts) {
+            if (s->kind == ir::StmtKind::Let) {
+                const auto& l = static_cast<const ir::Let&>(*s);
+                if (!l.name.empty()) out.insert(l.name);
+                for (const auto& t : l.tupleNames) out.insert(t);
+            } else if (s->kind == ir::StmtKind::LocalFunc) {
+                out.insert(static_cast<const ir::LocalFunc&>(*s).name);
+            }
         }
     }
-    void renameFors(ir::Stmt& s, const std::unordered_set<std::string>& declared) {
+    // A statement list's own scope.
+    void block(std::vector<ir::StmtPtr>& stmts) {
+        Frame f;
+        declaredIn(stmts, f.declared);
+        frames.push_back(std::move(f));
+        for (auto& s : stmts) stmt(*s);
+        frames.pop_back();
+    }
+    // A scope that binds `binders` (a loop binding, a `use` or `catch` variable, a match arm's pattern variables)
+    // around what `inside` walks; each binder is renamed in place when it collides.
+    template <class F> void binderScope(const std::vector<std::string*>& binders, F&& inside) {
+        Frame f;
+        for (const std::string* b : binders) if (!b->empty()) f.declared.insert(*b);
+        frames.push_back(std::move(f));
+        for (std::string* b : binders) *b = bind(*b);
+        inside();
+        frames.pop_back();
+    }
+
+    void stmt(ir::Stmt& s) {
         using K = ir::StmtKind;
         switch (s.kind) {
+            case K::Let: {
+                auto& l = static_cast<ir::Let&>(s);
+                expr(l.init); // the initializer reads the enclosing binding (`let x = x + 1`)
+                l.name = bind(l.name);
+                for (auto& t : l.tupleNames) t = bind(t);
+                return;
+            }
+            case K::If: {
+                auto& i = static_cast<ir::If&>(s);
+                expr(i.cond);
+                block(i.thenBody);
+                block(i.elseBody);
+                return;
+            }
+            case K::While: {
+                auto& w = static_cast<ir::While&>(s);
+                expr(w.cond);
+                block(w.body);
+                return;
+            }
             case K::For: {
                 auto& f = static_cast<ir::For&>(s);
-                if (!f.binding.empty() && f.binding != "_" && declared.count(f.binding)) {
-                    std::string nn = f.binding + "__cs" + std::to_string(seq++);
-                    for (auto& b : f.body) renameStmt(*b, f.binding, nn);
-                    f.binding = nn;
-                }
-                for (auto& b : f.body) renameFors(*b, declared);
-                break;
+                expr(f.rangeStart); // evaluated outside the binding
+                expr(f.rangeEnd);
+                expr(f.iterable);
+                std::vector<std::string*> bs;
+                if (f.tupleBindings.empty()) bs.push_back(&f.binding);
+                for (auto& t : f.tupleBindings) bs.push_back(&t);
+                binderScope(bs, [&] { block(f.body); });
+                return;
             }
-            case K::If: { auto& i = static_cast<ir::If&>(s); for (auto& b : i.thenBody) renameFors(*b, declared); for (auto& b : i.elseBody) renameFors(*b, declared); break; }
-            case K::While: for (auto& b : static_cast<ir::While&>(s).body) renameFors(*b, declared); break;
-            case K::Use: for (auto& b : static_cast<ir::Use&>(s).body) renameFors(*b, declared); break;
-            case K::Try: { auto& t = static_cast<ir::Try&>(s); for (auto& b : t.body) renameFors(*b, declared); for (auto& c : t.catches) for (auto& b : c.body) renameFors(*b, declared); for (auto& b : t.finallyBody) renameFors(*b, declared); break; }
-            default: break;
+            case K::Use: {
+                auto& u = static_cast<ir::Use&>(s);
+                expr(u.init);
+                binderScope({&u.binding}, [&] { block(u.body); });
+                return;
+            }
+            case K::Try: {
+                auto& t = static_cast<ir::Try&>(s);
+                block(t.body);
+                for (auto& c : t.catches) binderScope({&c.binding}, [&] { expr(c.guard); block(c.body); });
+                block(t.finallyBody);
+                return;
+            }
+            case K::LocalFunc: {
+                auto& lf = static_cast<ir::LocalFunc&>(s);
+                lf.name = bind(lf.name);
+                for (auto& n : lf.nonlocals) if (std::string r = resolve(n); !r.empty()) n = r;
+                rooted(names(lf.params), [&] { block(lf.body); });
+                return;
+            }
+            default:
+                ir::forEachChild(s, [&](ir::ExprPtr& x) { expr(x); }, [&](std::vector<ir::StmtPtr>& b) { block(b); });
+                return;
         }
     }
-    void renameStmt(ir::Stmt& s, const std::string& o, const std::string& n) {
-        using K = ir::StmtKind;
-        switch (s.kind) {
-            case K::Let: { auto& l = static_cast<ir::Let&>(s); if (l.init) renameExpr(*l.init, o, n); break; }
-            case K::Assign: { auto& a = static_cast<ir::Assign&>(s); if (a.target) renameExpr(*a.target, o, n); if (a.value) renameExpr(*a.value, o, n); break; }
-            case K::IndexAssign: { auto& ia = static_cast<ir::IndexAssign&>(s); if (ia.receiver) renameExpr(*ia.receiver, o, n); for (auto& x : ia.indices) renameExpr(*x, o, n); if (ia.value) renameExpr(*ia.value, o, n); break; }
-            case K::ExprStmt: renameExpr(*static_cast<ir::ExprStmt&>(s).expr, o, n); break;
-            case K::Return: { auto& r = static_cast<ir::Return&>(s); if (r.value) renameExpr(*r.value, o, n); break; }
-            case K::Yield: { auto& y = static_cast<ir::Yield&>(s); if (y.value) renameExpr(*y.value, o, n); break; }
-            case K::Throw: { auto& t = static_cast<ir::Throw&>(s); if (t.value) renameExpr(*t.value, o, n); break; }
-            case K::If: { auto& i = static_cast<ir::If&>(s); if (i.cond) renameExpr(*i.cond, o, n); for (auto& b : i.thenBody) renameStmt(*b, o, n); for (auto& b : i.elseBody) renameStmt(*b, o, n); break; }
-            case K::While: { auto& w = static_cast<ir::While&>(s); if (w.cond) renameExpr(*w.cond, o, n); for (auto& b : w.body) renameStmt(*b, o, n); break; }
-            case K::For: { auto& f = static_cast<ir::For&>(s); if (f.rangeStart) renameExpr(*f.rangeStart, o, n); if (f.rangeEnd) renameExpr(*f.rangeEnd, o, n); if (f.iterable) renameExpr(*f.iterable, o, n); if (f.binding != o) for (auto& b : f.body) renameStmt(*b, o, n); break; }
-            case K::Use: { auto& u = static_cast<ir::Use&>(s); if (u.init) renameExpr(*u.init, o, n); for (auto& b : u.body) renameStmt(*b, o, n); break; }
-            case K::Try: { auto& t = static_cast<ir::Try&>(s); for (auto& b : t.body) renameStmt(*b, o, n); for (auto& c : t.catches) for (auto& b : c.body) renameStmt(*b, o, n); for (auto& b : t.finallyBody) renameStmt(*b, o, n); break; }
-            default: break;
-        }
-    }
-    void renameExpr(ir::Expr& e, const std::string& o, const std::string& n) {
+
+    void expr(ir::ExprPtr& e) {
+        if (!e) return;
         using K = ir::ExprKind;
-        switch (e.kind) {
-            case K::Var: { auto& v = static_cast<ir::Var&>(e); if (v.name == o) v.name = n; break; }
-            case K::Unary: renameExpr(*static_cast<ir::Unary&>(e).operand, o, n); break;
-            case K::Await: renameExpr(*static_cast<ir::Await&>(e).operand, o, n); break;
-            case K::Cast:  renameExpr(*static_cast<ir::Cast&>(e).operand, o, n); break;
-            case K::NullAssert: { auto& na = static_cast<ir::NullAssert&>(e); if (na.operand) renameExpr(*na.operand, o, n); break; }
-            case K::IsTest: renameExpr(*static_cast<ir::IsTest&>(e).operand, o, n); break;
-            case K::AsCast: renameExpr(*static_cast<ir::AsCast&>(e).operand, o, n); break;
-            case K::Binary: { auto& b = static_cast<ir::Binary&>(e); renameExpr(*b.lhs, o, n); renameExpr(*b.rhs, o, n); break; }
-            case K::Cond: { auto& c = static_cast<ir::Cond&>(e); renameExpr(*c.cond, o, n); renameExpr(*c.then, o, n); renameExpr(*c.els, o, n); break; }
-            case K::Call: { auto& c = static_cast<ir::Call&>(e); if (c.calleeExpr) renameExpr(*c.calleeExpr, o, n); for (auto& a : c.args) renameExpr(*a, o, n); break; }
-            case K::MethodCall: { auto& mc = static_cast<ir::MethodCall&>(e); if (mc.object) renameExpr(*mc.object, o, n); for (auto& a : mc.args) renameExpr(*a, o, n); break; }
-            case K::Member: { auto& m = static_cast<ir::Member&>(e); if (m.object) renameExpr(*m.object, o, n); break; }
-            case K::Index: { auto& i = static_cast<ir::Index&>(e); if (i.receiver) renameExpr(*i.receiver, o, n); for (auto& x : i.indices) renameExpr(*x, o, n); break; }
-            case K::ListLit: for (auto& x : static_cast<ir::ListLit&>(e).elements) renameExpr(*x, o, n); break;
-            case K::Tuple: for (auto& x : static_cast<ir::Tuple&>(e).elements) renameExpr(*x, o, n); break;
-            case K::New: for (auto& a : static_cast<ir::New&>(e).args) renameExpr(*a, o, n); break;
-            case K::Interp: for (auto& h : static_cast<ir::Interp&>(e).holes) renameExpr(*h, o, n); break;
-            case K::MakeCase: for (auto& f : static_cast<ir::MakeCase&>(e).fields) renameExpr(*f.value, o, n); break;
-            case K::With: { auto& w = static_cast<ir::With&>(e); if (w.base) renameExpr(*w.base, o, n); for (auto& f : w.fields) renameExpr(*f.value, o, n); break; }
-            case K::Bound: { auto& b = static_cast<ir::Bound&>(e); if (b.receiver) renameExpr(*b.receiver, o, n); for (auto& a : b.args) renameExpr(*a, o, n); break; }
-            case K::Lambda: { auto& l = static_cast<ir::Lambda&>(e); bool shadow = false; for (auto& p : l.params) if (p.name == o) shadow = true; if (shadow) break; if (l.exprBodied) { if (l.body) renameExpr(*l.body, o, n); } else for (auto& b : l.block) renameStmt(*b, o, n); break; }
-            case K::Match: { auto& m = static_cast<ir::Match&>(e); if (m.scrutinee) renameExpr(*m.scrutinee, o, n); for (auto& a : m.arms) { if (a.guard) renameExpr(*a.guard, o, n); if (a.body) renameExpr(*a.body, o, n); } break; }
+        switch (e->kind) {
+            case K::Var: {
+                auto& v = static_cast<ir::Var&>(*e);
+                if (std::string r = resolve(v.name); !r.empty()) v.name = r;
+                return;
+            }
+            case K::Call: {
+                // A call of a local function value names the local (`f(3)` with `let f = …`); a free function or a
+                // method is not bound by any local frame, so `resolve` leaves it alone.
+                auto& c = static_cast<ir::Call&>(*e);
+                if (!c.isFree && !c.calleeExpr && !c.callee.empty())
+                    if (std::string r = resolve(c.callee); !r.empty() && r != c.callee) {
+                        for (std::string* n : {&c.mangledCallee, &c.linkCallee, &c.uniqueCallee})
+                            if (*n == c.callee) *n = r;
+                        c.callee = r;
+                    }
+                break; // and its arguments
+            }
+            case K::Lambda: {
+                auto& l = static_cast<ir::Lambda&>(*e);
+                rooted(names(l.params), [&] {
+                    if (l.exprBodied) expr(l.body);
+                    else block(l.block);
+                });
+                return;
+            }
+            case K::Match: {
+                auto& m = static_cast<ir::Match&>(*e);
+                expr(m.scrutinee);
+                for (auto& arm : m.arms) {
+                    std::vector<std::string*> bs;
+                    if (!arm.pattern.binding.empty()) bs.push_back(&arm.pattern.binding);
+                    for (auto& b : arm.pattern.binders) if (!b.binding.empty()) bs.push_back(&b.binding);
+                    binderScope(bs, [&] {
+                        expr(arm.pattern.literal);
+                        for (auto& b : arm.pattern.binders) expr(b.literal);
+                        expr(arm.guard);
+                        expr(arm.body);
+                    });
+                }
+                return;
+            }
             default: break;
         }
+        ir::forEachChild(*e, [&](ir::ExprPtr& x) { expr(x); }, [&](std::vector<ir::StmtPtr>& b) { block(b); });
     }
 };
 } // namespace
@@ -2263,7 +2420,7 @@ ir::Module lower(const CompilationUnit& unit, const std::string& target) {
     // languages exist): scope legalization for targets that forbid shadowed nested locals (#41,
     // CS0136-class rules), and block-lambda hoisting for expression-only-lambda targets.
     const Backend* b = findBackend(target);
-    if (b && b->forbidsShadowedLocals()) { CsScopeLegalizer cs; cs.run(m); }
+    if (b && b->localScoping() != LocalScoping::Lexical) { ScopeLegalizer sl(b->localScoping()); sl.run(m); }
     analyzeCaptures(m); // P25 §4.18: classify closure captures + stamp cell decisions onto the IR
     if (b && b->expressionOnlyLambdas()) hoistBlockLambdas(m);
     return m;

@@ -62,6 +62,16 @@ struct OriginMapping {
     bool recordsOrigins() const { return style != Style::None; }
 };
 
+// P43 D4: how a target scopes locals — manifest `localScoping`, which decides what the scope legalizer renames
+// (lower.cpp ScopeLegalizer). Polyglot scopes lexically: a nested binder may shadow an enclosing one, and a nested
+// binder may precede an enclosing binder of the same name.
+enum class LocalScoping {
+    Lexical,  // "lexical" (default): block scopes that allow shadowing, as Polyglot's own (TS `let`/`const`)
+    NoShadow, // "noShadow": block scopes, but a nested local may not reuse ANY enclosing name, earlier or later (C# CS0136)
+    Function, // "function": one scope per function, so a nested binder that shadows a live one would overwrite it
+              // (Python, PHP; a Python `except … as e` even deletes `e` afterwards)
+};
+
 struct BackendSpec {
     std::string name; // "csharp" / "typescript" / "python"
 
@@ -131,7 +141,7 @@ struct BackendSpec {
     // import (TS/Python union cases, constructed inline; a Python union, which is tagged dicts).
     std::vector<std::string> typeOnlyImports;
     std::vector<std::string> unboundImports;
-    bool forbidsShadowedLocals = false; // a nested-scope local may not reuse an outer local's name (CS0136)
+    LocalScoping localScoping = LocalScoping::Lexical; // P43 D4 (was the boolean forbidsShadowedLocals)
     bool expressionOnlyLambdas = false; // lambdas are expression-only; block lambdas hoist to local fns
     // A native `a op= b` on a built-in scalar slot means exactly `a = a op b` as the Binary rule renders it
     // (same §3.C wrap, integer division, concatenation) — C#'s compound narrows back implicitly. Off (the

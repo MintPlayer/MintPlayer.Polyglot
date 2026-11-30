@@ -55,6 +55,7 @@
     "trueLit": "true",
     "falseLit": "false",
     "nullLit": "null",
+    "localScoping": "function",
     "nativeCoalesceAssign": true,
     "assignmentOrder": "valueFirst",
     "literals": {

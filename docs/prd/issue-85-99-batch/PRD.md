@@ -49,7 +49,7 @@ one semantically correct answer each.
 | D1 | #89 #97 | An unsuffixed integer literal takes the type of its **context**. That now also covers the other arm of `if`/`match`, the left side of `??`, and the sibling elements of a list literal. A suffixed literal keeps its own type. Non-literal arms of different widths **widen losslessly** (`i16` with `i32` gives `i32`). When no lossless common type exists (`i64` with `u64`), it is an error. |
 | D2 | #89 | C# casts a narrow-int `Cond`, native `??` or switch expression **as a whole**, on its IR type: `((short)(c ? 1 : 0))`. This is manifest data (the `wrapInt` table). |
 | D3 | #91 | A module-level `let` is read through **its module's class** (D18), qualified whenever the reader is another module. The conditional `using static` line goes away. |
-| D4 | #96 | The C# legalizer renames **every** nested binder that collides with a name declared anywhere in an enclosing scope, on one generic IR walker. It renames only on a collision, so code without one emits byte-identical output. |
+| D4 | #96 | The legalizer renames **every** nested binder that collides, on one generic IR walker. It renames only on a collision, so code without one emits byte-identical output. *Extended while building (slice 5):* the collision rule is the target's manifest trait `localScoping` — `noShadow` (C#: a name declared anywhere in an enclosing scope, CS0136) or `function` (Python, PHP: a binding still in scope, which a function-scoped target would overwrite — a latent silent miscompile found by the slice) — replacing the boolean `forbidsShadowedLocals`. |
 | D5 | #99 | The runtime-global check applies to **scope bindings only**. A union case name counts as a binding only on a target that binds it (one without `unionCase` in `unboundImports`). Each case is reported at its own position. |
 | D6 | #92 | **A keyword is a valid name wherever a name is the only possible meaning:** after `.` (`file.open()`), and as the name in a member, field or enum-case declaration (`fn open()`, `var in: i32`). It stays reserved in binding positions (parameters, locals, top-level names), and `Parser::expect` reports "`'actual'` is a reserved word". Separately, `(Name)` followed by a primitive cast group (`(i32)x`) is a cast, and `(f)(x)` stays a call. Every target must escape a keyword-named member (Python `in_`, C# `@in`). |
 | D7 | #95 | **Importing a union brings its cases**, which may be written **bare (`Circle(r)`) or qualified (`Shape.Circle(r)`)**, in expressions and in patterns. A case is also importable by name. A bare case that two visible unions share is an error that asks for the qualified form. |
@@ -82,11 +82,13 @@ one semantically correct answer each.
 
 ### 3.2 Legalizer and runtime globals (D4, D5) — #96, #99
 
-- **#96.** `CsScopeLegalizer` becomes a scope-stack pass, still gated on `forbidsShadowedLocals`:
+- **#96.** `CsScopeLegalizer` becomes `ScopeLegalizer`, a scope-stack pass gated on the `localScoping` trait (`noShadow`, `function`; `lexical` runs nothing):
   - Each scope's directly declared names are collected regardless of declaration order, seeded with the parameters.
-  - Every nested binder whose name appears in an enclosing set gets `name__cs<N>` and a rename map over its scope.
+  - Every nested binder that collides gets `name__cs<N>` (noShadow: its name is declared in an enclosing scope) or
+    `name__sh<N>` (function: its name is bound in an enclosing scope and still live), and a rename map over its scope.
+  - A lambda or local function is a fresh declaration space (C# 8; its own function on Python/PHP).
   - The walker covers every construct listed in ANALYSIS B (#96), `LocalFunc` included.
-  - It replaces the four hand-written visitors.
+  - It replaces the pass's four hand-written visitors with `ir::forEachChild` (ir.cpp).
 - **#99.**
   - `NameCollector` tags each name as a Binding or a Member, and only Bindings are checked against `globals`.
   - Union case names follow `unboundImports`.
@@ -205,7 +207,7 @@ one semantically correct answer each.
   - Python packages.
 - **PRD §3.C:** a note that the #93 refusal is narrowed. Nothing is relaxed.
 - **docs/plugin-authoring.md:**
-  - `forbidsShadowedLocals` now covers every binder.
+  - `localScoping` (`lexical` / `noShadow` / `function`) replaces `forbidsShadowedLocals` and covers every binder.
   - `identifiers.globals` applies to bindings only.
   - Keyword-named member escaping.
   - The relative-specifier style property.
@@ -241,7 +243,8 @@ Some code that was silently accepted now fails to compile:
 **For plugin authors.**
 - New manifest properties: the relative-specifier style, the namespace-granularity fact, and the `class` marker in
   `generics`.
-- `forbidsShadowedLocals` renames every colliding binder.
+- `localScoping` replaces `forbidsShadowedLocals`; the legalizer renames every colliding binder, and Python and PHP
+  no longer let a shadowing nested binder overwrite a live one.
 - `identifiers.globals` is checked against bindings only.
 - Member names must escape target keywords.
 

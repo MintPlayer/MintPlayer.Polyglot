@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -337,7 +338,8 @@ struct MatchArm {
 struct Match : Expr {
     ExprPtr scrutinee;
     std::vector<MatchArm> arms;
-    // Precomputed in lowering (P19): some arm is an unguarded wildcard/binding. Sema guarantees
+    // Precomputed in lowering (P19): some arm is an unguarded wildcard/binding, or (P43) unguarded `true` and `false`
+    // arms cover a bool, which C# also sees as exhaustive (its `_ => throw` would be CS8510). Sema guarantees
     // exhaustiveness, but C# can't prove it for enums — without a catch-all, the C# rule appends an
     // unreachable `_ => throw` default so the switch expression compiles without CS8524.
     bool hasCatchAll = false;
@@ -849,5 +851,16 @@ inline const char* const kDeclOrderKinds[] = {"enum", "interface", "union", "rec
 // within their group. `functionIndices` is the target-filtered function view (an `actual` for another target
 // is not emitted).
 std::vector<DeclRef> declarationOrder(const Module& m, const std::vector<std::size_t>& functionIndices);
+
+// P43 D4: the one generic child walk of the IR. `expr` sees every direct child expression of a node in source order
+// (a match arm's pattern literals, guard and body; a `with`'s overrides and its rebuilt constructor arguments; a
+// lambda's expression body), and `body` every direct child statement list (an `if`'s branches, a loop's body, a
+// lambda's block, each catch's body). Binders — a `let`'s name, a loop binding, a `use` or `catch` variable, a
+// pattern binding, a parameter — are a node's data, not its children: a scope-aware pass handles the nodes that
+// introduce them itself and calls this for every other node, so a new IR node is added here and nowhere else.
+using ExprVisit = std::function<void(ExprPtr&)>;
+using BodyVisit = std::function<void(std::vector<StmtPtr>&)>;
+void forEachChild(Expr& e, const ExprVisit& expr, const BodyVisit& body);
+void forEachChild(Stmt& s, const ExprVisit& expr, const BodyVisit& body);
 
 } // namespace mintplayer::polyglot::ir

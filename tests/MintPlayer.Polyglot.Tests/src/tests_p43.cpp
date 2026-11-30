@@ -148,6 +148,8 @@ void slice4LiteralTyping() {
     check(s1b.ok && has(s1b.code, "(byte)((c ? 1 : 0))"), "P43 D1: unsuffixed arms into a u8 slot; C# casts to byte");
     EmitResult sw = compile("fn f(c: bool): u16 => match c { true => 65535, false => 0 }\n", findTarget("csharp"));
     check(sw.ok && has(sw.code, "(ushort)(c switch"), "P43 D2: C# casts a narrow-int switch expression as a whole");
+    // `true` and `false` arms cover a bool, so C# gets no unreachable `_ => throw` arm (CS8510).
+    check(sw.ok && !has(sw.code, "_ => throw"), "P43: an exhaustive bool match has no C# default arm");
     // #89 shape 2: an `if` of an i16 literal and an i16 local, as an argument.
     EmitResult s2 = compile("fn fromIndex(i: i16): i32 => (i32)i\n"
                             "fn g(color: i16): i32 => fromIndex(if color > 256i16 { 256i16 } else { color })\n",
@@ -186,6 +188,52 @@ void slice4LiteralTyping() {
     check(lst.ok && has(lst.code, "[1n, big]"), "P43 D1: `[1, big]` is a List<i64> of i64 literals on TS");
 }
 
+bool anySpecError(const SpecLoadResult& r, const std::string& what) {
+    for (const auto& e : r.errors) if (e.find(what) != std::string::npos) return true;
+    return false;
+}
+
+void slice5ScopeLegalizer() {
+    // #96: a nested `let` followed by an outer `let` of the same name is CS0136 on C#; the nested one is renamed.
+    const char* later = "fn f(c: bool): i32 {\n  if c {\n    let x = 1\n    print(x)\n  }\n  let x = 2\n  return x\n}\n";
+    EmitResult cs = compile(later, findTarget("csharp"), nullptr, LibConfig{{"io"}});
+    check(cs.ok && has(cs.code, "x__cs0 = 1") && has(cs.code, "x__cs0)") && has(cs.code, "x = 2"),
+          "P43 #96: C# renames a nested let that an enclosing later let reuses (" + firstErr(cs) + ")");
+    // Every binder: a catch variable, a match arm's pattern variable, a `use` variable.
+    const char* binders =
+        "union S {\n  A(v: i32)\n  B(w: i32)\n}\n"
+        "fn g(s: S): i32 {\n  let r = match s {\n    A(r) => r,\n    B(w) => w,\n  }\n"
+        "  try {\n    print(r)\n  } catch (e: Error) {\n    print(e.message)\n  }\n  let e = 1\n  return r + e\n}\n";
+    EmitResult cb = compile(binders, findTarget("csharp"), nullptr, LibConfig{{"io"}});
+    check(cb.ok && has(cb.code, "r__cs") && has(cb.code, "e__cs"),
+          "P43 #96: C# renames a match pattern variable and a catch variable that collide (" + firstErr(cb) + ")");
+    // Code without a collision is byte-identical: nothing renamed. A lambda parameter may shadow (C# 8).
+    const char* clean = "fn h(x: i32): i32 {\n  let g = (x: i32) => x + 1\n  for i in 0..3 {\n    print(i)\n  }\n"
+                        "  for i in 0..2 {\n    print(i)\n  }\n  return g(x)\n}\n";
+    EmitResult cc = compile(clean, findTarget("csharp"), nullptr, LibConfig{{"io"}});
+    check(cc.ok && !has(cc.code, "__cs"), "P43 #96: no collision, no rename (sibling loops, a shadowing lambda param)");
+    // Function-scoped targets: a true shadow would overwrite the live outer binding; sequential reuse stays.
+    const char* shadow = "fn k(): i32 {\n  let x = 10\n  if x > 5 {\n    let x = 20\n    print(x)\n  }\n  return x\n}\n";
+    for (const char* t : {"python", "php"}) {
+        EmitResult r = compile(shadow, findTarget(t), nullptr, LibConfig{{"io"}});
+        check(r.ok && has(r.code, "x__sh0") && !has(r.code, "__cs"),
+              "P43 D4: " + std::string(t) + " renames a nested let that shadows a live one (" + firstErr(r) + ")");
+        EmitResult s = compile(clean, findTarget(t), nullptr, LibConfig{{"io"}});
+        check(s.ok && !has(s.code, "__sh"), "P43 D4: " + std::string(t) + " keeps sequential reuse as written");
+    }
+    EmitResult tsShadow = compile(shadow, findTarget("typescript"), nullptr, LibConfig{{"io"}});
+    check(tsShadow.ok && !has(tsShadow.code, "__sh") && !has(tsShadow.code, "__cs"),
+          "P43 D4: TS (lexical) renames nothing");
+    // The manifest trait: the old boolean refuses at load and names its replacement; an unknown value refuses.
+    SpecLoadResult old = loadBackendSpec(R"({"name":"t","assignmentOrder":"targetFirst","forbidsShadowedLocals":true})");
+    check(!old.ok && anySpecError(old, "'forbidsShadowedLocals' was replaced by 'localScoping'"),
+          "P43 D4: the old forbidsShadowedLocals key refuses at load");
+    SpecLoadResult bogus = loadBackendSpec(R"({"name":"t","assignmentOrder":"targetFirst","localScoping":"block"})");
+    check(!bogus.ok && anySpecError(bogus, "'localScoping' must be"), "P43 D4: an unknown localScoping refuses");
+    SpecLoadResult fn = loadBackendSpec(R"({"name":"t","assignmentOrder":"targetFirst","localScoping":"function"})");
+    check(fn.ok && fn.spec.localScoping == LocalScoping::Function, "P43 D4: localScoping loads");
+}
+
 } // namespace
 
 void run_p43() {
@@ -200,4 +248,6 @@ void run_p43() {
     slice3BindingsOnly();
     // ---- Slice 4: contextual literal typing, C# narrow conditionals (#89, #97, D1, D2) ---------------------------
     slice4LiteralTyping();
+    // ---- Slice 5: the scope legalizer, every binder, per target scoping (#96, D4) ---------------------------------
+    slice5ScopeLegalizer();
 }

@@ -425,4 +425,95 @@ std::vector<DeclRef> declarationOrder(const Module& m, const std::vector<std::si
     return out;
 }
 
+void forEachChild(Expr& e, const ExprVisit& expr, const BodyVisit& body) {
+    auto one = [&](ExprPtr& x) { if (x) expr(x); };
+    auto all = [&](std::vector<ExprPtr>& xs) { for (auto& x : xs) one(x); };
+    switch (e.kind) {
+        case ExprKind::Int: case ExprKind::Float: case ExprKind::Bool: case ExprKind::Str: case ExprKind::Char:
+        case ExprKind::Null: case ExprKind::Var: case ExprKind::This: case ExprKind::Extern:
+            break;
+        case ExprKind::Unary:      one(static_cast<Unary&>(e).operand); break;
+        case ExprKind::Await:      one(static_cast<Await&>(e).operand); break;
+        case ExprKind::Cast:       one(static_cast<Cast&>(e).operand); break;
+        case ExprKind::IsTest:     one(static_cast<IsTest&>(e).operand); break;
+        case ExprKind::AsCast:     one(static_cast<AsCast&>(e).operand); break;
+        case ExprKind::NullAssert: one(static_cast<NullAssert&>(e).operand); break;
+        case ExprKind::Binary: { auto& b = static_cast<Binary&>(e); one(b.lhs); one(b.rhs); break; }
+        case ExprKind::Cond: { auto& c = static_cast<Cond&>(e); one(c.cond); one(c.then); one(c.els); break; }
+        case ExprKind::Call: { auto& c = static_cast<Call&>(e); one(c.calleeExpr); all(c.args); break; }
+        case ExprKind::MethodCall: { auto& m = static_cast<MethodCall&>(e); one(m.object); all(m.args); break; }
+        case ExprKind::Member:     one(static_cast<Member&>(e).object); break;
+        case ExprKind::New:        all(static_cast<New&>(e).args); break;
+        case ExprKind::Index: { auto& i = static_cast<Index&>(e); one(i.receiver); all(i.indices); break; }
+        case ExprKind::ListLit:    all(static_cast<ListLit&>(e).elements); break;
+        case ExprKind::Tuple:      all(static_cast<Tuple&>(e).elements); break;
+        case ExprKind::Interp:     all(static_cast<Interp&>(e).holes); break;
+        case ExprKind::MakeCase:   for (auto& f : static_cast<MakeCase&>(e).fields) one(f.value); break;
+        case ExprKind::Bound: { auto& b = static_cast<Bound&>(e); one(b.receiver); all(b.args); break; }
+        case ExprKind::With: {
+            auto& w = static_cast<With&>(e);
+            one(w.base);
+            for (auto& f : w.fields) one(f.value);
+            all(w.ctorArgs);
+            break;
+        }
+        case ExprKind::Match: {
+            auto& m = static_cast<Match&>(e);
+            one(m.scrutinee);
+            for (auto& arm : m.arms) {
+                one(arm.pattern.literal);
+                for (auto& b : arm.pattern.binders) one(b.literal);
+                one(arm.guard);
+                one(arm.body);
+            }
+            break;
+        }
+        case ExprKind::Lambda: {
+            auto& l = static_cast<Lambda&>(e);
+            if (l.exprBodied) one(l.body);
+            else body(l.block);
+            break;
+        }
+    }
+}
+
+void forEachChild(Stmt& s, const ExprVisit& expr, const BodyVisit& body) {
+    auto one = [&](ExprPtr& x) { if (x) expr(x); };
+    switch (s.kind) {
+        case StmtKind::Let:      one(static_cast<Let&>(s).init); break;
+        case StmtKind::Assign: { auto& a = static_cast<Assign&>(s); one(a.target); one(a.value); break; }
+        case StmtKind::IndexAssign: {
+            auto& ia = static_cast<IndexAssign&>(s);
+            one(ia.receiver);
+            for (auto& x : ia.indices) one(x);
+            one(ia.value);
+            break;
+        }
+        case StmtKind::ExprStmt: one(static_cast<ExprStmt&>(s).expr); break;
+        case StmtKind::If: { auto& i = static_cast<If&>(s); one(i.cond); body(i.thenBody); body(i.elseBody); break; }
+        case StmtKind::While: { auto& w = static_cast<While&>(s); one(w.cond); body(w.body); break; }
+        case StmtKind::For: {
+            auto& f = static_cast<For&>(s);
+            one(f.rangeStart);
+            one(f.rangeEnd);
+            one(f.iterable);
+            body(f.body);
+            break;
+        }
+        case StmtKind::Return:   one(static_cast<Return&>(s).value); break;
+        case StmtKind::Yield:    one(static_cast<Yield&>(s).value); break;
+        case StmtKind::Throw:    one(static_cast<Throw&>(s).value); break;
+        case StmtKind::Break: case StmtKind::Continue: break;
+        case StmtKind::Try: {
+            auto& t = static_cast<Try&>(s);
+            body(t.body);
+            for (auto& c : t.catches) { one(c.guard); body(c.body); }
+            body(t.finallyBody);
+            break;
+        }
+        case StmtKind::Use: { auto& u = static_cast<Use&>(s); one(u.init); body(u.body); break; }
+        case StmtKind::LocalFunc: body(static_cast<LocalFunc&>(s).body); break;
+    }
+}
+
 } // namespace mintplayer::polyglot::ir

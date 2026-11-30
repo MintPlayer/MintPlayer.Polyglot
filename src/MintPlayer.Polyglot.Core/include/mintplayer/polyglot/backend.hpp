@@ -149,7 +149,7 @@ public:
     // Review r7: declaration kinds with no runtime binding — imported as `typeNames` / dropped (BackendSpec).
     virtual std::vector<std::string> typeOnlyImports() const { return {}; }
     virtual std::vector<std::string> unboundImports() const { return {}; }
-    virtual bool forbidsShadowedLocals() const { return false; }
+    virtual LocalScoping localScoping() const { return LocalScoping::Lexical; }
     virtual bool expressionOnlyLambdas() const { return false; }
     // A native compound assignment on a built-in scalar slot is faithful to the Binary rule (see
     // BackendSpec::nativeCompoundAssign); otherwise lowering expands it with single evaluation.

@@ -148,6 +148,7 @@
       }
     },
     "expressionOnlyLambdas": true,
+    "localScoping": "function",
     "unboundImports": ["union", "unionCase"],
     "nativeCoalesceAssign": false,
     "assignmentOrder": "valueFirst",

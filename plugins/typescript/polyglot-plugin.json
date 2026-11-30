@@ -58,6 +58,7 @@
     "trueLit": "true",
     "falseLit": "false",
     "nullLit": "null",
+    "localScoping": "lexical",
     "identifiers": {
       "reserved": [
         "_m",
