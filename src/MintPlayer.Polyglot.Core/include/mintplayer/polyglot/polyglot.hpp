@@ -150,6 +150,9 @@ struct EmitResult {
     // sharing one prelude file between roots compares these: roots that disagree on a closure-scoped option
     // cannot share it (the prelude's types live in that namespace).
     std::map<std::string, std::string> targetOptions;
+    // P43 D14(c) (compileMany): this root imports no other module, so its own compile is the single-file one — the
+    // host compiles it alone with `compile` (nothing else of the result is set).
+    bool compileAlone = false;
 };
 
 // Answers "import specifier (+ importer) -> module source text" so the Core can load cross-file `.pg`
@@ -248,6 +251,23 @@ EmitResult checkForTargets(const std::string& source, const std::vector<BackendH
 // file, pruned to exactly what some root reaches. `ok` with an EMPTY `code` means no root reaches any prelude
 // declaration — the host then writes no prelude file (and removes a stale one).
 EmitResult compileSharedPrelude(const BackendHandle& target, const PreludeReach& unionReach, const LibConfig& lib = {});
+
+// P43 D14(c) (issue #86, slice 14) — several link roots of ONE project compiled together: one link, one check, one
+// lowering, and every module file emitted once (each module's text depends only on the module and what it imports,
+// PLAN slice 14 rule R1). One result per root, in order, shaped exactly like `compile(root.source, …, root.path)`:
+// `code` is the root's own file, `modules` its closure's other files (a module an earlier root of this call — or
+// the host, `lib.moduleProduced` — already produced comes back `produced`, with no code), and `diagnostics` the
+// warnings positioned in its closure. Every callback of `lib` is asked with canonical paths only, never "".
+// Empty = the roots could not share one compile (an error anywhere, roots that disagree on a closure-scoped
+// option, a module layout with no source root and roots in different folders): the host compiles each root alone,
+// which also reports the exact diagnostics. Attribute records are materialized for the queries of ALL the roots
+// (a build-level fact: the shared module holds the record whichever root's query needs it).
+struct RootSource {
+    std::string path;   // the root's canonical path (its SourceMap entry and every callback's origin)
+    std::string source;
+};
+std::vector<EmitResult> compileMany(const std::vector<RootSource>& roots, const BackendHandle& target,
+                                    ModuleResolver* resolver, const LibConfig& lib);
 
 // Re-print source as canonical Polyglot (lex -> parse -> pretty-print). On success `code` holds the
 // formatted source. This is the parser-fidelity surface (P3): running it twice is idempotent.

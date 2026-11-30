@@ -3700,7 +3700,8 @@ struct ModuleEdges {
 
 bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfig& lib, DiagnosticBag& diags,
                  SemanticModel* model, const SemanticRequest* req, SourceMap* src, ImportGraph* graph = nullptr,
-                 std::set<std::string>* importedStd = nullptr, ModuleEdges* edgesOut = nullptr) {
+                 std::set<std::string>* importedStd = nullptr, ModuleEdges* edgesOut = nullptr,
+                 bool syntheticEntry = false) {
     ScopeRec scope;
     scope.userModules.insert(""); // the entry
     std::set<std::string> ambient;
@@ -3710,6 +3711,13 @@ bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfi
         PhaseTimer timer("link"); // P43 S1
         coreFile = linkCoreModule(unit, diags, src); if (diags.hasErrors()) return false; // Error/Iterable (no import)
         linkModules(unit, resolver, diags, src, graph, &scope); if (diags.hasErrors()) return false; // imported std + user modules
+        // P43 D14(c) (slice 14): compileMany's entry only links the roots — it is no module: it sees nothing, so it never
+        // makes two roots' declarations "seen together" (D15), and no import edge leaves it.
+        if (syntheticEntry) {
+            scope.userModules.erase("");
+            scope.edges.erase("");
+            if (graph) graph->erase("");
+        }
         linkLibModules(unit, lib, resolver, diags, src, &ambient, &libEdges); if (diags.hasErrors()) return false; // ambient prelude (not recorded)
         // P42 D8: the `Meta.members` desugaring constructs std.meta's classes, imported or not.
         // P43 D16 (slice 14): the modules that call it import std.meta, in effect (ModuleEdges).
@@ -4386,7 +4394,7 @@ std::vector<std::string> splitOn(const std::string& s, const std::string& sep) {
 // case), nor may a type share its name with a child namespace where that hides it (C#).
 static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& unit, const SourceMap& sources,
                                 int entryFileId, const std::string& entryPath, const std::string& sourceRoot,
-                                const std::string& rootNs, DiagnosticBag& diags) {
+                                const std::string& rootNs, DiagnosticBag& diags, bool syntheticEntry = false) {
     LayoutInfo info;
     const ModuleLayout& ml = backend.moduleLayout();
     if (!ml.present) return info;
@@ -4406,6 +4414,7 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
         return !p.empty() && (p[0] == '/' || p[0] == '\\' || (p.size() > 1 && p[1] == ':'));
     };
     for (int fid = 1; fid < static_cast<int>(sources.files.size()); ++fid) {
+        if (syntheticEntry && fid == entryFileId) continue; // P43 D14(c): compileMany's entry is no module, has no file
         const std::string& path = sources.files[fid];
         const int keyFid = firstFid.emplace(path, fid).first->second;
         if (path.rfind("std.", 0) == 0) { // std (and std.core): the root namespace (D12)
@@ -4897,12 +4906,48 @@ static std::string finishEmit(const std::string& code, const std::string& fileLa
     return out;
 }
 
+// P43 D14(c) (slice 14): compileMany's synthetic entry imports root `i` as the specifier `\x02root:<i>` (no source can
+// spell the byte); this resolver answers it with the root's canonical path, serves the roots' sources from memory,
+// and hands every other request to the host's resolver.
+namespace {
+class RootsResolver final : public ModuleResolver {
+public:
+    RootsResolver(ModuleResolver* inner, const std::vector<RootSource>& roots) : inner_(inner), roots_(roots) {}
+    static std::string specifier(std::size_t i) { return std::string(1, '\x02') + "root:" + std::to_string(i); }
+    std::optional<std::string> locate(const std::string& spec, const std::string& from) override {
+        if (spec.size() > 6 && spec[0] == '\x02' && spec.compare(1, 5, "root:") == 0) {
+            const std::size_t i = static_cast<std::size_t>(std::stoul(spec.substr(6)));
+            if (i < roots_.size()) return roots_[i].path;
+            return std::nullopt;
+        }
+        return inner_ ? inner_->locate(spec, from) : std::nullopt;
+    }
+    std::optional<std::string> read(const std::string& canon) override {
+        for (const auto& r : roots_)
+            if (r.path == canon) return r.source;
+        return inner_ ? inner_->read(canon) : std::nullopt;
+    }
+
+private:
+    ModuleResolver* inner_;
+    const std::vector<RootSource>& roots_;
+};
+} // namespace
+
 // The one compile pipeline. `sharedOnly` (P40 §0, the shared prelude's phase 2) emits ONLY the prelude,
 // pruned to the union reach handed in; `source` then just links the std modules that union came from.
+// P43 D14(c) (slice 14): `many` compiles those roots together (compileMany) — a synthetic entry links them as modules,
+// and `manyOut` receives one result per root; left empty when they cannot share one compile (any early return).
 static EmitResult compileImpl(const std::string& source, const BackendHandle& target, ModuleResolver* resolver,
-                              const LibConfig& lib, const std::string& entryPath, const PreludeReach* sharedOnly) {
+                              const LibConfig& lib, const std::string& entryPath, const PreludeReach* sharedOnly,
+                              const std::vector<RootSource>* many = nullptr, std::vector<EmitResult>* manyOut = nullptr) {
     EmitResult result;
     DiagnosticBag diags;
+    std::optional<RootsResolver> rootsResolver;
+    if (many) {
+        rootsResolver.emplace(resolver, *many);
+        resolver = &*rootsResolver;
+    }
 
     if (!target.ok()) { // validated at resolve; refuse here so callers can't emit with a bad handle
         diags.error({}, target.error());
@@ -4919,7 +4964,14 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     const int entryFileId = result.sources.add(entryKey);
 
     CompilationUnit unit;
-    {
+    if (many) { // P43 D14(c): the synthetic entry — a bare import of every root, nothing else
+        for (std::size_t i = 0; i < many->size(); ++i) {
+            ImportDecl d;
+            d.path = RootsResolver::specifier(i);
+            d.pos = SourcePos{1, 1, entryFileId};
+            unit.imports.push_back(std::move(d));
+        }
+    } else {
         PhaseTimer timer("link"); // P43 S1: the entry's parse (a cache copy) counts with the rest of linking
         if (!parseCached(entryKey, source, entryFileId, diags, unit)) { result.diagnostics = diags.items(); return result; }
     }
@@ -4928,9 +4980,34 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     std::set<std::string> importedStd; // P42: the std modules a user module or the lib config imports
     ModuleEdges moduleEdges;           // P43 D16 (slice 14): each module's downward closure (ModuleEdges::closureOf)
     if (!runFrontEnd(unit, resolver, lib, diags, nullptr, nullptr, &result.sources, &importGraph, &importedStd,
-                     &moduleEdges)) {
+                     &moduleEdges, many != nullptr)) {
         result.diagnostics = diags.items();
         return result;
+    }
+    // P43 D14(c): what compileMany must hold to what each root's own compile would do.
+    std::vector<std::set<std::string>> rootClosure; // per root: it, its imports' closure, the ambient modules
+    if (many) {
+        for (const auto& r : *many) rootClosure.push_back(moduleEdges.closureOf(r.path));
+        // A root is an ENTRY in its own compile, and the core types are refused there (linkCoreModule): a root that
+        // declares one cannot share (its own compile reports it).
+        std::set<std::string> coreTypes;
+        const int coreFid = [&] {
+            for (std::size_t f = 1; f < result.sources.files.size(); ++f)
+                if (result.sources.files[f] == kCoreModuleName) return static_cast<int>(f);
+            return 0;
+        }();
+        for (const auto& c : unit.classes) if (c.pos.fileId == coreFid) coreTypes.insert(declkey::strip(c.name));
+        for (const auto& u : unit.unions) if (u.pos.fileId == coreFid) coreTypes.insert(declkey::strip(u.name));
+        std::set<std::string> rootPaths;
+        for (const auto& r : *many) rootPaths.insert(r.path);
+        auto clashes = [&](const auto& decls) {
+            for (const auto& d : decls)
+                if (rootPaths.count(d.originModule) && coreTypes.count(declkey::strip(d.name))) return true;
+            return false;
+        };
+        if (clashes(unit.classes) || clashes(unit.unions) || clashes(unit.records) || clashes(unit.interfaces) ||
+            clashes(unit.enums))
+            return result;
     }
 
     std::optional<PhaseTimer> targetTimer;
@@ -4966,9 +5043,25 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             if (!resolveTargetOptions(*target.backend(), given, fileOptions[origin], err) && reported.insert(err).second)
                 diags.error({}, err);
         };
-        resolveFor("");
-        for (const auto& o : userOrigins) resolveFor(o);
-        if (!diags.hasErrors()) {
+        if (many) { // P43 D14(c): each root is its closure's entry; the synthetic entry takes the first root's options
+            for (const auto& r : *many) resolveFor(r.path);
+            for (const auto& o : userOrigins) resolveFor(o);
+            if (diags.hasErrors()) return result;
+            for (const auto& d : target.backend()->options()) {
+                if (!d.closureScope) continue;
+                for (std::size_t i = 0; i < many->size(); ++i) {
+                    const std::string& want = fileOptions[(*many)[i].path][d.name];
+                    if (want != fileOptions[(*many)[0].path][d.name]) return result; // the roots disagree: no sharing
+                    for (const auto& o : userOrigins)
+                        if (rootClosure[i].count(o) && fileOptions[o][d.name] != want) return result; // its own error
+                }
+            }
+            fileOptions[""] = fileOptions[(*many)[0].path];
+        } else {
+            resolveFor("");
+            for (const auto& o : userOrigins) resolveFor(o);
+        }
+        if (!diags.hasErrors() && !many) {
             const std::string entryName = entryPath.empty() ? std::string("<entry>") : entryPath;
             for (const auto& d : target.backend()->options()) {
                 if (!d.closureScope) continue;
@@ -5005,12 +5098,18 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // P43 D18: on a target with a module layout, each module's namespace and class — and the namespace collision rule.
     // The module classes are generated names: a user identifier spelling one is refused like an option's class was.
     const ModuleLayout& moduleLayout = target.backend()->moduleLayout();
+    // P43 D14(c): without a source root, a root's namespaces are relative to its OWN folder — roots of several folders
+    // cannot share one layout.
+    if (many && moduleLayout.present && lib.sourceRoot.empty())
+        for (const auto& r : *many)
+            if (dirPart(r.path) != dirPart((*many)[0].path)) return result;
     const LayoutInfo layout =
-        computeLayout(*target.backend(), unit, result.sources, entryFileId, entryPath, lib.sourceRoot,
+        computeLayout(*target.backend(), unit, result.sources, entryFileId, many ? (*many)[0].path : entryPath,
+                      lib.sourceRoot,
                       moduleLayout.rootOption.empty() ? std::string() : optionsOf("").count(moduleLayout.rootOption)
                                                                             ? optionsOf("").at(moduleLayout.rootOption)
                                                                             : std::string(),
-                      diags);
+                      diags, many != nullptr);
     if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
     {
         std::set<std::string> classes;
@@ -5063,7 +5162,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
                                                  : std::set<std::string>();
 
     // Empty user and std origins => a single-file program: take the exact historical path (byte-identical output).
-    if (userOrigins.empty() && stdOrigins.empty() && !splitPrelude && !sharedOnly) { // single-file
+    if (userOrigins.empty() && stdOrigins.empty() && !splitPrelude && !sharedOnly && !many) { // single-file
         ir::Module& module = whole;
         pruneUnreachablePrelude(module); // P40 §0: only the prelude this program reaches
         deriveAttrImports(module);       // P41 D5: the import lines the kept declarations use
@@ -5339,6 +5438,73 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         return result;
     }
 
+    if (many) { // P43 D14(c): per root, the results its own compile gives — every module file emitted once
+        if (!splitPrelude && !preludeEverywhere) return result; // each root's own file would hold the prelude
+        std::vector<EmitResult> out(many->size());
+        std::set<std::string> done; // modules emitted (or the host found produced) for an earlier root of this call
+        for (const auto& r : *many) done.insert(r.path); // a root is emitted as a root, never as another's module
+        std::map<std::string, ModuleFile> stdFiles; // each std module's file, emitted once (its bytes are the module's)
+        for (std::size_t i = 0; i < many->size(); ++i) {
+            const RootSource& root = (*many)[i];
+            EmitResult& r = out[i];
+            bool importsUser = false;
+            for (const auto& o : userOrigins) importsUser |= o != root.path && rootClosure[i].count(o) != 0;
+            if (!importsUser) { r.compileAlone = true; continue; } // its own compile is the single-file one
+            r.targetOptions = fileOptions[root.path];
+            r.code = emitFile(root.path);
+            r.origins = lastOrigins;
+            for (const auto& canon : userOrigins) { // in its own compile's order (userOrigins is sorted)
+                if (canon == root.path || !rootClosure[i].count(canon)) continue;
+                if (done.count(canon) || (lib.moduleProduced && lib.moduleProduced(canon, baseByCanon[canon]))) {
+                    ModuleFile mf{baseByCanon[canon], {}, canon, {}};
+                    mf.produced = true;
+                    r.modules.push_back(std::move(mf));
+                    continue;
+                }
+                std::string code = emitFile(canon);
+                r.modules.push_back({baseByCanon[canon], std::move(code), canon, lastOrigins});
+                done.insert(canon);
+            }
+            for (const auto& canon : stdOrigins) {
+                if (!rootClosure[i].count(canon)) continue;
+                auto it = stdFiles.find(canon);
+                if (it == stdFiles.end()) {
+                    std::string code = emitFile(canon);
+                    ModuleFile sf{baseByCanon[canon], std::move(code), canon, lastOrigins};
+                    sf.stdModule = true;
+                    it = stdFiles.emplace(canon, std::move(sf)).first;
+                }
+                r.modules.push_back(it->second);
+            }
+            if (splitPrelude) { // the root's reach and linked std modules, for the host's union (compileSharedPrelude)
+                const std::set<std::string> reach =
+                    preludeReachOf(whole, [&](const std::string& o) { return rootClosure[i].count(o) != 0; });
+                r.preludeReach.names.assign(reach.begin(), reach.end());
+                for (const auto& mod : rootClosure[i])
+                    if (mod.rfind("std.", 0) == 0 && mod != kCoreModuleName) r.preludeReach.stdModules.push_back(mod);
+                ModuleFile pf{kPreludeBasename, {}, "", {}}; // its text: the host's compileSharedPrelude, from the union
+                pf.sharedPrelude = true;
+                r.modules.push_back(std::move(pf));
+            }
+        }
+        if (diags.hasErrors()) return result; // an emitted file refused (finishEmit): each root's own compile says why
+        for (std::size_t i = 0; i < many->size(); ++i) {
+            if (out[i].compileAlone) continue;
+            out[i].sources = result.sources;
+            for (const auto& d : diags.items()) { // the warnings of its own closure (none is in the synthetic entry)
+                const int f = d.pos.fileId;
+                if (f == entryFileId) continue;
+                if (f > 0 && f < static_cast<int>(result.sources.files.size()) &&
+                    !rootClosure[i].count(result.sources.files[f]))
+                    continue;
+                out[i].diagnostics.push_back(d);
+            }
+            out[i].ok = true;
+        }
+        *manyOut = std::move(out);
+        return result;
+    }
+
     result.code = emitFile(""); // the entry file (the CLI names it after the input)
     result.origins = lastOrigins; // P38
     for (const auto& canon : userOrigins) {
@@ -5393,6 +5559,14 @@ bool isReservedStdBasename(const std::string& basename) {
 EmitResult compile(const std::string& source, const BackendHandle& target, ModuleResolver* resolver, const LibConfig& lib,
                    const std::string& entryPath) {
     return compileImpl(source, target, resolver, lib, entryPath, nullptr);
+}
+
+std::vector<EmitResult> compileMany(const std::vector<RootSource>& roots, const BackendHandle& target,
+                                    ModuleResolver* resolver, const LibConfig& lib) {
+    std::vector<EmitResult> out;
+    if (roots.empty() || !target.ok()) return out;
+    compileImpl(std::string(), target, resolver, lib, "<roots>", nullptr, &roots, &out);
+    return out;
 }
 
 EmitResult checkForTargets(const std::string& source, const std::vector<BackendHandle>& targets,

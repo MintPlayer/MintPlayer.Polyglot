@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -36,6 +37,9 @@ namespace mintplayer::polyglot {
 // declaration's source name and its mangled name are reported, so the set round-trips through
 // `pruneUnreachablePrelude` on a re-lowered module.
 std::set<std::string> preludeReach(const ir::Module& m, const std::set<std::string>* forcedReach = nullptr);
+// P43 D14(c): the same, from the declarations of the origins `inClosure` accepts only (one root's closure of a module
+// compileMany lowered for several roots) — what that root's own compile computes as its reach.
+std::set<std::string> preludeReachOf(const ir::Module& m, const std::function<bool(const std::string&)>& inClosure);
 
 // Erase every prelude declaration of `m` that is not reachable (as `preludeReach` computes it). Returns the
 // reached set.

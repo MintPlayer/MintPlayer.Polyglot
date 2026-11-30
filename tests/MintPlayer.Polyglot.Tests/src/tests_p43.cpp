@@ -754,6 +754,142 @@ void slice13ParseCacheBounds() {
     clearParseCache();
 }
 
+const char* const kAllTargets[] = {"csharp", "typescript", "python", "php"};
+
+void slice14ModuleLocalOutput() {
+    // Rule R1 (PLAN slice 14): a module's text depends only on the module and what it imports — never on which root
+    // reaches it, or on what the root calls. Each pair below reaches `lib` from two roots that use it differently.
+    struct Case {
+        const char* what;
+        const char* lib;
+        const char* rootA;
+        const char* rootB;
+    };
+    const Case cases[] = {
+        // S1: two of lib's overloads one call could both apply to — C# link names decided by lib alone
+        {"overlapping overloads",
+         "fn show(x: string): i32 => 1\nfn show<T>(x: T): i32 => 2\nfn plain(): i32 => 3\n",
+         "import { plain } from \"./lib\"\nfn main() {\n  print(plain())\n}\n",
+         "import { show } from \"./lib\"\nfn main() {\n  print(show(\"b\"))\n}\n"},
+        // L1/S9: an extension the root declares too (its own `i32.twice`) — lib's free name stays lib's
+        {"an extension declared twice",
+         "extension fn i32.twice(): i32 => this * 2\nfn four(): i32 => 2.twice()\n",
+         "import { four } from \"./lib\"\nfn main() {\n  print(four())\n}\n",
+         "import { four } from \"./lib\"\nextension fn i32.twice(): i32 => this + this\nfn main() {\n"
+         "  print(four() + 3.twice())\n}\n"},
+    };
+    for (const Case& c : cases) {
+        MapModuleResolver res({{"./lib", c.lib}});
+        for (const char* t : kAllTargets) {
+            EmitResult a = compile(c.rootA, findTarget(t), &res, LibConfig{{"io"}}, "a.pg");
+            EmitResult b = compile(c.rootB, findTarget(t), &res, LibConfig{{"io"}}, "b.pg");
+            if (!a.ok || !b.ok) {
+                check(false, std::string("P43 slice 14 (R1, ") + c.what + "): both roots compile on " + t + " (" +
+                                 (a.ok ? firstErr(b) : firstErr(a)) + ")");
+                continue;
+            }
+            const std::string diff = firstDifference(moduleCode(a, "lib"), moduleCode(b, "lib"));
+            check(diff.empty(), std::string("P43 slice 14 (R1, ") + c.what + "): lib's text is the same from both roots on " +
+                                    t + (diff.empty() ? "" : "; first difference: " + diff));
+        }
+    }
+
+    // R2: an importer that names two modules' `twice` imports one of them under an alias (TS and Python bind import
+    // names in one file scope; Python used to rebind the first silently).
+    MapModuleResolver two({{"./m1", "fn twice(x: i32): i32 => x * 2\n"},
+                           {"./m2", "fn twice(x: string): string => x + x\n"}});
+    const char* both = "import { twice } from \"./m1\"\nimport { twice } from \"./m2\"\n"
+                       "fn main() {\n  print(twice(2))\n  print(twice(\"a\"))\n}\n";
+    for (const char* t : kAllTargets) {
+        EmitResult r = compile(both, findTarget(t), &two, LibConfig{{"io"}}, "main.pg");
+        check(r.ok, std::string("P43 slice 14 (R2): two modules' `twice` imported side by side compile on ") + t +
+                        (r.ok ? "" : " (" + firstErr(r) + ")"));
+    }
+    {
+        EmitResult ts = compile(both, findTarget("typescript"), &two, LibConfig{{"io"}}, "main.pg");
+        check(ts.ok && ts.code.find(" as twice$") != std::string::npos,
+              "P43 slice 14 (R2): TypeScript imports the second `twice` under an alias" + (ts.ok ? "\n" + ts.code : ""));
+        EmitResult py = compile(both, findTarget("python"), &two, LibConfig{{"io"}}, "main.pg");
+        check(py.ok && py.code.find(" as twice__") != std::string::npos,
+              "P43 slice 14 (R2): Python imports the second `twice` under an alias" + (py.ok ? "\n" + py.code : ""));
+    }
+}
+
+// The files one root's result holds, by basename (a `produced` one as "<produced>"), plus its own file as "".
+std::map<std::string, std::string> filesOf(const EmitResult& r) {
+    std::map<std::string, std::string> out{{"", r.code}};
+    for (const auto& m : r.modules)
+        if (!m.sharedPrelude) out[m.basename] = m.produced ? std::string("<produced>") : m.code;
+    return out;
+}
+
+void slice14CompileMany() {
+    // D14(c): compileMany = one link, check and lowering for several roots, every module file emitted once — and
+    // each root's result exactly what compiling it alone gives (a module an earlier root produced comes back
+    // `produced`).
+    MapModuleResolver res({{"./geo", "record Point(x: i32, y: i32)\nfn spanOf(p: Point): i32 => p.x + p.y\n"},
+                           {"./util", "import { Point, spanOf } from \"./geo\"\nfn twiceSpan(p: Point): i32 => spanOf(p) * 2\n"}});
+    const std::vector<RootSource> roots = {
+        {"a.pg", "import { Point, spanOf } from \"./geo\"\nfn main() {\n  print(spanOf(Point(1, 2)))\n}\n"},
+        {"b.pg", "import { Point } from \"./geo\"\nimport { twiceSpan } from \"./util\"\nfn main() {\n"
+                 "  print(twiceSpan(Point(3, 4)))\n}\n"},
+        {"c.pg", "fn main() {\n  print(7)\n}\n"}, // imports no module: compiled alone
+    };
+    for (const char* t : kAllTargets) {
+        LibConfig lib{{"io"}};
+        lib.sharedPrelude = true; // what the CLI's multi-input build sets
+        const std::vector<EmitResult> many = compileMany(roots, findTarget(t), &res, lib);
+        if (many.size() != roots.size()) {
+            check(false, std::string("P43 slice 14 (D14c): compileMany shares one compile on ") + t);
+            continue;
+        }
+        check(!many[0].compileAlone && !many[1].compileAlone && many[2].compileAlone,
+              std::string("P43 slice 14 (D14c): a root importing no module is compiled alone on ") + t);
+        std::set<std::string> producedOnce;
+        for (std::size_t i = 0; i < 2; ++i) {
+            const EmitResult alone = compile(roots[i].source, findTarget(t), &res, lib, roots[i].path);
+            check(alone.ok && many[i].ok, std::string("P43 slice 14 (D14c): root ") + roots[i].path + " compiles on " + t +
+                                              (alone.ok ? "" : " (" + firstErr(alone) + ")"));
+            if (!alone.ok || !many[i].ok) continue;
+            const auto got = filesOf(many[i]);
+            const auto want = filesOf(alone);
+            for (const auto& [base, code] : want) {
+                auto g = got.find(base);
+                if (g == got.end()) {
+                    check(false, std::string("P43 slice 14 (D14c): ") + roots[i].path + " lists '" + base + "' on " + t);
+                    continue;
+                }
+                if (g->second == "<produced>") { // an earlier root emitted it: the same text, written once
+                    check(producedOnce.count(base) != 0, std::string("P43 slice 14 (D14c): '") + base +
+                                                             "' was emitted by an earlier root on " + t);
+                    continue;
+                }
+                producedOnce.insert(base);
+                const std::string diff = firstDifference(g->second, code);
+                check(diff.empty(), std::string("P43 slice 14 (D14c): ") + roots[i].path + "'s file '" + base +
+                                        "' is byte-identical to its own compile on " + t +
+                                        (diff.empty() ? "" : "; first difference: " + diff));
+            }
+            check(got.size() == want.size(), std::string("P43 slice 14 (D14c): ") + roots[i].path +
+                                                 " lists the files of its own compile on " + t);
+            std::vector<std::string> wantReach = alone.preludeReach.names, gotReach = many[i].preludeReach.names;
+            std::sort(wantReach.begin(), wantReach.end());
+            std::sort(gotReach.begin(), gotReach.end());
+            check(wantReach == gotReach && alone.preludeReach.stdModules == many[i].preludeReach.stdModules,
+                  std::string("P43 slice 14 (D14c): ") + roots[i].path + " reports its own prelude reach on " + t);
+        }
+    }
+    // An error anywhere: no sharing (empty), so the host compiles each root alone and reports exactly.
+    const std::vector<RootSource> broken = {
+        {"a.pg", "import { spanOf } from \"./geo\"\nfn main() {\n  print(spanOf(1))\n}\n"},
+        {"b.pg", "import { twiceSpan } from \"./util\"\nfn main() {\n  print(1)\n}\n"},
+    };
+    LibConfig lib{{"io"}};
+    lib.sharedPrelude = true;
+    check(compileMany(broken, findTarget("typescript"), &res, lib).empty(),
+          "P43 slice 14 (D14c): an error in one root leaves the roots to compile alone");
+}
+
 } // namespace
 
 void run_p43() {
@@ -784,4 +920,7 @@ void run_p43() {
     slice11SharedDir();
     // ---- Slice 13: the LSP loop's parse-cache bounds (#86, D14(a)); the loop itself: tests/lsp/run-lsp.ps1 -------
     slice13ParseCacheBounds();
+    // ---- Slice 14: module-local output (R1, R2) and one compile for several roots (#86, D14(c), D16) --------------
+    slice14ModuleLocalOutput();
+    slice14CompileMany();
 }

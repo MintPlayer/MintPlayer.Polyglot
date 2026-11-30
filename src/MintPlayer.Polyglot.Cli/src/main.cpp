@@ -334,7 +334,9 @@ const std::string& diagFile(const fs::path& input, const EmitResult& result, con
                             std::string& scratch) {
     if (d.pos.fileId > 1) {
         const std::string& canon = result.sources.canon(d.pos.fileId);
-        if (!canon.empty()) return canon;
+        // P43 D14(c): compileMany links the root as a module (not fileId 1) — it still prints as the user spelled it
+        std::error_code ec;
+        if (!canon.empty() && canon != fs::weakly_canonical(input, ec).string()) return canon;
     }
     scratch = input.string();
     return scratch;
@@ -631,24 +633,45 @@ struct SharedPreludePhase {
     std::vector<SharedPreludeGroup> groups;
 };
 
-bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs::path& input,
-             const fs::path& fallbackDir, const BackendHandle& target, const char* ext, ModuleResolver* resolver,
-             const LibConfig& lib, const PgConfig& pc, bool flagRouted,
-             const cli::TargetOptionsByTarget& optionFlags, SharedPreludePhase* prelude = nullptr) {
+// The LibConfig a closure rooted at `input` compiles with (compileMany's roots share the first root's: the Core asks
+// every callback with canonical paths there, which route like the entry's "").
+LibConfig closureLib(RunState& run, const fs::path& input, const fs::path& fallbackDir, const BackendHandle& target,
+                     const char* ext, const LibConfig& lib, const PgConfig& pc, bool flagRouted,
+                     const cli::TargetOptionsByTarget& optionFlags) {
     LibConfig compileLib = libForTarget(lib, target, pc, flagRouted, input, fallbackDir, optionFlags);
     // P41 D4 / P42 R8: a module an earlier root already produced here is not even emitted — the Core asks, routing
     // it exactly as resolveClosureOutputs will (an include rule, else the fallback dir), with the same key.
     const std::string tname = target.backend()->name();
-    compileLib.moduleProduced = [&run, &pc, flagRouted, &fallbackDir, &tname, ext](const std::string& origin,
-                                                                                  const std::string& basename) {
+    compileLib.moduleProduced = [&run, &pc, flagRouted, fallbackDir, tname, ext](const std::string& origin,
+                                                                                const std::string& basename) {
         fs::path out;
         std::string err;
         if (!cli::routeSourceOutput(pc, flagRouted, fs::path(origin), basename, tname, ext, fallbackDir, out, err))
             return false; // (resolveClosureOutputs reports the template error)
         return run.producedModules.count({origin, tname, cli::outputKey(out)}) != 0;
     };
-    EmitResult result = compile(source, target, resolver, compileLib,
-                                fs::weakly_canonical(input).string()); // P38: canonical entry, fileId 1
+    return compileLib;
+}
+
+bool writeResult(RunState& run, SectionOut& sec, const EmitResult& result, const fs::path& input,
+                 const fs::path& fallbackDir, const BackendHandle& target, const char* ext, const LibConfig& lib,
+                 const PgConfig& pc, bool flagRouted, SharedPreludePhase* prelude);
+
+bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs::path& input,
+             const fs::path& fallbackDir, const BackendHandle& target, const char* ext, ModuleResolver* resolver,
+             const LibConfig& lib, const PgConfig& pc, bool flagRouted,
+             const cli::TargetOptionsByTarget& optionFlags, SharedPreludePhase* prelude = nullptr) {
+    const LibConfig compileLib = closureLib(run, input, fallbackDir, target, ext, lib, pc, flagRouted, optionFlags);
+    const EmitResult result = compile(source, target, resolver, compileLib,
+                                      fs::weakly_canonical(input).string()); // P38: canonical entry, fileId 1
+    return writeResult(run, sec, result, input, fallbackDir, target, ext, lib, pc, flagRouted, prelude);
+}
+
+// One root's result: its diagnostics, then every file it produced (P43 D14(c): a compile of its own, or its share
+// of compileMany's).
+bool writeResult(RunState& run, SectionOut& sec, const EmitResult& result, const fs::path& input,
+                 const fs::path& fallbackDir, const BackendHandle& target, const char* ext, const LibConfig& lib,
+                 const PgConfig& pc, bool flagRouted, SharedPreludePhase* prelude) {
     noteClosureDeps(run, result.sources);
     reportDiagnostics(input, result); // warnings too, on success (P40 A1)
     if (!result.ok) return false;
@@ -1274,12 +1297,32 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
         for (const auto& spec : importSpecifiers(e.source))
             if (auto canon = r.locate(spec, e.canon)) importedCanons.insert(*canon);
     }
+    std::vector<const In*> roots; // imported by another input = emitted in its closure, never as its own root
+    for (const auto& e : ins)
+        if (!importedCanons.count(e.canon)) roots.push_back(&e);
     for (const auto& t : targets) {
         SectionOut& sec = newSection(t.first);
         SharedPreludePhase prelude; // P40 §0: phase 1 collects, phase 2 writes
         bool targetOk = true;
-        for (const auto& e : ins) {
-            if (importedCanons.count(e.canon)) continue; // imported by another input — emitted in its closure
+        // P43 D14(c) (issue #86): the roots compile TOGETHER — one link, check and lowering, every module emitted once.
+        // Empty when they cannot share one compile (an error, roots disagreeing on a closure-scoped option): then
+        // each root compiles alone below, which also reports the exact diagnostics.
+        std::vector<EmitResult> shared;
+        if (roots.size() > 1) {
+            std::vector<RootSource> rs;
+            for (const In* e : roots) rs.push_back({e->canon, e->source});
+            FileModuleResolver r(root, dirOf(roots[0]->path));
+            const LibConfig l = closureLib(run, roots[0]->path, defaultSink, t.first, t.second.c_str(), lib, pc,
+                                           flagRouted, o.optionFlags);
+            shared = compileMany(rs, t.first, &r, l);
+        }
+        for (std::size_t i = 0; i < roots.size(); ++i) {
+            const In& e = *roots[i];
+            if (!shared.empty() && !shared[i].compileAlone) {
+                targetOk &= writeResult(run, sec, shared[i], e.path, defaultSink, t.first, t.second.c_str(), lib, pc,
+                                        flagRouted, &prelude);
+                continue;
+            }
             FileModuleResolver r(root, dirOf(e.path));
             targetOk &= emitOne(run, sec, e.source, e.path, defaultSink, t.first, t.second.c_str(), &r, lib, pc,
                                 flagRouted, o.optionFlags, &prelude);
