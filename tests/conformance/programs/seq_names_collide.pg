@@ -1,0 +1,23 @@
+// P42 slice 6 (T6.9): user declarations whose names the std extensions and the targets' builtins also use. A user
+// function `count` (a PHP builtin, and the List property's name), a user function `map` (a Python builtin, and a
+// std.sequences extension), and locals `min`/`sum` beside the extensions of those names: each resolves to its own
+// declaration on every target (PHP's builtin renaming, Python's builtin shadowing, the std `_pg_` guard names).
+import { List } from "std.collections"
+import "std.sequences"
+
+fn count(xs: List<i32>): i32 => xs.count * 100
+
+fn map(x: i32): i32 => x + 1
+
+fn main() {
+  let xs: List<i32> = [1, 2, 3]
+  print(count(xs))
+  print(xs.map((x) => map(x)).sum())
+  print(xs.countWhere((x) => x > 1))
+  let min = 5
+  let sum = xs.sum()
+  print(xs.min() + min)
+  print(sum + xs.max())
+  let filter = xs.filter((x) => x != 2)
+  print(filter.count)
+}

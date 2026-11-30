@@ -192,6 +192,10 @@ struct Expr {
     std::string uniqueName;        // Call: the resolved overload's UNIQUE name (FunctionDecl::uniqueName); empty = none
     std::string staticOwner;       // Name/Call: resolves to a static/const member of this enclosing class
                                    // (set by sema so lowering can qualify it as `Owner.member`); empty = none
+    // Member (the callee of a call, set by sema — P42 slice 6): the key (`extensionKey`) of the extension the call
+    // resolved to — `List<i32>.sum` for a specialization, `List.map` for a generic one. Lowering and the scope pass
+    // read it instead of re-deriving the key from the receiver's name, which cannot tell the two apart. Empty = none.
+    std::string extKey;
     std::vector<std::string> preludeKeys; // Extern: manifest prelude keys the text needs (P40 §0 binding `requires`)
 };
 
@@ -377,6 +381,61 @@ struct ExtensionDecl {                   // `extension fn Receiver.name<...>(...
     std::vector<TargetBinding> bindings; // per-target FFI arms (a bound method on an existing type, e.g. string)
     std::string originModule;            // module linking (§4.5): see FunctionDecl.originModule
 };
+
+// A type as source spells it, with no spaces (`List<i32>`, `Map<string,List<u8>>`, `(i32)=>bool`, `i32?`).
+inline std::string typeSpelling(const TypeRef& t) {
+    std::string s;
+    auto list = [&](const std::vector<TypeRef>& ts) {
+        for (std::size_t i = 0; i < ts.size(); ++i) s += (i ? "," : "") + typeSpelling(ts[i]);
+    };
+    if (t.kind == TypeRef::Kind::Named) {
+        s = t.name;
+        if (!t.args.empty()) { s += "<"; list(t.args); s += ">"; }
+    } else {
+        s = "(";
+        list(t.args);
+        s += ")";
+        if (t.kind == TypeRef::Kind::Function) s += "=>" + (t.ret.empty() ? std::string("unit") : typeSpelling(t.ret[0]));
+    }
+    if (t.nullable) s += "?";
+    return s;
+}
+inline bool typeMentionsAny(const TypeRef& t, const std::vector<GenericParam>& gs) {
+    if (t.kind == TypeRef::Kind::Named && t.args.empty())
+        for (const auto& g : gs) if (g.name == t.name) return true;
+    for (const auto& a : t.args) if (typeMentionsAny(a, gs)) return true;
+    for (const auto& r : t.ret) if (typeMentionsAny(r, gs)) return true;
+    return false;
+}
+// P42 slice 6: an extension's identity. A receiver with type arguments, none of them one of the extension's type
+// variables, is a SPECIALIZATION (`extension fn List<i32>.sum()`): it is keyed by its full spelling (`List<i32>.sum`),
+// so `List<i64>.sum` and a generic `List<T>.sum` (keyed `List.sum`, by the receiver's name) are three extensions,
+// not duplicates. A call tries the specialization for its receiver first: the more specific one wins. Sema lifts
+// the receiver's type variables into `generics` before anything reads the key, so `List<T>` is never mistaken for
+// a specialization (only a pass that runs before sema sees it unlifted, and there the spelling is still an identity).
+inline std::string extensionKey(const TypeRef& receiver, const std::vector<GenericParam>& generics, const std::string& name) {
+    if (!receiver.args.empty() && !typeMentionsAny(receiver, generics)) {
+        TypeRef r = receiver;
+        r.nullable = false;
+        return typeSpelling(r) + "." + name;
+    }
+    return receiver.name + "." + name;
+}
+inline std::string extensionKey(const ExtensionDecl& e) { return extensionKey(e.receiver, e.generics, e.name); }
+// The receiver part of a key as an identifier fragment: `List<i32>.sum` -> `List_i32`, `List.map` -> `List`.
+inline std::string extensionKeyIdent(const std::string& key) {
+    std::string recv = key.substr(0, key.rfind('.'));
+    std::string out;
+    for (char ch : recv) {
+        const bool word = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
+        if (word) out += ch;
+        else if (ch == '?') out += "_opt"; // `List<i32?>` stays apart from `List<i32>`
+        else if (!out.empty() && out.back() != '_') out += '_';
+    }
+    while (!out.empty() && out.back() == '_') out.pop_back();
+    return out;
+}
+
 struct ValueDecl {                       // top-level `const` / `let`
     bool isConst = false;
     std::string name;

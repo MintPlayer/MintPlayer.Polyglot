@@ -1,0 +1,56 @@
+// P42 slice 6 (T6.6, PR #84 review): the edges where each target's built-in min/max disagrees, pinned to one rule.
+// - Empty: `min()`/`max()` throw one .pg Error text on every target (LINQ throws InvalidOperationException, JS
+//   Math.min() returns Infinity, Python and PHP raise ValueError); `minOrNull()`/`maxOrNull()` return null.
+// - NaN (f32/f64): the first NaN met is the result, wherever it sits (JS Math.min propagates NaN; LINQ's Min and
+//   Max differ from each other, and Python's and PHP's results depend on the NaN's position).
+import { List } from "std.collections"
+import "std.sequences"
+
+fn floats(xs: List<f64>): string {
+  let lo = xs.minOrNull() ?? -99.0
+  let hi = xs.maxOrNull() ?? 99.0
+  return "${lo} ${hi}"
+}
+
+fn main() {
+  let none: List<i32> = []
+  try {
+    print(none.min())
+  } catch (e: Error) {
+    print("min: " + e.message)
+  }
+  try {
+    print(none.max())
+  } catch (e: Error) {
+    print("max: " + e.message)
+  }
+  print("minOrNull: ${none.minOrNull() ?? -1}")
+  print("maxOrNull: ${none.maxOrNull() ?? -1}")
+  let noFloats: f64[] = []
+  try {
+    print(noFloats.min())
+  } catch (e: Error) {
+    print("f64[] min: " + e.message)
+  }
+
+  let inf = 1e308 * 10.0
+  let nan = inf - inf
+  let first: List<f64> = [nan, 1.0, 2.0]
+  let middle: List<f64> = [1.0, nan, 0.5]
+  let last: List<f64> = [1.0, 0.5, nan]
+  let clean: List<f64> = [3.0, -1.5, 2.0]
+  print("nan first: " + floats(first))
+  print("nan middle: " + floats(middle))
+  print("nan last: " + floats(last))
+  print("no nan: " + floats(clean))
+  print("min/max nan middle: ${middle.min()} ${middle.max()}")
+  let empty: List<f64> = []
+  print("empty: " + floats(empty))
+  let singles: List<f32> = [2.5f, (f32)nan, 1.0f]
+  print("f32: ${singles.min()} ${singles.max()}")
+
+  let longs: List<i64> = [5i64, -9007199254740993i64, 7i64]
+  print("i64: ${longs.min()} ${longs.max()}")
+  let unsigned: List<u32> = [4294967295u32, 0u32, 7u32]
+  print("u32: ${unsigned.min()} ${unsigned.max()}")
+}

@@ -71,6 +71,73 @@ extern class Map<K: IMapKey, V> {
   fn values(): List<V> {
   }
 }
+// P42 R6 (D14): an insertion-ordered set, written in .pg over Map<T, bool>, so it inherits Map's pinned order
+// (re-adding a removed item puts it last), its key restriction (IMapKey) and PHP's key handling.
+class Set<T: IMapKey> {
+  private var items: Map<T, bool> = Map<T, bool>()
+  let count: i32 => this.items.count
+  // false when the item was already present (the set is unchanged).
+  fn add(item: T): bool {
+    if this.items.has(item) {
+      return false
+    }
+    this.items.set(item, true)
+    return true
+  }
+  fn has(item: T): bool => this.items.has(item)
+  // false when the item was absent.
+  fn remove(item: T): bool => this.items.remove(item)
+  fn clear() {
+    this.items = Map<T, bool>()
+  }
+  // A snapshot, in insertion order.
+  fn toList(): List<T> => this.items.keys()
+}
+// P42 R6: a FIFO queue over List<T> with a head index (TS has no native queue, and shifting an array is O(n)).
+// When the head passes half the list, the live items move to a new list: amortised O(1) per operation.
+class Queue<T> {
+  private var items: List<T> = List<T>()
+  private var head: i32 = 0
+  let count: i32 => this.items.count - this.head
+  fn isEmpty(): bool => this.items.count == this.head
+  fn enqueue(item: T) {
+    this.items.add(item)
+  }
+  // null when the queue is empty.
+  fn dequeue(): T? {
+    if this.head >= this.items.count {
+      return null
+    }
+    let item = this.items[this.head]
+    this.head += 1
+    if this.head * 2 > this.items.count {
+      this.items = this.toList()
+      this.head = 0
+    }
+    return item
+  }
+  // null when the queue is empty.
+  fn peek(): T? {
+    if this.head >= this.items.count {
+      return null
+    }
+    return this.items[this.head]
+  }
+  fn clear() {
+    this.items = List<T>()
+    this.head = 0
+  }
+  // A snapshot, front first.
+  fn toList(): List<T> {
+    let out = List<T>()
+    var i = this.head
+    while i < this.items.count {
+      out.add(this.items[i])
+      i += 1
+    }
+    return out
+  }
+}
 )PG";
 
 // std.io — filesystem access bound per target via the capability mechanism (expect + per-target actual).
@@ -1677,6 +1744,256 @@ extern class f64 {
 }
 )PG";
 
+// std.sequences (P42 R6, D13): eager sequence operations on `List<T>` and `T[]`, written once in .pg so the order
+// and number of lambda calls are identical on every target (a native LINQ / Array.prototype binding would bring
+// four semantics: an unstable C# List.Sort, a checked LINQ Sum, lazy Select, FirstOrDefault's 0). Every result is
+// a new `List`. Each operation is written once below, over the receiver `@R@`; the module holds it for `List<T>`
+// and for `T[]` (S2: an `Iterable<T>` extension binds neither, the extern classes being unrelated).
+const char* STD_SEQUENCES_GENERIC = R"PG(
+extension fn @R@.map<U>(f: (T) => U): List<U> {
+  let out = List<U>()
+  for x in this {
+    out.add(f(x))
+  }
+  return out
+}
+// `f` returns null for an element to drop: `items.mapNotNull((x) => x as Line)` tests and casts in one pass.
+extension fn @R@.mapNotNull<U>(f: (T) => U?): List<U> {
+  let out = List<U>()
+  for x in this {
+    let y = f(x)
+    if y != null {
+      out.add(y)
+    }
+  }
+  return out
+}
+extension fn @R@.filter(pred: (T) => bool): List<T> {
+  let out = List<T>()
+  for x in this {
+    if pred(x) {
+      out.add(x)
+    }
+  }
+  return out
+}
+// Stops at the first element `pred` accepts.
+extension fn @R@.any(pred: (T) => bool): bool {
+  for x in this {
+    if pred(x) {
+      return true
+    }
+  }
+  return false
+}
+// Stops at the first element `pred` rejects.
+extension fn @R@.all(pred: (T) => bool): bool {
+  for x in this {
+    if !pred(x) {
+      return false
+    }
+  }
+  return true
+}
+// The first element `pred` accepts, testing from the start; null when none does.
+extension fn @R@.firstOrNull(pred: (T) => bool): T? {
+  for x in this {
+    if pred(x) {
+      return x
+    }
+  }
+  return null
+}
+// The last element `pred` accepts, testing from the end (so it stops at the first match from there).
+extension fn @R@.lastOrNull(pred: (T) => bool): T? {
+  var i = this.count - 1
+  while i >= 0 {
+    let x = this[i]
+    if pred(x) {
+      return x
+    }
+    i -= 1
+  }
+  return null
+}
+// Named apart from the `count` property (E7: `xs.count(pred)` would be a call of the property).
+extension fn @R@.countWhere(pred: (T) => bool): i32 {
+  var n = 0
+  for x in this {
+    if pred(x) {
+      n += 1
+    }
+  }
+  return n
+}
+extension fn @R@.fold<A>(initial: A, f: (A, T) => A): A {
+  var acc = initial
+  for x in this {
+    acc = f(acc, x)
+  }
+  return acc
+}
+// A stable top-down merge sort into a new list: `cmp(a, b)` returns a negative, zero or positive i32, and on a tie
+// the earlier element goes first. One algorithm on every target, so even an inconsistent comparer sees the same
+// calls in the same order and gives the same output.
+extension fn @R@.sortWith(cmp: (T, T) => i32): List<T> => this.__pgSortRange(0, this.count, cmp)
+extension fn @R@.__pgSortRange(lo: i32, hi: i32, cmp: (T, T) => i32): List<T> {
+  if hi - lo <= 1 {
+    let one = List<T>()
+    if hi - lo == 1 {
+      one.add(this[lo])
+    }
+    return one
+  }
+  let mid = lo + (hi - lo) / 2
+  let a = this.__pgSortRange(lo, mid, cmp)
+  let b = this.__pgSortRange(mid, hi, cmp)
+  let out = List<T>()
+  var i = 0
+  var j = 0
+  while i < a.count && j < b.count {
+    if cmp(a[i], b[j]) <= 0 {
+      out.add(a[i])
+      i += 1
+    } else {
+      out.add(b[j])
+      j += 1
+    }
+  }
+  while i < a.count {
+    out.add(a[i])
+    i += 1
+  }
+  while j < b.count {
+    out.add(b[j])
+    j += 1
+  }
+  return out
+}
+extension fn @R@.toList(): List<T> {
+  let out = List<T>()
+  for x in this {
+    out.add(x)
+  }
+  return out
+}
+// A copy as a fixed-size array (a per-target binding: the language has no sized array construction).
+extension fn @R@.toArray(): T[] {
+}
+)PG";
+
+// The per-element-type operations, as extension specializations (P42 slice 6: an extension on `List<i32>` beside
+// one on `List<T>`, keyed by the receiver's spelling, ast.hpp). They cannot be one generic body: C# has no `+` or
+// `<` on a type parameter (INumber is erased), and a generic body cannot choose each type's §3.C wrap on TS,
+// Python and PHP (sema refuses arithmetic on a type parameter). `@R@` is the receiver, `@E@` the element type.
+// Each body is a plain loop, so no target's built-in decides an edge (PR #84 review):
+// - `sum` adds left to right and wraps like the element type's own `+` (§3.C). LINQ's Sum is checked, and Python
+//   3.12's sum() compensates float error (Neumaier).
+// - `min`/`max` on an empty sequence throw one Error text, and `minOrNull`/`maxOrNull` return null.
+// - On f32/f64 the first NaN met is the result (NaN propagates, as JS Math.min does; LINQ, Python and PHP each
+//   follow another rule). `@NAN@` is that test, empty for the integer types.
+const char* STD_SEQUENCES_NUMERIC = R"PG(
+extension fn @R@.sum(): @E@ {
+  var s: @E@ = 0
+  for x in this {
+    s += x
+  }
+  return s
+}
+extension fn @R@.min(): @E@ {
+  if this.count == 0 {
+    throw Error("min: the sequence is empty")
+  }
+  var m = this[0]
+  for x in this {
+@NAN@    if x < m {
+      m = x
+    }
+  }
+  return m
+}
+extension fn @R@.max(): @E@ {
+  if this.count == 0 {
+    throw Error("max: the sequence is empty")
+  }
+  var m = this[0]
+  for x in this {
+@NAN@    if x > m {
+      m = x
+    }
+  }
+  return m
+}
+extension fn @R@.minOrNull(): @E@? {
+  if this.count == 0 {
+    return null
+  }
+  var m = this[0]
+  for x in this {
+@NAN@    if x < m {
+      m = x
+    }
+  }
+  return m
+}
+extension fn @R@.maxOrNull(): @E@? {
+  if this.count == 0 {
+    return null
+  }
+  var m = this[0]
+  for x in this {
+@NAN@    if x > m {
+      m = x
+    }
+  }
+  return m
+}
+)PG";
+// The NaN test spliced into the float types' min/max loops.
+const char* STD_SEQUENCES_NAN_TEST = "    if Math.isNaN(x) {\n      return x\n    }\n";
+// `contains` compares with the element type's own `==`, so it is declared for the scalars, whose `==` agrees on
+// every target. (`==` on a type parameter has no form faithful everywhere: C# has none on an unconstrained `T`, and
+// TS compares a record by reference where the others compare it structurally.) For another element type,
+// `xs.any((y) => y == x)` spells the comparison at a concrete type.
+const char* STD_SEQUENCES_CONTAINS = R"PG(
+extension fn @R@.contains(item: @E@): bool {
+  for x in this {
+    if x == item {
+      return true
+    }
+  }
+  return false
+}
+)PG";
+
+// The std.sequences source: each operation above, once per receiver (and per element type for the specializations).
+const char* stdSequencesSource() {
+    static const std::string src = [] {
+        auto fill = [](std::string text, const std::string& recv, const std::string& elem, const std::string& nan) {
+            for (const auto& [from, to] : {std::pair<std::string, std::string>{"@R@", recv}, {"@E@", elem}, {"@NAN@", nan}})
+                for (std::size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size()))
+                    text.replace(at, from.size(), to);
+            return text;
+        };
+        std::string s = "import \"std.collections\"\nimport { Math } from \"std.math\"\n";
+        for (const char* recv : {"List<T>", "T[]"}) s += fill(STD_SEQUENCES_GENERIC, recv, "", "");
+        const char* numeric[] = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64"};
+        for (const char* e : numeric) {
+            const std::string elem = e;
+            const std::string nan = elem[0] == 'f' ? STD_SEQUENCES_NAN_TEST : "";
+            for (const std::string& recv : {"List<" + elem + ">", elem + "[]"}) {
+                s += fill(STD_SEQUENCES_NUMERIC, recv, elem, nan);
+                s += fill(STD_SEQUENCES_CONTAINS, recv, elem, "");
+            }
+        }
+        for (const char* e : {"string", "bool", "char"})
+            for (const std::string& recv : {"List<" + std::string(e) + ">", std::string(e) + "[]"})
+                s += fill(STD_SEQUENCES_CONTAINS, recv, e, "");
+        return s;
+    }();
+    return src.c_str();
+}
+
 // The first-party std module registry: module path -> embedded .pg source. Adding a std module is data,
 // not control flow. No filesystem resolver yet (the source is compiled into the binary); user-module
 // resolution across files is future work.
@@ -1688,6 +2005,7 @@ const StdModule STD_MODULES[] = {
     {"std.io", STD_IO},
     {"std.math", STD_MATH},
     {"std.meta", STD_META},
+    {"std.sequences", stdSequencesSource()},
     {"std.strings", STD_STRINGS},
 };
 
@@ -1850,7 +2168,7 @@ public:
         }
         for (const auto& d : u.values)     note(values_, d.name, d.pos.fileId);
         for (const auto& d : u.functions)  note(values_, d.name, d.pos.fileId);
-        for (const auto& d : u.extensions) note(exts_, d.receiver.name + "." + d.name, d.pos.fileId);
+        for (const auto& d : u.extensions) note(exts_, extensionKey(d), d.pos.fileId); // P42 slice 6: the key (ast.hpp)
         for (const auto& d : u.classes)
             for (const auto& m : d.members) members_[d.name].insert(m.name);
         for (const auto& d : u.records) {
@@ -2078,8 +2396,8 @@ private:
                     // an extension method on the receiver's type (a declared member wins, as in lowering)
                     const std::string& rt = e->lhs->type.name;
                     auto mm = members_.find(rt);
-                    if (mm == members_.end() || !mm->second.count(e->text))
-                        judge(exts_, rt + "." + e->text, e->text, e->pos);
+                    if (mm == members_.end() || !mm->second.count(e->text)) // P42 slice 6: the key sema resolved
+                        judge(exts_, e->extKey.empty() ? rt + "." + e->text : e->extKey, e->text, e->pos);
                 }
                 break;
             default: break;
@@ -2265,7 +2583,31 @@ void mergeUnshadowed(CompilationUnit& unit, CompilationUnit& staging) {
     for (const auto& d : unit.unions)     types.insert(d.name);
     for (const auto& v : unit.values)     values.insert(v.name);
     for (const auto& f : unit.functions)  fns.insert(fnSigKey(f.name, f.params));
-    for (const auto& e : unit.extensions) exts.insert(e.receiver.name + "." + e.name);
+    // P42 slice 6: an extension's identity before sema has lifted its receiver's type variables. A receiver whose
+    // type-argument leaves all name known types (builtin, or declared on either side) is a specialization, keyed by
+    // its spelling (`List<i32>.sum`); any other is generic and keyed by its name, so a user `List<U>.second` still
+    // shadows a lib `List<T>.second` (the same key sema computes once the variables are lifted).
+    std::unordered_set<std::string> known = types;
+    for (const auto& d : staging.records)    known.insert(d.name);
+    for (const auto& d : staging.classes)    known.insert(d.name);
+    for (const auto& d : staging.interfaces) known.insert(d.name);
+    for (const auto& d : staging.enums)      known.insert(d.name);
+    for (const auto& d : staging.unions)     known.insert(d.name);
+    static const std::set<std::string> builtin = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+                                                  "bool", "string", "char", "unit"};
+    auto concrete = [&](auto& self, const TypeRef& t) -> bool {
+        for (const auto& a : t.args) {
+            if (a.kind == TypeRef::Kind::Named && a.args.empty() && !builtin.count(a.name) && !known.count(a.name)) return false;
+            if (!self(self, a)) return false;
+        }
+        for (const auto& r : t.ret) if (!self(self, r)) return false;
+        return true;
+    };
+    auto extIdentity = [&](const ExtensionDecl& e) {
+        return !e.receiver.args.empty() && concrete(concrete, e.receiver) ? extensionKey(e.receiver, {}, e.name)
+                                                                          : e.receiver.name + "." + e.name;
+    };
+    for (const auto& e : unit.extensions) exts.insert(extIdentity(e));
 
     for (auto& d : staging.records)    if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.records.push_back(std::move(d)); }
     for (auto& d : staging.classes)    if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.classes.push_back(std::move(d)); }
@@ -2274,7 +2616,7 @@ void mergeUnshadowed(CompilationUnit& unit, CompilationUnit& staging) {
     for (auto& d : staging.unions)     if (!types.count(d.name)) { d.originModule = kPreludeOrigin; unit.unions.push_back(std::move(d)); }
     for (auto& v : staging.values)     if (!values.count(v.name)) { v.originModule = kPreludeOrigin; unit.values.push_back(std::move(v)); }
     for (auto& f : staging.functions)  if (!fns.count(fnSigKey(f.name, f.params))) { f.originModule = kPreludeOrigin; unit.functions.push_back(std::move(f)); }
-    for (auto& e : staging.extensions) if (!exts.count(e.receiver.name + "." + e.name)) { e.originModule = kPreludeOrigin; unit.extensions.push_back(std::move(e)); }
+    for (auto& e : staging.extensions) if (!exts.count(extIdentity(e))) { e.originModule = kPreludeOrigin; unit.extensions.push_back(std::move(e)); }
 }
 
 // P42 D8: link a std module the compiler itself needs (std.meta, for the `Meta.members` desugaring) when no module

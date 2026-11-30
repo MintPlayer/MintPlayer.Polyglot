@@ -4142,6 +4142,10 @@
       "Map.keys": "new $T($this.Keys)",
       "Map.values": "new $T($this.Values)"
     },
+    "std.sequences": {
+      "List.toArray": "$this.ToArray()",
+      "Array.toArray": "(($T)$this.Clone())"
+    },
     "std.io": {
       "print": { "template": "global::System.Console.WriteLine(__PgRt.Show(x))", "requires": ["pgShow", "pgStrInt", "pgStrFloat"] },
       "readText": "global::System.IO.File.ReadAllText(path)",

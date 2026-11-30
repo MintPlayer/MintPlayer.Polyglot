@@ -103,6 +103,7 @@
     <ClCompile Include="src\tests_p42_encoding.cpp" />
     <ClCompile Include="src\tests_p42_meta.cpp" />
     <ClCompile Include="src\tests_p42_super.cpp" />
+    <ClCompile Include="src\tests_p42_sequences.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\test_support.hpp" />

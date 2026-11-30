@@ -1107,8 +1107,8 @@ private:
             }
         }
         if (!isStatic)
-            for (const auto& x : u_.extensions)
-                if (x.name == n && x.receiver.name == recvType) {
+            for (const auto& x : u_.extensions) // P42 slice 6: the extension sema resolved (a specialization or not)
+                if (x.name == n && (lhs->extKey.empty() ? x.receiver.name == recvType : extensionKey(x) == lhs->extKey)) {
                     runCallee(x.params, x.body, x.exprBody.get(), false, e, cx, plus(via, shown));
                     return;
                 }
@@ -1201,7 +1201,7 @@ void checkFlow(const CompilationUnit& unit, DiagnosticBag& diags) {
     for (const auto& e : unit.extensions) {
         if (!e.bindings.empty() || (!e.exprBody && boundStub(e.originModule, e.body))) continue;
         if (e.exprBody) flow.expr(e.exprBody.get());
-        else flow.body(e.body, !isUnit(e.returnType), e.pos, "extension '" + e.receiver.name + "." + e.name + "'");
+        else flow.body(e.body, !isUnit(e.returnType), e.pos, "extension '" + extensionKey(e) + "'");
     }
     for (const auto& v : unit.values) flow.expr(v.init.get());
 }

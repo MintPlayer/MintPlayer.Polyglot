@@ -1,0 +1,55 @@
+-- non-empty
+map: [50,30,80,10,90,20]
+map to string: [<5>,<3>,<8>,<1>,<9>,<2>]
+mapNotNull: [4,1]
+filter: [5,3,1,9]
+any: true
+all: true
+firstOrNull: 5
+lastOrNull: 9
+countWhere: 4
+contains 8: true
+contains 4: false
+fold: 72
+fold to string: [538192]
+sortWith: [1,2,3,5,8,9]
+toList: [5,3,8,1,9,2]
+toArray: 6
+sum: 28
+minOrNull: 1
+maxOrNull: 9
+min: 1
+max: 9
+-- empty
+map: []
+map to string: []
+mapNotNull: []
+filter: []
+any: false
+all: true
+firstOrNull: -1
+lastOrNull: -1
+countWhere: 0
+contains 8: false
+contains 4: false
+fold: 100
+fold to string: []
+sortWith: []
+toList: []
+toArray: 0
+sum: 0
+minOrNull: -1
+maxOrNull: -1
+-- arrays
+map: [5,8,2]
+filter: [4,7]
+sortWith: [7,4,1]
+sum: 12
+max: 7
+contains 7: true
+toArray copies: 4 99 3
+contains a: true
+sorted words: [a,b,c]
+toList: [b,c,a]
+-- toArray of a List copies
+5 0

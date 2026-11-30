@@ -4831,6 +4831,10 @@
       "Map.keys": "[...$this.keys()]",
       "Map.values": "[...$this.values()]"
     },
+    "std.sequences": {
+      "List.toArray": "$this.slice()",
+      "Array.toArray": "$this.slice()"
+    },
     "std.io": {
       "print": "console.log(String(x))",
       "readText": "globalThis.process.getBuiltinModule('fs').readFileSync(path, 'utf8')",

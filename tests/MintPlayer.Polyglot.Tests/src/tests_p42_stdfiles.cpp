@@ -162,11 +162,15 @@ void run_p42_stdfiles() {
                                   findTarget("typescript"));
         check(math.ok && math.modules.empty() && !has(math.code, "__polyglot_std_"),
               "P42 D21: std.math (extern-only) gets no file and no import");
-        // compileStd links io, math and collections; only std.io has emitted declarations.
+        // compileStd links io, math and collections; std.io and std.collections (Set, Queue: P42 slice 6) have
+        // emitted declarations, std.math has none.
         EmitResult linked = compileStd("fn f(): i32 => 1\n", findTarget("typescript"));
         const ModuleFile* io = stdFile(linked, "__polyglot_std_io");
-        check(linked.ok && io && io->stdModule && stdFileCount(linked) == 1 && !has(linked.code, "__polyglot_std_io"),
-              "P42 D21: a linked std.io gets its file although this root calls none of it (and is not imported)");
+        const ModuleFile* col = stdFile(linked, "__polyglot_std_collections");
+        check(linked.ok && io && io->stdModule && col && col->stdModule && stdFileCount(linked) == 2 &&
+                  !has(linked.code, "__polyglot_std_io") && !has(linked.code, "__polyglot_std_collections"),
+              "P42 D21: a linked std.io and std.collections get their files although this root calls none of them "
+              "(and imports neither)");
     }
 
     // ---- The basename prefix is reserved for the std module files ----

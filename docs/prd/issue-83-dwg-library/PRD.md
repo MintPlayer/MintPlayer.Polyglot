@@ -426,6 +426,41 @@ class Line : Entity {
   fails unless the result is annotated. Sema gains the general rule (bind a type parameter from a lambda body's
   type), not a `map`-specific one.
 
+#### Settled while building slice 6
+
+- **Extension specialization.** `sum`, `min` and `max` cannot be one generic body: C# has no `+` or `<` on a type
+  parameter, and one body cannot choose each numeric type's §3.C wrap on TS, Python and PHP. So an extension may
+  name a concrete receiver (`extension fn List<i32>.sum(): i32`) beside the generic one. Its key is the receiver's
+  spelling when the receiver has concrete type arguments, and the type's name otherwise. A call tries its
+  receiver's spelling first, then the name (C# overload resolution prefers `this List<int>` the same way). Two
+  declarations with one key still collide. The emitted name carries the spelling: std guards are
+  `_pg_List_i32__sum` and `_pg_Array_i32__sum`; a user extension that is a free function on TS/Python/PHP is
+  `describe$List_i32` (Python `describe__List_i32`); C# keeps the plain name, since its extension methods
+  overload. This replaces the earlier "one generic extension per receiver" bullet (PR #84,
+  issuecomment-7266509870).
+- **The numeric edges are loops, not built-ins** (PR #84 review):
+  - `sum` adds left to right and wraps like the element type's `+`. LINQ's `Sum` is checked, and Python 3.12's
+    `sum()` compensates float error (Neumaier), so neither is used.
+  - On `f32`/`f64`, `min`/`max` return the first NaN they meet (NaN propagates, as JS `Math.min` does; LINQ,
+    Python and PHP each follow another rule).
+  - On an empty sequence, `min`/`max` throw `Error("min: the sequence is empty")` (or `max:`).
+    **`minOrNull()`/`maxOrNull()`** were added: they return `T?` and `null` when empty.
+- **`firstOrNull(pred)` and `lastOrNull(pred)` take a predicate.** `lastOrNull` tests from the end.
+- **`contains` exists only on the scalars** (numeric, `string`, `bool`, `char`), whose `==` agrees on every
+  target. `==` on a type parameter has no faithful form (C# has none on an unconstrained `T`; TS compares a
+  record by reference where the others compare structurally). For other element types,
+  `xs.any((y) => y == x)` spells the comparison at a concrete type. `Set` keys are bounded by `IMapKey`, and PHP
+  `==` is emitted as `===`, so `Set` agrees too. A user generic body comparing two `T` values with `==` is a
+  pre-existing gap, listed in SPEC, not refused here.
+- **Arithmetic, bitwise and ordering operators on a type parameter are refused** at the `.pg` line (before: C#
+  CS0019, and TS printed the operator without the wrap).
+- **`toArray()` is a per-target binding**; the language has no sized array construction.
+- **Lambda-return inference covers block lambdas**: the agreed type of the `return` statements, made nullable by
+  a `return null`.
+- **std.collections now emits a file** on TS, Python and PHP wherever it is imported or linked (§3.9). A user
+  type named `Set` or `Queue` collides with them in the closure's shared namespace when std.collections is
+  imported; a lib-linked std.collections still yields to a user declaration of the same name.
+
 ### 3.7 R7 — keep exact `i64`/`u64`; add a checked `i53`
 
 - **`i64`/`u64` stay `bigint` on TS** (D15). The AC21 CRC64 needs exact u64 with constants above 2⁵³
@@ -506,8 +541,9 @@ fails `is Encoding` in another), and keep each code page from being its own load
   output directory** as its own file under a reserved basename (`__polyglot_std_<module>`, e.g.
   `__polyglot_std_binary.ts`, `__polyglot_std_encoding_cp932.ts`) beside the entry, the way the C# prelude file
   follows the entry (P40 B7). User files import it like a user module. A std module with nothing to emit
-  (extern bindings only: `std.math` and `std.collections` today) produces no file and no import. `std.io`
-  (`print`, the file functions) and `std.strings` (the `_pg_*` guards, `compareOrdinal`) have bodies, so they
+  (extern bindings only, like `std.math`) produces no file and no import. `std.io` (`print`, the file
+  functions), `std.strings` (the `_pg_*` guards, `compareOrdinal`), `std.sequences` and, since slice 6,
+  `std.collections` (the `.pg` classes `Set` and `Queue` beside the extern `List` and `Map`) have bodies, so they
   get files.
 - **A std file holds its whole module**, not the subset one root reaches. Its bytes are then a function of the
   module alone (P41 G1), so whichever root produces it first produces the same file, and P41 D4's dedupe is

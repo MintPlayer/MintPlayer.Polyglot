@@ -4140,6 +4140,10 @@
       "Map.keys": { "template": "builtins.list($this.keys())", "requires": ["pyBuiltins"] },
       "Map.values": { "template": "builtins.list($this.values())", "requires": ["pyBuiltins"] }
     },
+    "std.sequences": {
+      "List.toArray": "$this.copy()",
+      "Array.toArray": "$this.copy()"
+    },
     "std.io": {
       "print": { "template": "__import__('builtins').print(_pg_out16(_pg_str(x)))", "requires": ["fstr", "pgOut16"] },
       "readText": "__import__('pathlib').Path(path).read_bytes().decode('utf-8', 'replace')",

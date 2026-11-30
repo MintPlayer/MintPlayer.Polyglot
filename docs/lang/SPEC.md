@@ -202,6 +202,38 @@ extern class Map<K: IMapKey, V> {
   `keys()`/`values()` copy, O(n). The PHP target keeps string keys prefixed so `"10"` never becomes the
   integer `10` (a bare PHP array coerces numeric strings), and decodes them in `keys()`.
 
+**Sets and queues.** `std.collections` also declares two `.pg` classes (P42 R6, D14), written once and emitted
+from the std collections file on TS, Python and PHP (§11):
+
+```pg
+class Set<T: IMapKey> {          // over Map<T, bool>: Map's key rule and insertion order
+  let count: i32
+  fn add(item: T): bool          // false when already present (its position is kept)
+  fn has(item: T): bool
+  fn remove(item: T): bool       // true when it was present; a later add puts it last
+  fn clear()
+  fn toList(): List<T>           // a SNAPSHOT, in insertion order
+}
+class Queue<T> {                 // over List<T> with a head index, compacted when the head passes half the list
+  let count: i32
+  fn isEmpty(): bool
+  fn enqueue(item: T)
+  fn dequeue(): T?               // null when empty
+  fn peek(): T?                  // null when empty
+  fn clear()
+  fn toList(): List<T>           // a SNAPSHOT, front first
+}
+```
+
+- `Set` equality is the key's own `==`, and `IMapKey` admits only `string` and the integer scalars, so it agrees
+  on every target (PHP `==` is emitted as `===`). A `Queue<T>` element is any type; it is never compared.
+- `dequeue`/`peek` return `null` on an empty queue, so a `Queue<T?>` cannot tell a stored null from empty; test
+  `isEmpty()` first.
+- The names `Set` and `Queue` belong to the std library. A program that imports `std.collections` (directly,
+  or through `std.strings` or `std.sequences`, which import it) and also declares a type `Set` or `Queue` gets
+  the shared-namespace duplicate diagnostic (§11). A `--lib`-linked std.collections yields to a user declaration
+  of the same name.
+
 ### 4.2 The two aggregate kinds — `class` and `record`
 
 v0.1 deliberately offers exactly two ways to group data, split by **mutability**, because that split is
@@ -1042,6 +1074,37 @@ free function in the module scope (TS, Python, PHP), one whose name is also anot
 named import of such a name from another module (`import { twice } from "./m"`) brings in **every** declaration
 of it — the plain one and each renamed extension (P40 review r7).
 
+**Specialization** (P42 slice 6). An extension may name a receiver with concrete type arguments beside the generic
+one:
+
+```pg
+extension fn List<T>.describe(): string => "generic of ${this.count}"
+extension fn List<i32>.describe(): string => "i32s"
+let a: List<i32> = [1]
+let b: List<string> = ["x"]
+a.describe()   // "i32s": the specialization for the exact type arguments
+b.describe()   // "generic of 1"
+```
+
+The extension's key is the receiver's spelling when it has concrete type arguments (`List<i32>`, `i32[]`), and
+the type's name when it is generic (`List`, `Array`). A call tries the spelling of its receiver's type first,
+then the name, the way C# overload resolution prefers `this List<int>` over `this List<T>`. Inside a generic body
+the receiver is `List<T>`, so the call takes the generic extension whatever `T` is at the call site; there is no
+runtime dispatch on the element type. Two declarations with one key are a duplicate. On TS, Python and PHP,
+where the extensions are free functions, two declarations of one name are emitted apart with the spelling as an
+identifier (`describe$List_i32` beside `describe$List`; Python and PHP `describe__List_i32`); C# keeps the plain
+name, since its extension methods overload.
+
+**Operators on a type parameter are refused** (P42 slice 6): `a + b`, `a < b`, `a & b` and the other arithmetic,
+bitwise and ordering operators on a value of type `T`, bounded or not, unless `T`'s bound declares the operator.
+C# has no such operator on a type parameter, and one generic body cannot choose each numeric type's §3.C wrap
+on TS, Python and PHP. Write one specialization per type (`List<i32>.sum`, `List<f64>.sum`), or take the
+operation as a function argument.
+
+**Known gap: `==` on a type parameter.** It is accepted, but the targets disagree when `T` is a record (TS
+compares by reference; the others structurally) and C# rejects `==` on an unconstrained `T` (CS0019). Compare
+at a concrete type, or pass the comparison in as a function.
+
 ### 6.4 Lambdas & closures
 
 ```pg
@@ -1099,6 +1162,34 @@ for v in countUp(3) { log(v) }     // 0 1 2
 A function whose body uses `yield` is an iterator; its return type is `Iterable<T>`. Lowers to C#
 `IEnumerable<T>` + `yield return` and TS `function*` + `yield`. `for x in seq` consumes any `Iterable<T>`
 (C# `foreach` / TS `for…of`).
+
+### 7.1 `std.sequences` (P42 R6, D13)
+
+`import "std.sequences"` adds eager operations to `List<T>` and `T[]` (not to `Iterable<T>`). They are written
+once in `.pg`, not bound to LINQ or `Array.prototype`, so the order and number of lambda calls and every edge
+case are the same on all four targets. Every result that is a sequence is a **new** `List`; the receiver is never
+changed.
+
+| Operation | Result |
+|---|---|
+| `map<U>(f: (T) => U)` | `List<U>`, `f` once per element, in order |
+| `mapNotNull<U>(f: (T) => U?)` | `List<U>` without the nulls; `items.mapNotNull((x) => x as Line)` tests and casts in one pass |
+| `filter(pred)` | `List<T>` of the accepted elements |
+| `any(pred)` / `all(pred)` | stop at the first `true` / the first `false` |
+| `firstOrNull(pred)` / `lastOrNull(pred)` | `T?`; `lastOrNull` tests from the end and stops at the first match from there |
+| `countWhere(pred)` | `i32` (not `count(pred)`: `count` is the property) |
+| `fold<A>(initial: A, f: (A, T) => A)` | `A`, left to right |
+| `sortWith(cmp: (T, T) => i32)` | a stable top-down merge sort into a new `List`; on a tie the earlier element goes first; the comparer calls are the same on every target, even for an inconsistent comparer |
+| `toList()` / `toArray()` | a copy |
+| `sum()` | numeric element types only: adds left to right and wraps like the element type's `+` (§3.C), unlike LINQ's checked `Sum`; an `f64` sum is not compensated (unlike Python 3.12's `sum()`) |
+| `min()` / `max()` | numeric only; on an empty sequence they throw `Error("min: the sequence is empty")` / `Error("max: the sequence is empty")` |
+| `minOrNull()` / `maxOrNull()` | numeric only; `null` on an empty sequence |
+| `contains(item)` | numeric, `string`, `bool` and `char` element types, whose `==` agrees on every target; for another element type write `xs.any((y) => y == x)` at a concrete type |
+
+On `f32`/`f64`, `min`, `max` and their `OrNull` forms return the **first NaN they meet** (NaN propagates, as JS
+`Math.min` does). The numeric operations are specializations (§6.3), one per element type, so calling them on
+a `List<T>` inside a generic body is a compile error (no extension applies), not a miscompile. A module that imports
+`std.sequences` but calls nothing from it emits nothing on C# and imports nothing on TS, Python and PHP.
 
 ---
 
@@ -1470,9 +1561,9 @@ of P7.
 Python, PHP; manifest `preludePerFile`), each std module except `std.core` that has emitted declarations is
 written once, as its own file beside the entry, named `__polyglot_std_<module>` with the module's dots turned
 into `_` (`std.io` → `__polyglot_std_io.ts`, `std.strings` → `__polyglot_std_strings.py`). Every file that
-uses one of its declarations imports it like a user module. A module with only extern bindings (`std.math`,
-`std.collections`) has no file. A module linked by `--lib` / pgconfig `lib` gets its file even when nothing
-calls it. `std.core` stays copied into each file, and C# keeps std in the entry or its shared prelude file.
+uses one of its declarations imports it like a user module. A module with only extern bindings (`std.math`) has
+no file; `std.collections` has one since P42 slice 6 (its `Set` and `Queue` are `.pg` classes). A module linked
+by `--lib` / pgconfig `lib` gets its file even when nothing calls it. `std.core` stays copied into each file, and C# keeps std in the entry or its shared prelude file.
 Host code may name these files, so **the basename `__polyglot_std_<module>` is a stable contract**, and so is
 each `std.encoding.cpNNN` page module's accessor (`cp932()`): changing either is a breaking change with a
 release note. The prefix `__polyglot_std_` is reserved, in any letter case

@@ -316,6 +316,10 @@
       "Map.keys": { "template": "__pg_mkeys($this)", "requires": ["pgMap"] },
       "Map.values": "new \\ArrayObject(array_values($this->getArrayCopy()))"
     },
+    "std.sequences": {
+      "List.toArray": "new \\ArrayObject($this->getArrayCopy())",
+      "Array.toArray": "new \\ArrayObject($this->getArrayCopy())"
+    },
     "std.io": {
       "print": { "template": "echo __pg_str($x), \"\\n\"", "requires": ["pgStr"] },
       "readText": "file_get_contents($path)",

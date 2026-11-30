@@ -1,0 +1,44 @@
+// P42 slice 6 (T6.3): `sortWith` is a stable merge sort written once in .pg. Records with equal keys keep their
+// input order (C#'s List.Sort is unstable), the source list is unchanged, and the comparer runs the same number of
+// times on every target (9 for these six items: the algorithm is the same everywhere).
+import { List } from "std.collections"
+import "std.sequences"
+
+record Item(key: i32, name: string)
+
+class Counter {
+  var calls: i32 = 0
+
+  fn compare(a: i32, b: i32): i32 {
+    this.calls += 1
+    return a - b
+  }
+}
+
+fn names(xs: List<Item>): string {
+  var s = ""
+  for x in xs {
+    s += x.name
+  }
+  return s
+}
+
+fn main() {
+  let items: List<Item> = [Item(2, "a"), Item(1, "b"), Item(2, "c"), Item(1, "d"), Item(3, "e"), Item(2, "f")]
+  let counter = Counter()
+  let sorted = items.sortWith((x, y) => counter.compare(x.key, y.key))
+  print("sorted: " + names(sorted))
+  print("source: " + names(items))
+  print("calls: ${counter.calls}")
+
+  // Descending, by swapping the comparer's arguments: ties still keep their input order.
+  let down = items.sortWith((x, y) => y.key - x.key)
+  print("descending: " + names(down))
+
+  // One element and none: no comparer call.
+  let one: List<Item> = [Item(7, "z")]
+  let quiet = Counter()
+  print("one: " + names(one.sortWith((x, y) => quiet.compare(x.key, y.key))) + " ${quiet.calls}")
+  let empty: List<Item> = []
+  print("empty: [" + names(empty.sortWith((x, y) => quiet.compare(x.key, y.key))) + "] ${quiet.calls}")
+}

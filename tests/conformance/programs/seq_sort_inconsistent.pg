@@ -1,0 +1,31 @@
+// P42 slice 6 (T6.4): a comparer that answers inconsistently (it ignores its arguments and cycles 0, 1, -1) still
+// gives the same output and the same call count on every target. A native sort would differ: each runtime's
+// algorithm asks different questions in a different order. No golden: the C# run is the oracle for the others.
+import { List } from "std.collections"
+import "std.sequences"
+
+class Fickle {
+  var calls: i32 = 0
+
+  fn compare(a: i32, b: i32): i32 {
+    this.calls += 1
+    return this.calls % 3 - 1
+  }
+}
+
+fn show(xs: List<i32>): string {
+  var s = ""
+  for x in xs {
+    s += "${x} "
+  }
+  return s
+}
+
+fn main() {
+  let xs: List<i32> = [9, 4, 7, 1, 8, 2, 6, 3, 5, 0, 11, 10]
+  let fickle = Fickle()
+  let out = xs.sortWith((a, b) => fickle.compare(a, b))
+  print(show(out))
+  print("calls: ${fickle.calls}")
+  print("count: ${out.count}")
+}

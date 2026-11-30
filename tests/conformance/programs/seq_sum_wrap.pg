@@ -1,0 +1,30 @@
+// P42 slice 6 (T6.5, PR #84 review): `sum` adds left to right and wraps like the element type's own `+` (§3.C). LINQ's
+// Enumerable.Sum is checked (it would throw OverflowException), and Python 3.12's built-in sum() compensates float
+// error (Neumaier), so neither is what the targets run: each specialization is a plain loop.
+import { List } from "std.collections"
+import "std.sequences"
+
+fn main() {
+  let ints: List<i32> = [2147483647, 1]
+  print("i32: ${ints.sum()}")
+  let bytes: List<u8> = [200u8, 100u8]
+  print("u8: ${bytes.sum()}")
+  let small: List<i8> = [100i8, 100i8]
+  print("i8: ${small.sum()}")
+  let top: i64 = 9223372036854775807
+  let one: i64 = 1
+  let longs: List<i64> = [top, one]
+  print("i64: ${longs.sum()}")
+  let wide: List<u32> = [4294967295u32, 2u32]
+  print("u32: ${wide.sum()}")
+
+  // Left to right: 1e16 + 1 rounds back to 1e16, so the 1 is lost (a compensated sum would give 1).
+  let cancel: List<f64> = [1e16, 1.0, -1e16]
+  print("f64 cancel: ${cancel.sum()}")
+  let tenths: List<f64> = [0.1, 0.2, 0.3]
+  print("f64 tenths: ${tenths.sum()}")
+  let quarters: List<f32> = [1.5f, 2.25f]
+  print("f32: ${quarters.sum()}")
+  let arr: i32[] = [2147483647, 2147483647]
+  print("i32[]: ${arr.sum()}")
+}

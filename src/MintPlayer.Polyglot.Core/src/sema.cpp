@@ -592,8 +592,8 @@ public:
             pushGenerics(d.generics);
             pushScope();
             for (const auto& p : d.params) declare(p.name, p.type, false, p.pos);
-            checkCallSiteDefaults(d.params, "extension '" + d.receiver.name + "." + d.name + "'");
-            bodyKey_ = "ext:" + d.receiver.name + "." + d.name; // review r5 #4: followed from an initializer's call
+            checkCallSiteDefaults(d.params, "extension '" + extensionKey(d) + "'");
+            bodyKey_ = "ext:" + extensionKey(d); // review r5 #4: followed from an initializer's call
             if (d.exprBody) { checkExpr(*d.exprBody); noteReturnedLambdas(*d.exprBody); checkConvert(d.exprBody, d.returnType, "extension body"); }
             else checkBlock(d.body);
             bodyKey_.clear();
@@ -1066,7 +1066,18 @@ private:
     // P42 D22: enum -> each case's value, in declaration order (C#'s rule: an implicit value is the previous + 1,
     // starting at 0 — the same computation lowering does). `E.isDefined(n)` desugars over these.
     std::unordered_map<std::string, std::vector<long long>> enumValues_;
-    std::unordered_map<std::string, FnSig> extensions_;        // "RecvType.method" -> extension sig
+    std::unordered_map<std::string, FnSig> extensions_;        // extensionKey (ast.hpp) -> extension sig
+    // P42 slice 6: the extension a call on `recv` resolves to — the specialization for the receiver's exact type
+    // arguments (`List<i32>.sum`) first, then the generic one (`List.sum`). end() when neither exists.
+    std::unordered_map<std::string, FnSig>::const_iterator findExtension(const TypeRef& recv, const std::string& method) const {
+        if (recv.kind != TypeRef::Kind::Named || recv.name.empty()) return extensions_.end();
+        if (!recv.args.empty()) {
+            TypeRef r = recv;
+            r.nullable = false;
+            if (auto it = extensions_.find(typeSpelling(r) + "." + method); it != extensions_.end()) return it;
+        }
+        return extensions_.find(recv.name + "." + method);
+    }
     std::unordered_set<std::string> genericsInScope_;
     std::unordered_set<std::string> declaredTypeParams_; // every type-param name any declaration introduces
     std::deque<std::unordered_map<std::string, Local>> scopes_; // deque: a Local* (narrowing saves) survives a push
@@ -1679,7 +1690,7 @@ private:
         for (const auto& d : u.enums) typeDeclPos_[d.name] = d.pos;
         for (const auto& d : u.unions) { typeDeclPos_[d.name] = d.pos; for (const auto& c : d.cases) typeDeclPos_[c.name] = d.pos; }
         for (const auto& e : u.extensions) {
-            std::string key = e.receiver.name + "." + e.name;
+            std::string key = extensionKey(e); // P42 slice 6: `List<i32>.sum` beside `List.sum` (ast.hpp)
             if (extensions_.count(key)) diags_.error(e.pos, "duplicate extension '" + key + "'");
             // P42 S3a: an extension named like a member of its receiver (a field, property, method or bound extern
             // member, inherited ones included) could never run: sema resolved the call to the extension and
@@ -5246,6 +5257,19 @@ private:
             if (l != Ty::Unknown && r != Ty::Unknown && l != r) diags_.error(e.pos, "'" + op + "' compares mismatched types " + tyName(l) + " and " + tyName(r));
             return tNamed("bool");
         }
+        // P42 slice 6: arithmetic, bitwise and ordering operators on a type parameter. A type parameter's scalar kind
+        // is unknown, so the operand checks below skipped it, and the operator reached the targets as written: C# has
+        // no `+` or `<` on an unconstrained `T` (CS0019; INumber is erased), and TS/Python/PHP printed it without the
+        // per-type §3.C wrap (`| 0` for i32, `BigInt.asIntN(64, …)` for i64), which one generic body cannot choose.
+        // (A bounded `T` whose bound declares the operator resolved above.)
+        for (const TypeRef* t : {&lt, &rt})
+            if (t->kind == TypeRef::Kind::Named && t->args.empty() && genericsInScope_.count(t->name)) {
+                diags_.error(e.pos, "'" + op + "' on the type parameter '" + t->name + "' has no form that is faithful on "
+                                    "every target (each numeric type wraps differently, and C# has no '" + op +
+                                    "' on a type parameter); declare it once per type (an extension on 'List<i32>', "
+                                    "'List<f64>', …) or take the operation as a function argument");
+                return tUnknown();
+            }
         if (op == "<" || op == "<=" || op == ">" || op == ">=") {
             if (reconcileNumeric(e, lt, rt, common)) return tNamed("bool");
             if (l != Ty::Unknown && r != Ty::Unknown && (l != r || !isNumeric(l))) diags_.error(e.pos, "'" + op + "' expects matching numeric operands, found " + tyName(l) + " and " + tyName(r));
@@ -5343,6 +5367,98 @@ private:
                 }
             if (retyped) checkLambda(lam); // re-walk the body with the now-instantiated params
         }
+    }
+    // P42 slice 6 (S1): the type a lambda's body produces, once its parameters are typed. An expression body is its
+    // expression's type. A block body is the type every `return` value agrees on (nested lambdas' returns are not
+    // its own): a `return null` makes the result nullable rather than disagreeing, and returns of different types
+    // give no type. Unknown when there is none (no value, or nothing typed).
+    TypeRef lambdaBodyType(const Expr& lam) const {
+        if (!lam.flag) return lam.lhs ? lam.lhs->type : tUnknown();
+        TypeRef agreed;
+        bool haveAgreed = false, anyNull = false, conflict = false;
+        std::function<void(const std::vector<StmtPtr>&)> walk = [&](const std::vector<StmtPtr>& body) {
+            for (const auto& s : body) {
+                if (!s || conflict) continue;
+                if (s->kind == StmtKind::Return && s->value) {
+                    if (s->value->kind == ExprKind::NullLit) anyNull = true;
+                    else {
+                        TypeRef t = s->value->type;
+                        if (t.kind == TypeRef::Kind::Named && t.name.empty()) { conflict = true; return; }
+                        if (t.nullable) anyNull = true;
+                        t.nullable = false;
+                        if (!haveAgreed) { agreed = t; haveAgreed = true; }
+                        else if (showTy(agreed) != showTy(t)) { conflict = true; return; }
+                    }
+                }
+                walk(s->thenBody);
+                walk(s->elseBody);
+                for (const auto& c : s->catches) walk(c.body);
+                walk(s->finallyBody);
+                for (const Expr* x : {s->value.get(), s->target.get()}) // a statement-position match's arm blocks
+                    if (x && x->kind == ExprKind::Match)
+                        for (const auto& arm : x->arms) walk(arm.block);
+            }
+        };
+        walk(lam.block);
+        if (conflict || !haveAgreed) return tUnknown();
+        if (anyNull) agreed.nullable = true;
+        return agreed;
+    }
+    // P42 slice 6 (S1): lambda-return inference. A type parameter no other argument binds may be bound by a lambda
+    // argument's result: the lambda's unannotated parameters take the slot's instantiated types, its body is typed,
+    // and the slot's return type unifies with the body's type, so `xs.map((x) => "${x}!")` binds `U = string`. The
+    // lambda's argument type becomes the function type so typed, so every later step (the instantiated parameters,
+    // the bounds, the result) sees the binding through the ordinary unify. Passes repeat while a lambda binds
+    // something new: one lambda's result may instantiate the next one's parameters. A unit or unknown result binds
+    // nothing (a type parameter cannot stand for unit; refuseUnitInference names that case). The parameters stay
+    // unannotated in the output, as in checkConvert: each target infers them from the same slot. Returns whether a
+    // type parameter was bound this way.
+    bool inferLambdaResults(const std::vector<std::string>& generics, const std::vector<TypeRef>& params,
+                            std::vector<ExprPtr>& args, std::vector<TypeRef>& argTypes,
+                            const TypeRef* recvDecl = nullptr, const TypeRef* recvActual = nullptr) {
+        if (generics.empty()) return false;
+        const std::unordered_set<std::string> gen(generics.begin(), generics.end());
+        std::vector<bool> done(args.size(), false);
+        bool boundAny = false;
+        for (bool progress = true; progress;) {
+            progress = false;
+            std::unordered_map<std::string, TypeRef> binds;
+            if (recvDecl && recvActual) unifyGeneric(gen, *recvDecl, *recvActual, binds);
+            for (std::size_t i = 0; i < params.size() && i < argTypes.size(); ++i) unifyGeneric(gen, params[i], argTypes[i], binds);
+            std::unordered_set<std::string> unbound;
+            for (const auto& g : generics) if (!binds.count(g)) unbound.insert(g);
+            if (unbound.empty()) break;
+            for (std::size_t i = 0; i < params.size() && i < args.size() && i < argTypes.size(); ++i) {
+                if (done[i] || !args[i] || args[i]->kind != ExprKind::Lambda) continue;
+                const TypeRef& p = params[i];
+                if (p.kind != TypeRef::Kind::Function || p.ret.size() != 1 || !mentionsName(p.ret[0], unbound)) continue;
+                Expr& lam = *args[i];
+                if (lam.params.size() != p.args.size()) continue; // checkArgs reports the mismatch
+                TypeRef ft;
+                ft.kind = TypeRef::Kind::Function;
+                bool ready = true;
+                for (std::size_t j = 0; j < lam.params.size() && ready; ++j) {
+                    if (!lam.params[j].type.absent()) { ft.args.push_back(lam.params[j].type); continue; }
+                    TypeRef pj = substGeneric(p.args[j], gen, binds);
+                    if (mentionsName(pj, unbound) || !concreteType(pj)) ready = false; // not instantiable yet
+                    else ft.args.push_back(pj);
+                }
+                if (!ready) continue;
+                std::vector<std::size_t> filled;
+                for (std::size_t j = 0; j < lam.params.size(); ++j)
+                    if (lam.params[j].type.absent()) { lam.params[j].type = ft.args[j]; filled.push_back(j); }
+                checkLambda(lam);
+                const TypeRef body = lambdaBodyType(lam);
+                for (std::size_t j : filled) lam.params[j].type = TypeRef{};
+                done[i] = true;
+                if ((body.kind == TypeRef::Kind::Named && body.name.empty()) || isUnitT(body)) continue;
+                ft.ret.push_back(body);
+                argTypes[i] = ft;
+                progress = true;
+                boundAny = true;
+            }
+        }
+        return boundAny;
     }
     TypeRef inferResult(const std::vector<std::string>& generics, const std::vector<TypeRef>& params,
                         const std::vector<TypeRef>& args, const TypeRef& result) {
@@ -5614,7 +5730,7 @@ private:
     }
 
     // `super.m(args)`: the base's own body, never an override's — so the direct-call note names the declaring level.
-    TypeRef checkSuperCall(Expr& e, const std::vector<TypeRef>& argTypes) {
+    TypeRef checkSuperCall(Expr& e, std::vector<TypeRef>& argTypes) {
         const std::string& method = e.lhs->text;
         TypeRef recv = superReceiver(*e.lhs->lhs, method, e.lhs->pos);
         if (e.lhs->flag) diags_.error(e.pos, "'super?." + method + "(…)': `super` is never null — write 'super." + method + "(…)'");
@@ -5632,6 +5748,7 @@ private:
             for (const auto& g : m->generics) open.insert(g);
             instantiateLambdaArgs(ps, e.args, open);
         }
+        inferLambdaResults(m->generics, ps, e.args, argTypes); // P42 slice 6 (S1)
         const std::string what = "method '" + hit.owner + "." + method + "'";
         std::vector<TypeRef> psInst = ps;
         if (!m->generics.empty()) {
@@ -5816,6 +5933,7 @@ private:
                         }
                         if (auto it = memberDefId_.find(typeName + "." + method); it != memberDefId_.end()) recordRef(e.lhs->pos, method, it->second);
                         std::string what = "static method '" + typeName + "." + method + "'";
+                        inferLambdaResults(m->generics, m->params, e.args, argTypes); // P42 slice 6 (S1)
                         checkArgs(m->params, argTypes, e.args, what, e.pos, m->required);
                         checkNumericBounds(m->numericParams, m->generics, m->params, argTypes, what, e.pos);
                         checkGenericBounds(m->boundSpecs, m->generics, m->params, argTypes, what, e.pos);
@@ -5830,17 +5948,18 @@ private:
             TypeRef recv = checkExpr(*e.lhs->lhs);
             { // P40 A4 (S7 hole): a maybe-null receiver — unless an extension declares a nullable receiver
                 bool extTakesNull = false;
-                if (recv.kind == TypeRef::Kind::Named)
-                    if (auto it = extensions_.find(recv.name + "." + method); it != extensions_.end())
-                        extTakesNull = it->second.receiver.nullable;
+                if (auto ext = findExtension(recv, method); ext != extensions_.end())
+                    extTakesNull = ext->second.receiver.nullable;
                 if (!extTakesNull) requireNonNullReceiver(recv, method, e.lhs->flag, e.lhs->pos);
             }
             // An extension method augments any receiver type (scalar or nominal); check it first so a
             // `type 'T' has no method` error doesn't fire for a method an extension actually supplies.
             if (recv.kind == TypeRef::Kind::Named) {
-                if (auto it = extensions_.find(recv.name + "." + method); it != extensions_.end()) {
-                    noteDirectCall("ext:" + recv.name + "." + method, recv.name + "." + method, e.pos); // review r5 #4
-                    callBodyKey_[&e] = "ext:" + recv.name + "." + method; // review r7: the lambdas it returns
+                if (auto it = findExtension(recv, method); it != extensions_.end()) {
+                    const std::string& key = it->first;
+                    e.lhs->extKey = key; // P42 slice 6: lowering and the scope pass read the resolved key
+                    noteDirectCall("ext:" + key, key, e.pos); // review r5 #4
+                    callBodyKey_[&e] = "ext:" + key; // review r7: the lambdas it returns
                     // #56b: bidirectionally instantiate a lambda arg's param types from the extension's
                     // function-typed param (generics bound from the receiver — List<T> vs List<string> -> T=
                     // string), then RE-CHECK the lambda body so std methods on those params bind (else
@@ -5852,6 +5971,9 @@ private:
                         std::vector<TypeRef> ps;
                         for (const auto& p : it->second.params) ps.push_back(substGeneric(p, gen, binds));
                         instantiateLambdaArgs(ps, e.args, {}); // (as before: an unbound T is kept as written)
+                        // P42 slice 6 (S1): a type parameter only a lambda's result can bind (`map<U>`)
+                        inferLambdaResults(it->second.generics, it->second.params, e.args, argTypes,
+                                           &it->second.receiver, &recv);
                     }
                     // P40 slice 7: trailing default params may be omitted; lowering fills them in at the call.
                     // P40 review A7: arguments convert into the INSTANTIATED parameters (type params bound from
@@ -5912,6 +6034,7 @@ private:
                         for (const auto& g : m->generics) open.insert(g);
                         instantiateLambdaArgs(ps, e.args, open);
                     }
+                    inferLambdaResults(m->generics, ps, e.args, argTypes); // P42 slice 6 (S1): the method's own type params
                     const std::string what = "method '" + method + "'";
                     // P40 review A7: bind the method's OWN type params from the arguments first, so each
                     // argument converts into its instantiated parameter (as a free fn's do) — a native `string?`
@@ -6126,6 +6249,7 @@ private:
                 }
             }
             if (!explicitArgs) {
+                inferLambdaResults(chosen->generics, chosen->params, e.args, argTypes); // P42 slice 6 (S1)
                 bool viaBoundary = false;
                 for (std::size_t i = 0; i < chosen->params.size() && i < argTypes.size(); ++i) {
                     unifyGeneric(gen, chosen->params[i], argTypes[i], binds);
@@ -6159,6 +6283,7 @@ private:
         if (!currentClass_.empty()) {
             if (const MemberInfo* m = findMember(currentClass_, name);
                 m && m->isStatic && (m->kind == MemberKind::Method || m->kind == MemberKind::Operator)) {
+                inferLambdaResults(m->generics, m->params, e.args, argTypes); // P42 slice 6 (S1)
                 checkArgs(m->params, argTypes, e.args, "static method '" + currentClass_ + "." + name + "'", e.pos, m->required);
                 e.staticOwner = currentClass_;
                 { // review r7: a bare static call runs the declaring class's body, exactly as `Owner.name(…)` does

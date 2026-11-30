@@ -115,7 +115,7 @@ public:
                 unionCases_[u.name].insert(c.name);
                 for (const auto& f : c.params) caseFields_[c.name].push_back(f.name);
             }
-        for (const auto& e : unit.extensions) { extensions_[e.receiver.name].insert(e.name); extParams_[e.receiver.name + "." + e.name] = &e.params; }
+        for (const auto& e : unit.extensions) extParams_[extensionKey(e)] = &e.params; // P42 slice 6: the key (ast.hpp)
         for (const auto& r : unit.records) recordParams_[r.name] = &r.fields; // review r5 #11: omitted positional defaults
         // P40 B3: a std (prelude) extension written in .pg — a guard over unchecked primitives — is emitted
         // under a reserved `_pg_` name. On the targets where an extension is a free function (TS/Python/PHP)
@@ -154,11 +154,14 @@ public:
                                                                       "are case-insensitive)") +
                                               "; rename one of them"});
         };
+        // P42 slice 6: a specialization's receiver part is its spelling as an identifier (`List<i32>.sum` ->
+        // `_pg_List_i32__sum`), so the per-type specializations of one name stay apart.
         for (const auto& e : unit.extensions)
             if (e.bindings.empty() && ir::isPreludeOrigin(e.originModule) && (!e.body.empty() || e.exprBody)) {
-                const std::string fn = "_pg_" + e.receiver.name + "__" + e.name;
-                claimFreeName(fn, "the extension '" + e.receiver.name + "." + e.name + "'", e.pos);
-                extEmitName_[e.receiver.name + "." + e.name] = fn;
+                const std::string key = extensionKey(e);
+                const std::string fn = "_pg_" + extensionKeyIdent(key) + "__" + e.name;
+                claimFreeName(fn, "the extension '" + key + "'", e.pos);
+                extEmitName_[key] = fn;
                 freeFns_.insert(fn);
             }
         // P40 review r6 (part 2): where an extension is a free function in the module scope (TS/Python/PHP), a user
@@ -171,7 +174,7 @@ public:
             std::unordered_map<std::string, int> extCount;
             std::unordered_set<std::string> taken;
             for (const auto& e : unit.extensions)
-                if (e.bindings.empty() && !extEmitName_.count(e.receiver.name + "." + e.name)) ++extCount[e.name];
+                if (e.bindings.empty() && !extEmitName_.count(extensionKey(e))) ++extCount[e.name];
             for (const auto& f : unit.functions) taken.insert(f.name);
             for (const auto& v : unit.values) taken.insert(v.name);
             for (const auto& c : unit.classes) taken.insert(c.name);
@@ -180,9 +183,9 @@ public:
             for (const auto& en : unit.enums) taken.insert(en.name);
             for (const auto& u : unit.unions) { taken.insert(u.name); for (const auto& c : u.cases) taken.insert(c.name); }
             for (const auto& e : unit.extensions) {
-                const std::string key = e.receiver.name + "." + e.name;
+                const std::string key = extensionKey(e);
                 if (!e.bindings.empty() || extEmitName_.count(key)) continue;
-                if (extCount[e.name] > 1 || taken.count(e.name)) extFreeName_[key] = e.name + "$" + e.receiver.name;
+                if (extCount[e.name] > 1 || taken.count(e.name)) extFreeName_[key] = e.name + "$" + extensionKeyIdent(key);
             }
         }
         // P40 B3: an `extern class` static with a .pg body (std `string.fromCodePoint`, a guard) is emitted as a
@@ -226,7 +229,7 @@ public:
         // A bound extension method (`extension fn string.toUpper() { actual… }`): a method on an existing
         // type — keyed like any member binding, so a call `s.toUpper()` lowers to the substituted template.
         for (const auto& e : unit.extensions)
-            if (!e.bindings.empty()) bindings_[e.receiver.name + "." + e.name] = {&e.bindings, &e.params};
+            if (!e.bindings.empty()) bindings_[extensionKey(e)] = {&e.bindings, &e.params};
         // Bound constructors on an `extern class` (its `init` has binding arms): `Type(args)` lowers to a
         // substituted ctor template instead of a plain `new Type(...)`.
         for (const auto& c : unit.classes)
@@ -547,12 +550,13 @@ public:
             ir::Function f;
             f.pos = ext.pos; // P38: ExtensionDecl has no namePos (ast.hpp) — the decl start is the anchor
             f.name = ext.name;
-            const auto en = extEmitName_.find(ext.receiver.name + "." + ext.name);
+            const std::string extKey = extensionKey(ext);
+            const auto en = extEmitName_.find(extKey);
             const bool stdGuard = en != extEmitName_.end(); // P40 review B10: a plain free function, not an extension
             if (stdGuard) { f.name = en->second; f.mangledName = en->second; }
             // r6: a shared name — the free-function targets declare it under its own name (`decl.emitName`,
             // `decl.uniqueName`); `decl.name` stays the extension method's name
-            if (auto fr = extFreeName_.find(ext.receiver.name + "." + ext.name); fr != extFreeName_.end())
+            if (auto fr = extFreeName_.find(extKey); fr != extFreeName_.end())
                 f.mangledName = f.uniqueName = fr->second;
             f.isExtension = !stdGuard;
             f.generics = generics(ext.generics);
@@ -724,7 +728,6 @@ private:
     bool inEqOperator_ = false; // set while lowering a user `eq` body; stamps This.insideEqOperator (P37 C5)
     std::string curClass_;      // the class being lowered; stamps a `super` receiver's enclosingClass (P42 D11)
     std::unordered_set<std::string> moduleGlobals_; // top-level let/const names (PHP `global` fact)
-    std::unordered_map<std::string, std::unordered_set<std::string>> extensions_; // receiver type -> method names
     std::unordered_map<std::string, BindingEntry> bindings_; // "Type.member" -> FFI arms
     std::unordered_map<std::string, BindingEntry> indexerBindings_; // "Type.get"/"Type.set" -> a bound `operator fn`'s arms
     std::unordered_map<std::string, BindingEntry> ctorBindings_; // "Type" -> ctor FFI arms
@@ -1382,6 +1385,13 @@ private:
                         return mc;
                     }
                     const TypeRef& rt = e.lhs->lhs->type; // receiver type, resolved by sema
+                    // P42 slice 6: the extension sema resolved (a specialization keys by its spelled receiver, which
+                    // the receiver's name alone cannot tell apart); a lowering run without sema falls back to the name.
+                    const std::string extKey = !e.lhs->extKey.empty() ? e.lhs->extKey : rt.name + "." + e.lhs->text;
+                    const bool isExt = rt.kind == TypeRef::Kind::Named && extParams_.count(extKey) > 0;
+                    if (isExt && extKey != rt.name + "." + e.lhs->text) // a bound specialization
+                        if (auto b = bindings_.find(extKey); b != bindings_.end())
+                            return makeBound(e.type, e.pos, e.lhs->lhs.get(), b->second, &e.args);
                     if (rt.kind == TypeRef::Kind::Named) { // bound std/core method (List.add / List.removeAll / inherited)
                         if (auto arms = findBinding(rt.name, e.lhs->text))
                             return makeBound(e.type, e.pos, e.lhs->lhs.get(), *arms, &e.args);
@@ -1396,33 +1406,27 @@ private:
                             return call;
                         }
                     }
-                    if (rt.kind == TypeRef::Kind::Named && extensions_.count(rt.name) &&
-                        extensions_.at(rt.name).count(e.lhs->text))
-                        if (auto en = extEmitName_.find(rt.name + "." + e.lhs->text); en != extEmitName_.end()) {
+                    if (isExt)
+                        if (auto en = extEmitName_.find(extKey); en != extEmitName_.end()) {
                             // P40 review B10: a std .pg guard is a plain free function — the receiver is argument 0.
                             auto call = std::make_unique<ir::Call>(e.pos, e.type, en->second, /*isPrint=*/false);
                             call->isFree = true;
                             call->mangledCallee = en->second;
                             call->args.push_back(expr(*e.lhs->lhs));
                             for (const auto& a : e.args) call->args.push_back(expr(*a));
-                            if (auto p = extParams_.find(rt.name + "." + e.lhs->text); p != extParams_.end())
+                            if (auto p = extParams_.find(extKey); p != extParams_.end())
                                 appendDefaults(*p->second, e.args.size(), call->args);
                             return call;
                         }
                     auto mc = std::make_unique<ir::MethodCall>(e.pos, e.type, expr(*e.lhs->lhs), e.lhs->text);
-                    if (rt.kind == TypeRef::Kind::Named) {
-                        auto it = extensions_.find(rt.name);
-                        if (it != extensions_.end() && it->second.count(e.lhs->text)) mc->isExtension = true;
-                        if (mc->isExtension)
-                            if (auto en = extEmitName_.find(rt.name + "." + e.lhs->text); en != extEmitName_.end())
-                                mc->method = en->second;
-                        if (mc->isExtension)
-                            if (auto fr = extFreeName_.find(rt.name + "." + e.lhs->text); fr != extFreeName_.end())
-                                mc->freeName = fr->second;
+                    if (isExt) {
+                        mc->isExtension = true;
+                        if (auto en = extEmitName_.find(extKey); en != extEmitName_.end()) mc->method = en->second;
+                        if (auto fr = extFreeName_.find(extKey); fr != extFreeName_.end()) mc->freeName = fr->second;
                     }
                     for (const auto& a : e.args) mc->args.push_back(expr(*a));
                     if (mc->isExtension) // P40 slice 7: an extension's omitted defaults are filled at the call
-                        if (auto p = extParams_.find(rt.name + "." + e.lhs->text); p != extParams_.end())
+                        if (auto p = extParams_.find(extKey); p != extParams_.end())
                             appendDefaults(*p->second, e.args.size(), mc->args);
                     return mc;
                 }

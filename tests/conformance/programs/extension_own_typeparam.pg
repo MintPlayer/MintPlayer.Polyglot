@@ -1,0 +1,56 @@
+// P42 slice 6 (T6.10, S1): a type parameter bound from a lambda's result. A user extension that declares its own type
+// parameter (`List<T>.mapTo<U>`) and a free generic function (`mapAll<T, U>`) each get `U` from the lambda's body
+// type, with `string`, `i64` (TS must hold a bigint and print no `n`) and a class as `U`, and from a block lambda's
+// `return`. Before slice 6, `U` stayed unbound unless the result was annotated.
+import { List } from "std.collections"
+
+class Tag {
+  var text: string
+
+  constructor(text: string) {
+    this.text = text
+  }
+}
+
+extension fn List<T>.mapTo<U>(f: (T) => U): List<U> {
+  var r: List<U> = []
+  for x in this {
+    r.add(f(x))
+  }
+  return r
+}
+
+fn mapAll<T, U>(xs: List<T>, f: (T) => U): List<U> {
+  var r: List<U> = []
+  for x in xs {
+    r.add(f(x))
+  }
+  return r
+}
+
+fn main() {
+  let xs: List<i32> = [1, 2, 3]
+
+  let strs = xs.mapTo((x) => "<${x}>")
+  print(strs[0] + strs[2])
+  let longs = xs.mapTo((x) => (i64)x * 1000000000)
+  print(longs[2])
+  let tags = xs.mapTo((x) => Tag("t${x}"))
+  print(tags[1].text)
+  let blocks = xs.mapTo((x) => {
+    let y = x + 10
+    return "${y}"
+  })
+  print(blocks[0] + blocks[1])
+
+  let freeStrs = mapAll(xs, (x) => "${x * x}")
+  print(freeStrs[2])
+  let freeLongs = mapAll(xs, (x) => (i64)x * 1000000000)
+  print(freeLongs[0] + freeLongs[2])
+  let freeTags = mapAll(xs, (x) => Tag("f${x}"))
+  print(freeTags[2].text)
+
+  // A lambda whose body is itself a call that infers `U` from a lambda: List<List<i32>>.
+  let nested = xs.mapTo((x) => xs.mapTo((y) => x * y))
+  print(nested[2][2])
+}

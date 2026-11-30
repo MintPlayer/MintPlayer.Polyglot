@@ -167,8 +167,8 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
 - **Driver:** each std file is produced at most once per target, path and build (P41 D4's `producedModules`),
   and recorded in the outputs record so the deletion invariant and `--check` cover it.
 - **Unchanged:** C# (one link root) keeps std declarations in the entry or its shared prelude file. A std module
-  with only extern bindings (`std.math`, `std.collections`) emits no file and no import. The core prelude stays
-  per file.
+  with only extern bindings (`std.math`; `std.collections` until slice 6 added `Set` and `Queue`) emits no file and
+  no import. The core prelude stays per file.
 - **Data, not a target branch:** the trigger is the existing `preludePerFile` trait; the reserved basename
   prefix is a Core constant beside `__polyglot_prelude`.
 - Tests: T9.1–T9.5.
@@ -500,20 +500,52 @@ Before slices 2–6, because their std classes (`BinaryReader`, `Encoding`, `Met
   results in a new `List`, including `mapNotNull<U>(f: (T) => U?)`; `sortWith` is a stable top-down merge sort
   written once, so the comparer call sequence is identical on every target; `min`/`max` on an empty list throw
   one `Error` text.
-- **One generic extension per receiver type, never one per element type** (PR #84 review). A bodied std
-  extension is emitted as `_pg_<Receiver>__<name>`, and the receiver is the type's NAME without its arguments
-  (`T[]` is `Array<T>`). So `Array<i32>.sum` and `Array<f64>.sum` would both be `_pg_Array__sum`, which the
-  slice 1b collision check refuses. `sum`, `min` and `max` are therefore written once per receiver as generic
-  extensions (`extension fn List<T>.sum(): T`, and the same on `T[]`, with whatever numeric bound on `T` the
-  slice settles). Writing them per element
-  type would need the element type in the emitted name. That would be a new naming rule, and nothing in v1
-  calls for it.
+- **Extension specialization** (replaces the earlier "one generic extension per receiver type" rule; PR #84,
+  agreed in issuecomment-7266509870). An extension on a concrete receiver (`List<i32>.sum`) sits beside the
+  generic one (`List<T>.sum` would be a different declaration). The extension's key is the receiver's spelling
+  when it has concrete type arguments (`List<i32>`), and the type's name when it is generic (`List`). A call looks
+  up the spelling of its receiver's type first, then the name, the way C# overload resolution prefers
+  `this List<int>` over `this List<T>`. The emitted name carries the spelling as an identifier: the std guard
+  `_pg_List_i32__sum`, and a user extension that needs a free-function name `describe$List_i32` (Python
+  `describe__List_i32`). C# keeps the plain name, since its extension methods overload. `sum`, `min` and `max`
+  cannot be one generic body: C# has no `+` or `<` on a type parameter (INumber is erased), and a generic body
+  cannot pick each type's §3.C wrap on TS, Python and PHP.
 - `std.collections`: `Set<T: IMapKey>` over `Map<T, bool>`; `Queue<T>` over `List<T>` with a head index and
   compaction when the head passes half the list. Named `Set` and `Queue` (S3: user classes with these names run
   on all four targets, and no manifest emits a global `Set`/`Map`). D21 emits the module once.
 - PHP: the extension names go through the existing builtin-collision renaming (`count`, `sort` → `_pg`);
   T6.9 pins it.
 - Tests: T6.1–T6.13.
+- **Built (2026-11-30).** Settled while building it (PRD §3.6 "Settled while building slice 6"):
+  - **Lambda-return inference covers block lambdas.** The lambda's body type is the agreed type of its `return`
+    statements; a `return null` beside a value makes it nullable (`T?`). The same step serves expression bodies.
+  - **Every numeric operation is a plain loop**, so no target built-in decides an edge (Spark's review):
+    - `sum` adds left to right and wraps like the element type's `+` (LINQ's `Sum` is checked; Python 3.12's
+      `sum()` compensates float error).
+    - On `f32`/`f64`, `min`/`max` return the first NaN they meet (NaN propagates, like JS `Math.min`).
+    - On an empty sequence, `min`/`max` throw `Error("min: the sequence is empty")` (or `max:`), and the added
+      `minOrNull()`/`maxOrNull()` return `null`.
+  - **`firstOrNull` and `lastOrNull` take a predicate.** `lastOrNull` tests from the end, so it stops at the
+    first match from there.
+  - **`contains` is declared only for the scalars** (the numeric types, `string`, `bool`, `char`), whose `==`
+    agrees on every target. `==` on a type parameter has no faithful form (C# has none on an unconstrained `T`,
+    and TS compares a record by reference). For other element types, `xs.any((y) => y == x)` spells the
+    comparison at a concrete type. `Set` keys are `IMapKey` (`string` or an integer scalar), and PHP `==` is emitted as
+    `===`, so `Set` equality agrees too. A generic body that compares two `T` values with `==` is a known
+    pre-existing gap, not new here; SPEC lists it.
+  - **Arithmetic, bitwise and ordering operators on a type parameter are refused in sema.** Before, `a + b` on
+    `T: INumber` reached csc as CS0019 and printed on TS without the §3.C wrap. Refusal:
+    `typeparam_arithmetic.pg`.
+  - **`toArray()` is a per-target binding** (C# `ToArray()` / `Clone()`, TS `slice()`, Python `copy()`, PHP a
+    new `ArrayObject` over a copy), since the language has no sized array construction.
+  - **The sort's range helper is std-reserved** (`__pgSortRange`), so user code cannot call it.
+  - **std.collections now emits a file** on TS, Python and PHP wherever it is imported or linked, because `Set`
+    and `Queue` are emitted declarations (D21). A user type named `Set` or `Queue` now collides with them in the
+    shared closure namespace (SPEC §11) when std.collections is imported.
+  - **Tests beyond the list:** `extension_specialization.pg` (a user generic extension beside three
+    specializations, and a generic body that takes the generic one). The edge cases Spark asked for are in
+    `seq_sum_wrap.pg` (every integer width, `f64` order, `f32`) and `seq_min_max_empty.pg` (NaN first, middle and
+    last; empty `min`/`max` and the `OrNull` forms).
 
 ## Slice 7 — R7: `i53` (D15; kept: S7 measured `bigint` at ~2× in Node and ~2.5× in a Chrome Worker)
 
@@ -694,15 +726,17 @@ leg time decide whether a sweep samples or covers every pair.
 | T6.2 | `seq_call_order.pg` | lambdas that append to a log: call order and count for `map`, `filter`, `any` (stops at the first `true`), `all` (stops at the first `false`), `firstOrNull` |
 | T6.3 | `seq_sort_stable.pg` | records with equal keys keep their input order; the source list is unchanged; the comparer call count is printed (one algorithm everywhere) |
 | T6.4 | `seq_sort_inconsistent.pg` | an inconsistent comparer gives the same output and call count on every target |
-| T6.5 | `seq_sum_wrap.pg` | an `i32` `sum` that overflows wraps identically (§3.C), unlike LINQ's checked `Sum` |
-| T6.6 | `seq_min_max_empty.pg` | `min`/`max` on an empty list throw one `Error` text |
+| T6.5 | `seq_sum_wrap.pg` | an `i32` `sum` that overflows wraps identically (§3.C), unlike LINQ's checked `Sum`; every integer width; `f64` adds left to right (no compensated sum); `f32` |
+| T6.6 | `seq_min_max_empty.pg` | `min`/`max` on an empty list throw one `Error` text; `minOrNull`/`maxOrNull` return `null`; a NaN first, in the middle or last is the result |
 | T6.7 | `set_basic.pg` | `add` returns `true`/`false`; insertion order survives remove + re-add (re-added goes last); `has`, `count`, `clear`, `toList`; `string` and `i64` keys |
 | T6.8 | `queue_basic.pg` | FIFO across the compaction threshold (10,000 interleaved operations); `dequeue`/`peek` on empty → `null` |
 | T6.9 | `seq_names_collide.pg` | a user function named `count` and one named `map` beside the std extensions (PHP renaming, Python builtins) |
 | T6.10 | `extension_own_typeparam.pg` | a user extension `fn List<T>.pairWith<U>(…)` (S1); `U` inferred from a lambda's return type, for an extension and for a free generic function (`spikes/slice0/s1/s1.pg`, `s1c.pg`), with `string`, `i64` and a class as `U` |
 | T6.11 | refusal `set_key_f64.pg` | `Set<f64>` fails the `IMapKey` bound |
-| T6.12 | unit `tests_p42_sequences.cpp` | std `Set`/`Queue` live in their own std file (D21), so no other generated TS file loses the global `Set` (S3: no manifest uses it today, and user classes named `Set`/`Queue` run on all four); `std.sequences` emits nothing when unused; a `T[]` receiver gets the same operations as `List<T>` (S2) |
+| T6.12 | unit `tests_p42_sequences.cpp` | std `Set`/`Queue` live in their own std file (D21), so no other generated TS file loses the global `Set` (S3: no manifest uses it today, and user classes named `Set`/`Queue` run on all four); `std.sequences` emits nothing when unused; a `T[]` receiver gets the same operations as `List<T>` (S2); a call takes the specialization for its element type; arithmetic on a type parameter is refused |
 | T6.13 | `seq_map_not_null.pg` | `mapNotNull(x => x as Line)` over a mixed `List<Entity>`: non-`Line` items dropped, order kept, the lambda called once per item (logged) |
+| T6.14 | `extension_specialization.pg` | a user `List<T>.describe` beside `List<i32>`, `List<string>` and `i32[]` specializations: each call takes its exact element type's, others the generic one, and a generic body takes the generic one |
+| T6.15 | refusal `typeparam_arithmetic.pg` | `a + b` on `T: INumber` is refused at the `.pg` line |
 
 ### R7 — `i53` (slice 7)
 
