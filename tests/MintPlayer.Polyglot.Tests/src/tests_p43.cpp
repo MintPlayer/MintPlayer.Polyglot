@@ -807,12 +807,22 @@ void slice14ModuleLocalOutput() {
     }
     {
         EmitResult ts = compile(both, findTarget("typescript"), &two, LibConfig{{"io"}}, "main.pg");
-        check(ts.ok && ts.code.find(" as twice$") != std::string::npos,
-              "P43 slice 14 (R2): TypeScript imports the second `twice` under an alias" + (ts.ok ? "\n" + ts.code : ""));
+        const bool tsAlias = ts.ok && ts.code.find(" as twice$") != std::string::npos;
+        check(tsAlias, "P43 slice 14 (R2): TypeScript imports the second `twice` under an alias" +
+                           (tsAlias ? std::string() : "\n" + ts.code));
         EmitResult py = compile(both, findTarget("python"), &two, LibConfig{{"io"}}, "main.pg");
-        check(py.ok && py.code.find(" as twice__") != std::string::npos,
-              "P43 slice 14 (R2): Python imports the second `twice` under an alias" + (py.ok ? "\n" + py.code : ""));
+        const bool pyAlias = py.ok && py.code.find(" as twice__") != std::string::npos;
+        check(pyAlias, "P43 slice 14 (R2): Python imports the second `twice` under an alias" +
+                           (pyAlias ? std::string() : "\n" + py.code));
     }
+
+    // 14b (R3): the core types are in scope in every module, so an imported module redeclaring one is refused too —
+    // not only the file the build started at.
+    MapModuleResolver core({{"./errs", "class Error {\n  var v: i32 = 1\n}\nfn one(): i32 => 1\n"}});
+    EmitResult r = compile("import { one } from \"./errs\"\nfn main() {\n  print(one())\n}\n", findTarget("typescript"),
+                           &core, LibConfig{{"io"}}, "main.pg");
+    check(!r.ok && firstErr(r).find("redeclares the std core type 'Error'") != std::string::npos,
+          "P43 slice 14b: a module redeclaring a core type is refused like the entry (" + firstErr(r) + ")");
 }
 
 // The files one root's result holds, by basename (a `produced` one as "<produced>"), plus its own file as "".

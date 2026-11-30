@@ -731,7 +731,8 @@ bool writeResult(RunState& run, SectionOut& sec, const EmitResult& result, const
                 for (const auto& d : target.backend()->options()) {
                     if (!d.closureScope) continue;
                     const std::string& want = g->options[d.name];
-                    const std::string& got = result.targetOptions[d.name];
+                    const auto gotIt = result.targetOptions.find(d.name);
+                    const std::string got = gotIt == result.targetOptions.end() ? std::string() : gotIt->second;
                     if (want == got) continue;
                     std::cerr << "polyglot: target option '" << target.backend()->name() << "." << d.name
                               << "' must agree across files sharing one prelude (scope \"closure\"): '" << g->owner

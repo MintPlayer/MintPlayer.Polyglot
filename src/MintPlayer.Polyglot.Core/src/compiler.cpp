@@ -3718,6 +3718,24 @@ bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfi
             scope.edges.erase("");
             if (graph) graph->erase("");
         }
+        // P43 D16 (slice 14b, R3): the core types are in scope in EVERY module, so a user module redeclaring one is
+        // refused like the entry is (linkCoreModule) — not only when it happens to be the file the build started at.
+        {
+            std::set<std::string> core;
+            for (const auto& c : unit.classes) if (c.pos.fileId == coreFile) core.insert(c.name);
+            for (const auto& u : unit.unions) if (u.pos.fileId == coreFile) core.insert(u.name);
+            auto refuse = [&](const std::string& origin, const std::string& name, const SourcePos& at) {
+                if (origin.empty() || origin == kPreludeOrigin || !core.count(name)) return;
+                diags.error(at, "'" + name + "' redeclares the std core type '" + name + "' — the core types are "
+                                "always in scope (std code relies on them); rename it");
+            };
+            for (const auto& c : unit.classes) refuse(c.originModule, c.name, c.namePos.line ? c.namePos : c.pos);
+            for (const auto& u : unit.unions) refuse(u.originModule, u.name, u.pos);
+            for (const auto& r : unit.records) refuse(r.originModule, r.name, r.namePos.line ? r.namePos : r.pos);
+            for (const auto& i : unit.interfaces) refuse(i.originModule, i.name, i.namePos.line ? i.namePos : i.pos);
+            for (const auto& e : unit.enums) refuse(e.originModule, e.name, e.pos);
+            if (diags.hasErrors()) return false;
+        }
         linkLibModules(unit, lib, resolver, diags, src, &ambient, &libEdges); if (diags.hasErrors()) return false; // ambient prelude (not recorded)
         // P42 D8: the `Meta.members` desugaring constructs std.meta's classes, imported or not.
         // P43 D16 (slice 14): the modules that call it import std.meta, in effect (ModuleEdges).
@@ -4984,31 +5002,11 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         result.diagnostics = diags.items();
         return result;
     }
-    // P43 D14(c): what compileMany must hold to what each root's own compile would do.
+    // P43 D14(c): each root's closure — what compileMany holds each root's result to. (The core-type check covers
+    // every user module, roots included: runFrontEnd, slice 14b.)
     std::vector<std::set<std::string>> rootClosure; // per root: it, its imports' closure, the ambient modules
-    if (many) {
+    if (many)
         for (const auto& r : *many) rootClosure.push_back(moduleEdges.closureOf(r.path));
-        // A root is an ENTRY in its own compile, and the core types are refused there (linkCoreModule): a root that
-        // declares one cannot share (its own compile reports it).
-        std::set<std::string> coreTypes;
-        const int coreFid = [&] {
-            for (std::size_t f = 1; f < result.sources.files.size(); ++f)
-                if (result.sources.files[f] == kCoreModuleName) return static_cast<int>(f);
-            return 0;
-        }();
-        for (const auto& c : unit.classes) if (c.pos.fileId == coreFid) coreTypes.insert(declkey::strip(c.name));
-        for (const auto& u : unit.unions) if (u.pos.fileId == coreFid) coreTypes.insert(declkey::strip(u.name));
-        std::set<std::string> rootPaths;
-        for (const auto& r : *many) rootPaths.insert(r.path);
-        auto clashes = [&](const auto& decls) {
-            for (const auto& d : decls)
-                if (rootPaths.count(d.originModule) && coreTypes.count(declkey::strip(d.name))) return true;
-            return false;
-        };
-        if (clashes(unit.classes) || clashes(unit.unions) || clashes(unit.records) || clashes(unit.interfaces) ||
-            clashes(unit.enums))
-            return result;
-    }
 
     std::optional<PhaseTimer> targetTimer;
     targetTimer.emplace("target checks"); // P43 S1: overlays, capabilities, options, reserved names

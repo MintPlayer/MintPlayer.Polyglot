@@ -1361,6 +1361,21 @@ try {
             if (-not ((Test-Path $x) -and (Test-Path $y) -and (Get-FileHash $x -Algorithm SHA256).Hash -eq (Get-FileHash $y -Algorithm SHA256).Hash)) { $same = $false; Write-Host "        lib.$ext differs (two roots vs alone)" }
         }
         Check ($ra.Rc -eq 0 -and $same) "P41 #76: lib.<ext> from the two-root build equals lib compiled alone, on all four targets"
+        # P43 slice 14 (D14(c)): the two roots compile TOGETHER (compileMany: one link, check and lowering), and each
+        # root's files are byte for byte what building that root alone gives.
+        foreach ($root in @("a", "b")) {
+            $src = if ($root -eq "a") { $aPg } else { $bPg }
+            $one = New-Proj (Join-Path $work "p43-root-alone-$root") $cfg4 @{ "lib.pg" = $libPg; "$root.pg" = $src }
+            $ro = Pg $one @("build")
+            $same = $ro.Rc -eq 0
+            foreach ($ext in @("ts", "cs", "php", "py")) {
+                foreach ($f in @($root, "lib")) {
+                    $x = Join-Path $d "gen/$f.$ext"; $y = Join-Path $one "gen/$f.$ext"
+                    if (-not ((Test-Path $x) -and (Test-Path $y) -and (Get-FileHash $x -Algorithm SHA256).Hash -eq (Get-FileHash $y -Algorithm SHA256).Hash)) { $same = $false; Write-Host "        $f.$ext differs (built together vs $root alone)" }
+                }
+            }
+            Check $same "P43 slice 14: $root.<ext> and lib.<ext> built together equal $root built alone, on all four targets (exit $($ro.Rc))"
+        }
         # --check: quiet on the committed result (the conflict no longer masks it), drift reported as 3.
         $r = Pg $d @("build", "--check")
         Check ($r.Rc -eq 0 -and $r.Out -notmatch 'conflicting output') "P41 #76: build --check on the committed two-root result is quiet (exit $($r.Rc))"

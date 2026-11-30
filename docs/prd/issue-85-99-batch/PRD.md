@@ -59,9 +59,9 @@ one semantically correct answer each.
 | D11 | #90 | **One copy of each std file (and of the C# shared prelude) per target per build**, in the target's **shared directory**. That directory comes **from the config, never from the module graph**: the output template's leading directory part, up to the first macro that varies per module (`%(Filename)`, `%(Directory)`, `%(RecursiveDir)`; `%(TargetLanguage)` is allowed). With several include rules, it is the common directory of their leading parts. Without a pgconfig, it is `--out`. A new top-level `sharedOutput` key overrides it. An empty leading part means the pgconfig's own directory. By construction it is an ancestor of every output. |
 | D12 | #90 | The C#/PHP **`namespace` option becomes target-wide**: it is the root namespace. Std files are emitted in the root namespace and, for namespace purposes, act as modules in the root source folder. A root-folder type that has the same name as a std type the build uses is refused by D18's same-folder rule. A std file depends only on target-wide options. |
 | D13 | #85 | **Python output is a package.** Every output directory from the shared directory down gets an empty `__init__.py`. Imports are dotted relative (`from .util import f`, `from ..io.reader import R`). The entry runs as `python -m <pkg>.main`. Every name that appears **inside** an emitted import (each subdirectory below the shared directory, and every module stem) must be a Python identifier, which a manifest-declared rule enforces as a build error. The shared directory itself is the top package; it never appears in an emitted import, and `-m` accepts any name for it (spike S4). **Python and PHP declare `crossDirImports`**. For PHP this is required by D11: a subfolder module has to reach the std files. |
-| D14 | #86 | (a) **LSP:** debounce, importers-only analysis, an O(1) buffer map, parse-cache eviction, the `sources_` leak. (b) **`--timings`**. (c) **`compileMany`:** one link and check per *connected component* of roots that share modules, then lower and emit per root. **Stop point:** if spike S1 shows the time is not in link, sema and lower, revisit before building (c). The per-module checked-state cache (ANALYSIS F option B) is not in this PR. |
+| D14 | #86 | (a) **LSP:** debounce, importers-only analysis, an O(1) buffer map, parse-cache eviction, the `sources_` leak. (b) **`--timings`**. (c) **`compileMany`:** one link and check per *connected component* of roots that share modules, then lower and emit per root. **Stop point:** if spike S1 shows the time is not in link, sema and lower, revisit before building (c). The per-module checked-state cache (ANALYSIS F option B) is not in this PR. **Amended at the S2 gate (2026-11-30, maintainer: "go for ~8 s in this PR", then "module-local, then share"):** lowering and emission are shared too — one link, check and lower for all the roots of a build, every module file emitted once — which first needs every output decision made module-local (D16's rules R1–R3, PLAN slice 14). |
 | D15 | #86 | **Names are module-scoped.** A declaration is visible only in its own module and in the modules that import it. Two modules may declare the same name, and it is an error only where **one module sees both**. That replaces "the modules of one closure share one namespace" (SPEC.md:1578, sema.cpp:1448). D14(c) therefore needs no new language rule: checking a component once is purely a speed-up. |
-| D16 | #86 | Link names become **module-local** (D15 + D18), so they are stable whichever root emits a shared module. Spike S3's case becomes a regression test. |
+| D16 | #86 | Link names become **module-local** (D15 + D18), so they are stable whichever root emits a shared module. Spike S3's case becomes a regression test. **Widened at the S2 gate (2026-11-30) to every output decision:** **R1** — a module's emitted text depends only on the module, what it imports (downward, transitively), the target and the config, never on importers, siblings or other roots; **R2** — a clash between a module's own emitted name and one it imports is resolved in the importer (TS/Python import the name under an alias, `twice as twice$geom`); **R3** — a refusal about two declarations applies where one module sees both. The one exception is attribute-record materialization, which stays query-driven (SPEC §9, "unqueried emits nothing") and becomes a build-level fact (a record is emitted when any root's query needs it). |
 | D17 | #86 | LSP debounce: 200 ms of quiet, fixed on the server. Every request that reads the model first flushes the dirty documents it depends on, so a stale model is never served. Incremental text sync is not in this PR. |
 | D18 | D15 on C# and PHP | **Directory = namespace, file = class** (Kotlin's `FileNameKt` approach). Types go into `<root namespace>.<Relative.Source.Dir>`. Module-level functions and lets go into **a static class per module** (PHP: a final class with static methods and static properties), named after the file. A cross-module reference gets a `using`/`use` line or the qualified name, derived from the import edges. The only refusal left is **two modules in one folder declaring the same type name**, and only on C# and PHP, through a manifest fact. The per-module class's exact spelling is settled in the slice; it must never collide with a type in its folder. The shared `PolyglotProgram` class, and its CS0102 collisions, disappear. |
 
@@ -243,10 +243,17 @@ one semantically correct answer each.
 
 **CLI.**
 1. `--timings` puts scoped phase timers into `compileImpl` and prints `parseCacheStats()`.
-2. `compileMany(roots, target)` groups the roots into connected components. Per component it runs one link, one
-   check and one scope check, then lowers and emits per root.
-3. With D15, the output is byte-identical to N independent compiles. Golden tests prove that on all four targets.
-4. The 50-top scale leg is tightened to 30 s.
+2. `compileMany(roots, target)` (as built, after the S2 gate): a synthetic entry imports every root, so the roots
+   link as modules; one front end, one lowering, and every module file emitted once. The synthetic entry sees
+   nothing, so it never makes two roots' declarations "seen together". One `EmitResult` per root, shaped like
+   `compile(root)`: its own file, its closure's modules (one an earlier root emitted comes back `produced`), its std
+   files, its prelude reach and its warnings. A root importing no module is compiled alone.
+3. Roots that cannot share one compile get an empty result and the CLI compiles each alone, which also keeps the
+   diagnostics exact: any error, roots that disagree on a closure-scoped option, or a module layout (C#/PHP) with no
+   source root and roots in different folders.
+4. Each module's text is the same from every root (D16's R1), so a shared module is the same file whichever root
+   emits it. Unit tests compare `compileMany` with `compile`, file for file, on all four targets.
+5. The 50-top scale leg is tightened to 30 s.
 
 **LSP.**
 - A reader thread feeds a queue, and all state stays on the main thread.
@@ -339,6 +346,9 @@ Some code that was silently accepted now fails to compile:
   bounds D15 before the slice starts.
 - **D10 turns Unknown into real checks.** A corpus program that reads members through a `T` may now be refused. CI
   re-checks every `.pg` program at the end gate.
-- **D14(c)** is gated on S1 and S2.
+- **D14(c)** was gated on S1 and S2. Both passed through the maintainer (2026-11-30); the cost is D16's R1 audit
+  (PLAN slice 14a), which changes some output: C# link names of overlapping overloads are mangled even when no call
+  needs it, extension free names are renamed only on a clash inside their own module, and an importer binding two
+  modules' same-named functions imports one under an alias.
 - **D13** changes how every Python program runs. The runners and goldens change in the same slice.
 - **The LSP reader thread** is the CLI's first `std::thread`. The POSIX CI leg must link it (CMake `Threads`).

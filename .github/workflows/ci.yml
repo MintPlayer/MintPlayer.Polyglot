@@ -173,7 +173,8 @@ jobs:
   # P42 slice 8 (T8.3, D17): the scale guard, BLOCKING. One job per target on the build artifact, in parallel with the
   # legs. Each generates the T8.1 fixture (an ACadSharp-shaped library) at 400 and 800 modules, one top and 50 tops,
   # and builds it with the Release CLI: the one-top fixture cold, unchanged and with one file touched, the 50-top
-  # fixture cold. It fails when an 800-module cold build takes more than 60 s or cold(800)/cold(400) exceeds 2.3
+  # fixture cold. It fails when an 800-module cold build takes more than 60 s (30 s with 50 tops, which compile
+  # together since P43 slice 14) or cold(800)/cold(400) exceeds 2.3
   # (tests/scale/run-scale.ps1). Issue #83's acceptance is <= 30 s per target; the table in the log shows it.
   scale:
     needs: build
