@@ -285,8 +285,11 @@ try {
                   'fn main() {' + $nl + '  print(base())' + $nl + '}' + $nl
         Set-Content -Path (Join-Path $tmp "lib.pg") -Value $libSrc -NoNewline
         Set-Content -Path (Join-Path $tmp "app.pg") -Value $appSrc -NoNewline
-        $libUri = ([System.Uri](Join-Path $tmp "lib.pg")).AbsoluteUri
-        $appUri = ([System.Uri](Join-Path $tmp "app.pg")).AbsoluteUri
+        # UriKind.Absolute: PowerShell's [Uri] cast parses a Unix path ('/tmp/…') as a RELATIVE uri, whose
+        # .AbsoluteUri throws — and PowerShell turns a getter's exception into $null, so the server got an empty uri.
+        $libUri = [System.Uri]::new((Join-Path $tmp "lib.pg"), [System.UriKind]::Absolute).AbsoluteUri
+        $appUri = [System.Uri]::new((Join-Path $tmp "app.pg"), [System.UriKind]::Absolute).AbsoluteUri
+        if (-not $libUri.StartsWith("file:") -or -not $appUri.StartsWith("file:")) { throw "bad file uris: '$libUri' '$appUri'" }
         Send-Message $stdin @{
             jsonrpc = "2.0"; method = "textDocument/didOpen"
             params = @{ textDocument = @{ uri = $appUri; languageId = "polyglot"; version = 1; text = $appSrc } }
