@@ -1613,6 +1613,9 @@ std::string FnDeclCtx::get(const std::string& path) const {
     // directories' copies can be loaded into one process, so a one-global-namespace target guards it as it
     // guards a prelude fn (identical bytes, so whichever copy loads first is the same function).
     if (path == "decl.isStd")       return ir::isStdOrigin(f_.originModule) ? "true" : "false";
+    // P44 D14 (#103): a compiler-synthesized helper outside the module's API (a `Meta` setter's unwrap). How a plugin
+    // spells that is its manifest's `modulePrivate` key: "fact" plugins read this path (load-time checked).
+    if (path == "decl.isModulePrivate") return f_.modulePrivate ? "true" : "false";
     if (path == "decl.isAsync")     return f_.isAsync ? "true" : "false";
     if (path == "decl.isIterator")  return f_.isIterator ? "true" : "false";
     if (path == "decl.exprBodied")  return f_.exprBodied ? "true" : "false";

@@ -457,7 +457,10 @@ protected:
         OriginScope(EmitterBase& em, const SourcePos& p)
             : e(em), savedPos(em.curPos_), savedValid(em.posValid_) {
             e.curPos_ = p;
-            e.posValid_ = p.fileId > 0;
+            // P44 D13 (#103): line 0 is a synthesized position (ast.hpp) — a compiler-written declaration shared by many
+            // `.pg` lines (a Meta setter's unwrap helper) has no one origin, so its output is hidden, as a prelude's
+            // is. Never `#line 0` (C# CS1576).
+            e.posValid_ = p.fileId > 0 && p.line > 0;
         }
         ~OriginScope() { e.curPos_ = savedPos; e.posValid_ = savedValid; }
     };

@@ -289,6 +289,140 @@ void b1WidenComparedReads() {
           "P44 #104: 'widenComparedRead' round-trips through backendSpecToJson");
 }
 
+// ---- PR C (#103, D11–D15): one checked-unwrap helper per (module, V, case, strictness) ----------------------------
+std::string diagText(const EmitResult& r) {
+    std::string s;
+    for (const auto& d : r.diagnostics) s += "; " + d.message;
+    return s;
+}
+std::size_t occurrences(const std::string& s, const std::string& needle) {
+    std::size_t n = 0;
+    for (std::size_t i = s.find(needle); i != std::string::npos; i = s.find(needle, i + 1)) ++n;
+    return n;
+}
+// Does an import line of `code` (TS `import …`, Python `from … import …`) name `name`?
+bool importLineNames(const std::string& code, const std::string& name) {
+    std::size_t start = 0;
+    while (start < code.size()) {
+        std::size_t end = code.find('\n', start);
+        if (end == std::string::npos) end = code.size();
+        const std::string line = code.substr(start, end - start);
+        if ((line.rfind("import ", 0) == 0 || line.rfind("from ", 0) == 0) && line.find(name) != std::string::npos)
+            return true;
+        start = end + 1;
+    }
+    return false;
+}
+std::string pluginManifest(const char* target) {
+    std::string m;
+    cli::readFile(cli::executablePath().parent_path() / "plugins" / target / "polyglot-plugin.json", m);
+    return m;
+}
+std::string replacedOnce(std::string s, const std::string& from, const std::string& to, bool& found) {
+    const std::size_t at = s.find(from);
+    found = at != std::string::npos;
+    if (found) s.replace(at, from.size(), to);
+    return s;
+}
+
+void c1MetaSetterHelpers() {
+    // Every fit (meta_members_* covers the runtime): two strict i32 members and an enum share `Int`; a strict f64; a
+    // nullable exact case; a nullable and a strict base-class case. Two `Meta` calls over one table.
+    const std::string src =
+        "import { List } from \"std.collections\"\n"
+        "attribute Code(n: i32)\n"
+        "enum Weight { Thin = 13, Thick = 50 }\n"
+        "abstract class CadObject {\n  var handle: i32 = 0\n}\n"
+        "class Layer : CadObject {\n  var name: string = \"0\"\n}\n"
+        "union DxfValue {\n  Int(n: i32),\n  Real(f: f64),\n  Text(s: string?),\n  Obj(o: CadObject?),\n  Ref(r: CadObject)\n}\n"
+        "class Line : CadObject {\n"
+        "  [Code(70)] var flags: i32 = 0\n"
+        "  [Code(71)] var more: i32 = 0\n"
+        "  [Code(370)] var weight: Weight = Weight.Thin\n"
+        "  [Code(39)] var thickness: f64 = 0.0\n"
+        "  [Code(1)] var label: string? = null\n"
+        "  [Code(8)] var layer: Layer? = null\n"
+        "  [Code(6)] var style: Layer = Layer()\n"
+        "}\n"
+        "fn count(): i32 => Meta.members<Line, Code, DxfValue>().count\n"
+        "fn again(): i32 => Meta.members<Line, Code, DxfValue>().count\n";
+    const char* helpers[] = {"_pg_asInt(", "_pg_asReal(", "_pg_asNText(", "_pg_asNObj(", "_pg_asRef("};
+
+    EmitResult ts = compile(src, findTarget("typescript"));
+    check(ts.ok, "P44 #103: the helper table compiles on TS" + diagText(ts));
+    for (const char* h : helpers)
+        check(occurrences(ts.code, std::string("function ") + h) == 1,
+              std::string("P44 #103 (D11): TS declares ") + h + "…) once for the module, whatever uses it" + "\n" + ts.code);
+    check(!has(ts.code, "export function _pg_as"), "P44 #103 (D14): a helper is not exported on TS");
+    check(has(ts.code, "_pg_asInt(_pg_v, \"Line.flags\")") && has(ts.code, "_pg_asInt(_pg_v, \"Line.more\")") &&
+              has(ts.code, "_pg_asNText(_pg_v, \"Line.label\")") && has(ts.code, "_pg_asRef(_pg_v, \"Line.style\")"),
+          "P44 #103 (D11): each setter calls its case's helper with its own \"Owner.member\"");
+    check(has(ts.code, "\": the value is not a DxfValue.Int\"") && !has(ts.code, "\"Line.flags: the value is not"),
+          "P44 #103 (D11): the case message is the helper's, completed by the setter's \"Owner.member\"");
+    check(has(ts.code, "\"Line.style: the DxfValue.Ref payload is not a Layer\"") &&
+              has(ts.code, "\"Line.layer: the DxfValue.Obj payload is not a Layer\""),
+          "P44 #103 (D11): a base-class case keeps its downcast and its own message in the setter");
+
+    EmitResult cs = compile(src, findTarget("csharp"));
+    check(cs.ok && has(cs.code, "internal static int _pg_asInt(") && !has(cs.code, "public static int _pg_asInt("),
+          "P44 #103 (D14): C# declares a helper `internal` (a module's classes are siblings)" + diagText(cs));
+    EmitResult py = compile(src, findTarget("python"));
+    check(py.ok && occurrences(py.code, "def _pg_asInt(") == 1 && occurrences(py.code, "def _pg_asNObj(") == 1,
+          "P44 #103 (D14): Python declares each helper once, private by its leading underscore" + diagText(py));
+    EmitResult php = compile(src, findTarget("php"));
+    check(php.ok && occurrences(php.code, "function _pg_asInt(") == 1 && occurrences(php.code, "function _pg_asRef(") == 1,
+          "P44 #103 (D14): PHP declares each helper once (public static: no narrower visibility reaches a sibling "
+          "class)" + diagText(php));
+
+    // Two modules each need the helper of one (union, case): each declares its own, a bare import of the other makes
+    // the other's visible, and still each setter binds its own module's (D11); no import names a helper (D14); the
+    // library's text is the same via the root and alone (R1).
+    const std::string lib =
+        "import { List } from \"std.collections\"\n"
+        "attribute Code(n: i32)\n"
+        "union Val {\n  Num(n: i32)\n}\n"
+        "class Arc {\n  [Code(1)] var a: i32 = 0\n}\n"
+        "fn arcCount(): i32 => Meta.members<Arc, Code, Val>().count\n";
+    const std::string root =
+        "import { List } from \"std.collections\"\nimport \"./lib\"\n"
+        "class Box {\n  [Code(2)] var b: i32 = 0\n}\n"
+        "fn main() {\n  print(arcCount() + Meta.members<Box, Code, Val>().count)\n}\n";
+    MapModuleResolver res({{"./lib", lib}});
+    for (const char* t : {"csharp", "typescript", "python", "php"}) {
+        const std::string tn = t;
+        EmitResult r = compile(root, findTarget(t), &res, LibConfig{{"io"}}, "root.pg");
+        const std::string viaRoot = moduleCode(r, "lib");
+        check(r.ok && has(r.code, "_pg_asNum(") && has(viaRoot, "_pg_asNum("),
+              "P44 #103 (D11): two modules sharing a union each get the helper they use on " + tn + diagText(r));
+        check(!importLineNames(r.code, "_pg_as"), "P44 #103 (D14): no import line names a helper on " + tn + "\n" + r.code);
+        if (tn == "csharp") continue;
+        EmitResult alone = compile(lib, findTarget(t), &res, LibConfig{{"io"}}, "./lib");
+        check(alone.ok && viaRoot == alone.code,
+              "P44 #103 (R1): lib's helpers make its text the same via the root and alone on " + tn + diagText(alone));
+    }
+
+    // D14: the manifest key — one of three values, round-tripped, required of a plugin, and "fact" must be read.
+    const char* base = R"({"name":"x","assignmentOrder":"targetFirst","modulePrivate":)";
+    check(loadBackendSpec(std::string(base) + R"("fact"})").ok && loadBackendSpec(std::string(base) + R"("public"})").ok &&
+              !loadBackendSpec(std::string(base) + R"("private"})").ok,
+          "P44 #103 (D14): 'modulePrivate' is \"fact\", \"underscore\" or \"public\"");
+    SpecLoadResult spec = loadBackendSpec(std::string(base) + R"("underscore"})");
+    check(spec.ok && loadBackendSpec(backendSpecToJson(spec.spec)).spec.modulePrivate == "underscore",
+          "P44 #103 (D14): 'modulePrivate' round-trips through backendSpecToJson");
+    const std::string tsManifest = pluginManifest("typescript");
+    std::string err;
+    check(validateBackend(tsManifest, err), "P44 #103 (D14): the in-box TS manifest validates: " + err);
+    bool f1 = false, f2 = false;
+    err.clear();
+    check(!validateBackend(replacedOnce(tsManifest, "\"modulePrivate\": \"fact\",", "", f1), err) && f1 &&
+              has(err, "spec.modulePrivate is missing"),
+          "P44 #103 (D14): a plugin without 'modulePrivate' is refused at load: " + err);
+    err.clear();
+    check(!validateBackend(replacedOnce(tsManifest, "\"decl.isModulePrivate\"", "\"decl.isPrelude\"", f2), err) && f2 &&
+              has(err, "no rule reads 'decl.isModulePrivate'"),
+          "P44 #103 (D14): \"fact\" with no rule reading the fact is refused at load: " + err);
+}
+
 } // namespace
 
 void run_p44() {
@@ -306,4 +440,6 @@ void run_p44() {
     a6UnqueriedAttributeImports();
     // ---- #104 (folded into PR A, #109): compared reads the TS checker must not narrow across a call (D8) ----------
     b1WidenComparedReads();
+    // ---- PR C (#103): a `Meta` setter calls one module-private unwrap helper per union case (D11–D15) -------------
+    c1MetaSetterHelpers();
 }

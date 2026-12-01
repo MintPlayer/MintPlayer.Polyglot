@@ -227,6 +227,13 @@ struct BackendSpec {
     // read, or a variable some lambda assigns, directly or through its receiver; and only when its printed text is a
     // reference (no call).
     std::string widenComparedRead;
+    // P44 D14 (#103): how the target keeps a compiler-synthesized helper (a `Meta` setter's unwrap,
+    // `decl.isModulePrivate`) out of its module's API. Required of every plugin (backend.cpp, anti-silent-drop):
+    //   "fact"       — the rules read `decl.isModulePrivate` (load-time checked): TS drops `export`, C# `internal`;
+    //   "underscore" — the target's privacy is the leading `_` the helper's name already has (Python);
+    //   "public"     — no visibility hides a member from the API while the module's other classes still call it, so
+    //                  it stays public under its reserved `_pg_` name (PHP: a module's classes are siblings).
+    std::string modulePrivate;
     // P40 review r4 item 17: the target has a native `t ??= v` (store only when `t` is null). Off (Python), lowering
     // expands it to `if t == null { t = v }`, the target's receiver and indices evaluated once.
     bool nativeCoalesceAssign = false;

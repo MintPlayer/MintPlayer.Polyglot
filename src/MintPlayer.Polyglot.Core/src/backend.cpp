@@ -258,6 +258,21 @@ void collectOptionRefs(const engine::Rule& r, std::vector<std::string>& out) {
     for (const auto& e : r.elseBody) collectOptionRefs(e, out);
 }
 
+// P44 D14 (#103): does a rule tree read `path` (a `{"get":…}`, or an `eq`/`has` test)? A plugin declaring
+// `"modulePrivate": "fact"` must read `decl.isModulePrivate` somewhere, or its helpers would print as public API.
+bool readsPath(const engine::Test& t, const std::string& path) {
+    if ((t.kind == engine::Test::Kind::Eq || t.kind == engine::Test::Kind::Has) && t.path == path) return true;
+    for (const auto& s : t.subs) if (readsPath(s, path)) return true;
+    return false;
+}
+bool readsPath(const engine::Rule& r, const std::string& path) {
+    if (r.kind == engine::Rule::Kind::Get && r.s == path) return true;
+    for (const auto& p : r.parts) if (readsPath(p, path)) return true;
+    for (const auto& arm : r.arms) if (readsPath(arm.first, path) || readsPath(arm.second, path)) return true;
+    for (const auto& e : r.elseBody) if (readsPath(e, path)) return true;
+    return false;
+}
+
 // P40 B1: parse + validate the manifest `options` block. Each entry is an object with only the known keys;
 // `default` is a string, `pattern` a compilable ECMAScript regex the default itself must match, `scope` is
 // absent or "closure", `reserve` a bool. A malformed block fails the load (never a silently ignored key).
@@ -607,6 +622,24 @@ std::unique_ptr<LoadedBackend> buildBackend(const std::string& artifactJson, std
                     "' ({\"template\": \"…$x…\", \"requires\": [prelude, …]}; P42 R7)";
             return nullptr;
         }
+
+    // P44 D14 (#103): a compiler-synthesized helper (a `Meta` setter's unwrap) is not part of a module's API, so every
+    // plugin says how it keeps it out; "fact" is only true when some rule reads the fact. Without either, the helper
+    // would print as an export: a silent drop of the declaration's one property.
+    if (spec.spec.modulePrivate.empty()) {
+        error = "plugin '" + name + "': spec.modulePrivate is missing — say how a compiler-synthesized helper stays "
+                "out of the module's API: \"fact\" (the rules read decl.isModulePrivate), \"underscore\" (the target's "
+                "convention is the leading '_' the name has) or \"public\" (no such visibility; P44 D14)";
+        return nullptr;
+    }
+    if (spec.spec.modulePrivate == "fact") {
+        bool reads = false;
+        for (const auto& kv : rules) reads = reads || readsPath(kv.second, "decl.isModulePrivate");
+        if (!reads) {
+            error = "plugin '" + name + "': spec.modulePrivate is \"fact\", but no rule reads 'decl.isModulePrivate'";
+            return nullptr;
+        }
+    }
 
     // P40 B1: the target options this plugin accepts, and every `option.<name>` its rules read must be one of
     // them (an undeclared reference would read "" forever — the anti-silent-drop contract, applied to options).

@@ -162,6 +162,7 @@
     "unboundImports": ["union", "unionCase"],
     "nativeCoalesceAssign": false,
     "assignmentOrder": "valueFirst",
+    "modulePrivate": "underscore",
     "identifiers": {
       "keywords": [
         "False",

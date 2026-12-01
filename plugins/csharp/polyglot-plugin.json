@@ -158,6 +158,7 @@
     "nativeCompoundAssign": true,
     "nativeCoalesceAssign": true,
     "assignmentOrder": "targetFirst",
+    "modulePrivate": "fact",
     "exprStmt": { "discardPrefix": "_ = " },
     "literals": {
       "string": {
@@ -3431,7 +3432,8 @@
       "tmpl": [
         {
           "case": {
-            "when": [[{ "eq": ["decl.isPrelude", "true"] }, "internal static "]],
+            "when": [[{ "eq": ["decl.isPrelude", "true"] }, "internal static "],
+                     [{ "eq": ["decl.isModulePrivate", "true"] }, "internal static "]],
             "else": "public static "
           }
         },

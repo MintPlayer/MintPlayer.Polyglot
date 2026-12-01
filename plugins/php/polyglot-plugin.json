@@ -62,6 +62,7 @@
     "moduleLayout": {"classSuffix": "Module", "separator": "\\", "qualifiedPrefix": "\\", "rootOption": "namespace", "caseInsensitive": true, "identifierCharacters": "bytes", "preludeClass": "", "namespaceMembers": ["record", "class", "interface", "enum"]},
     "nativeCoalesceAssign": true,
     "assignmentOrder": "valueFirst",
+    "modulePrivate": "public",
     "literals": {
       "string": {
         "quote": "\"",

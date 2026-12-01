@@ -1,0 +1,42 @@
+// P44 (issue #103): see vals.pg. The entry's own table needs the same two helpers as vals' table; vals is imported
+// bare, so its helpers are visible here too, and the entry's setters must call the entry's own.
+import "std.io"
+import { List } from "std.collections"
+import "./vals"
+
+class Box {
+  [Code(3)] var b: i32 = 0
+  [Code(4)] var note: string? = null
+}
+
+fn setBox(box: Box, i: i32, v: V): string {
+  let table = Meta.members<Box, Code, V>()
+  var result = "no setter"
+  let s = table[i].set
+  if s != null {
+    try {
+      s(box, v)
+      result = "ok"
+    } catch (e: Error) {
+      result = e.message
+    }
+  }
+  return result
+}
+
+fn main() {
+  let arc = Arc()
+  print(setArc(arc, 0, Int(5)))         // ok
+  print(arc.a)                          // 5
+  print(setArc(arc, 0, Text("no")))     // Arc.a: the value is not a V.Int
+  print(setArc(arc, 1, Text(null)))     // ok
+  print(arc.label == null)              // true
+  print(setArc(arc, 1, Int(3)))         // Arc.label: the value is not a V.Text
+  let box = Box()
+  print(setBox(box, 0, Int(7)))         // ok
+  print(box.b)                          // 7
+  print(setBox(box, 0, Text("x")))      // Box.b: the value is not a V.Int
+  print(setBox(box, 1, Text("hi")))     // ok
+  print(box.note ?? "null")             // hi
+  print(setBox(box, 1, Int(1)))         // Box.note: the value is not a V.Text
+}

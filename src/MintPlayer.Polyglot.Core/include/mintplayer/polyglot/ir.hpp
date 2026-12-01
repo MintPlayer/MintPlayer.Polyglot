@@ -610,6 +610,9 @@ struct Function {
     bool exprBodied = false; // `=> expr` vs block (extensions; regular fns always use a block today)
     ExprPtr exprBody;        // exprBodied
     std::string originModule; // module linking (§4.5): "" = entry-own, a canonical path = imported user module, "<prelude>" = std/core/lib
+    // P44 D14 (#103): a compiler-synthesized helper outside the module's API (FunctionDecl::modulePrivate). Templates
+    // read it as `decl.isModulePrivate`; no importer names it (allNamesByCanon).
+    bool modulePrivate = false;
     // Top-level module globals this function's body references (unshadowed), in first-use order. A
     // target-neutral fact computed at lowering; consumed only where module globals aren't visible in
     // function scope (PHP emits `global $x;`). Empty / ignored on C#/TS/Python.

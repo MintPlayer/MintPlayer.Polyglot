@@ -203,6 +203,7 @@ pass on comes from `spec` properties instead:
 | `nativeCompoundAssign` | `false` | a native `a op= b` on a built-in scalar slot means exactly `a = a op b` as the `Binary` rule renders it — same §3.C wrap, integer division and concatenation (C#, whose compound narrows back implicitly). Off, lowering expands each compound to `a = a op b`, evaluating the target's receiver and indices once (impure ones go to a temp), so the `Binary` rule's masking applies; the emitter folds it back to `a op= b` only where the rule rendered the plain infix `a op b` |
 | `operandSnapshot` | `""` | non-empty = the target reads a VARIABLE operand of a native binary operator (and the slot of a native compound) only when the operator executes, after its right operand ran (PHP). When a right operand may have side effects, lowering marks such a left operand and the emitter wraps it in this template — `{tmp}` a fresh temp, `{0}` the operand text (PHP: `(${tmp} = {0})`) — and an impure compound is never folded back to `op=`. Must spell both placeholders (review r4) |
 | `widenComparedRead` | `""` | non-empty = the target's type checker narrows a read compared with a literal or `null` and keeps that narrowing across a call that may change the read (tsc: `c.code === 100`, a call, then `c.code === 200` is TS2367). The language narrows no such read (SPEC §4), so the emitter spells it through this template, which must not narrow: `{0}` is the read's text, `{type}` its declared type (TS: `({0} as {type})`). It applies to an `==`/`!=` operand compared with a literal or `null` that reads a location a call can change: a `var` field, a static `var`, a computed property, an element, a std-bound read, or a variable some lambda assigns, directly or through its receiver. It applies only when the operand prints as a reference, so a call's result is never wrapped. A `let` or record field of a stable receiver, a static `let`, and a local or parameter no lambda assigns stay plain. Must spell both placeholders (P44 D8, #104) |
+| `modulePrivate` | **required** | how the target keeps a compiler-synthesized function (`decl.isModulePrivate`: a `Meta` setter's unwrap helper) out of its module's API: `"fact"` (a rule reads the fact; checked at load), `"underscore"` (the name's leading `_` is the target's convention) or `"public"` (no such visibility; it stays public under its reserved `_pg_` name). A missing key is a load error (P44 D14, #103) |
 
 Capabilities also serve the **anti-silent-drop coverage contract** enforced at load time: every IR
 construct the compiler can produce must have a rule, *or* the plugin must declare its stance via the
@@ -604,6 +605,19 @@ files that use it import it through `module.imports` like a user module. Its dec
 prelude (`decl.isPrelude` is `"false"`, so TS exports them). A function context also exposes
 **`decl.isStd`**: two output directories each hold a copy, and both can be loaded into one process, so
 PHP guards a std function with `function_exists` exactly as it guards a prelude one.
+
+A function context also exposes **`decl.isModulePrivate`** (P44, #103). It is `"true"` for a function the
+compiler wrote into one module: today, the checked-unwrap helper a `Meta` setter calls (`_pg_asInt`, `_pg_asNText`,
+one per union case and module). Such a function is not part of the module's API: no import names it, and the
+plugin prints it outside the module's exports. How it does that is the required spec key **`modulePrivate`**:
+- `"fact"`: the rules read `decl.isModulePrivate`, which the loader checks. TS drops `export`; C# prints
+  `internal static`, because `private` would not reach the module's other classes.
+- `"underscore"`: the target's convention is the leading `_` the name already has (Python).
+- `"public"`: the target has no visibility that hides a member from the API and still lets the module's other
+  classes call it, so the helper stays public under its reserved `_pg_` name (PHP).
+
+A helper's position is synthesized (line 0), so its lines carry no origin: they are hidden from coverage, as a
+prelude's are.
 
 ## 5. Validation and refusals
 

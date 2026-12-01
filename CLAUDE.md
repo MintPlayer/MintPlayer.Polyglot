@@ -206,14 +206,16 @@ emission. Python output is now a package (run with `python -m`).
 
 **P44** (issues #101–#104 and #106–#108, which came from Mercator's DWG/DXF library on 0.10.9;
 `docs/prd/issue-101-108-batch/`) ships as two PRs:
-- **A = PR #109** (branch `issue-101-108-batch`): #108, #106, #107, #101, #102 and #104 (PR B was folded in).
-- **C:** #103 (per-case Meta setter helpers, which needs a compiler-synthesized module-private declaration), after A
-  merges. The maintainer chose to build it after spike S4.
+- **A = PR #109**: #108, #106, #107, #101, #102 and #104 (PR B was folded in). Merged as `642d7d6` → v0.10.10.
+- **C** (branch `issue-103-meta-setters`): #103. Each `Meta` setter calls one checked-unwrap helper per union case,
+  which sema synthesizes in the calling module. This needed the compiler-synthesized, module-private function:
+  `FunctionDecl::{synthesized, modulePrivate}`, `decl.isModulePrivate`, the required manifest key `modulePrivate`,
+  and a line-0 identity that has no origin.
 
 #104 adds a manifest key, `widenComparedRead`. TS writes a compared read that a call can change as
 `(c.code as number)`, because the language never narrows such a read and tsc did.
 
-**Next step:** P44 (#109 to merge, then PR C), issue #74, P23 verification, or the P22 tail.
+**Next step:** P44 PR C (#103) to merge, issue #74, P23 verification, or the P22 tail.
 
 To verify a build: `pwsh scripts/build-and-test.ps1` (build → unit tests → differential C#/TS/Python
 conformance), or the **`/build-and-test`** skill.
