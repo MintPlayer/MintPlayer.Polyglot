@@ -63,8 +63,12 @@ rejects. What can remain is `.pg` text inside unit tests, which only check emitt
 - `Set<i53>` and `Set<string>` are used only through `add`/`has`.
 - A name heuristic over the loops found no `string` or `Bytes` iteration; the iterables are lists (`codes`, `lines`,
   `extendedData`, `…Templates`).
-- **Expected Mercator sites: none**, for both rules. The exact list comes from running PR A's CI-built CLI as
-  `polyglot check` over Mercator's pgconfig, without writing into Spark. The PR description records the result.
+- **Expected Mercator sites: none**, for both rules.
+- **Measured, 2026-12-01: none.** PR A's CI-built Linux CLI, run as a bare `polyglot build` under WSL over a
+  `git archive` copy of `Mercator.Cad` at Spark `339faada3`, builds with 0 errors in 1.7 s.
+  - Its TS differs from Mercator's current output only by parenthesized cast operands, in 18 files.
+  - That includes latent #108 sites in the std byte encoders (`(0xC0 | c >> 6) & 0xff`), which the encoders' value
+    ranges had kept correct.
 
 ## S3 — the #104 spelling and its noise (PR B)
 
@@ -144,4 +148,52 @@ None of them uses `switch` on a member, or puts the literal on the left.
 
 ## S4 — option 2's fit and size for #103 (PR C gate)
 
-*Pending.*
+**Done, 2026-12-01.**
+
+**(a) Size.** The input is `io/dxf/dxfmaps.ts` as PR A's CI-built CLI emits it from Mercator's committed sources (Spark
+`339faada3`, 1471 setters). `spikes/s4/s4.js` rewrites it into each option's shape and minifies it with esbuild
+(`transformSync`, `loader: "ts"`, `minify`, no bundling). It reports the raw, minified and gzip -9 bytes. Setters of a
+shape the script does not know stay as they are, so every saving is a lower bound.
+
+| Variant | Raw | Minified | Saved (minified) | Gzipped | Saved (gzipped) | Setters rewritten |
+|---|---|---|---|---|---|---|
+| as emitted (0.10.10) | 972,802 | 438,062 | — | 20,431 | — | — |
+| option 1: a generic `metaUnwrap` | 891,675 | 394,378 | 10.0 % | 20,227 | 1.0 % | 1215 (strict only; nullable stays inline) |
+| **option 2: per-case helpers** | 532,247 | **232,232** | **47.0 %** | 17,693 | 13.4 % | 1469 of 1471 (1215 strict, 88 nullable, 166 downcast) |
+| option 3: cosmetics only | 876,546 | 438,062 | 0.0 % | 20,432 | 0.0 % | — (esbuild already drops the dead `throw` and the indent) |
+
+- The option-2 file passes strict `tsc` in place of the original, in a copy of the generated tree, as the original
+  does.
+- Its helper builds the message suffix (`": the value is not a DxfValue.<Case>"`), so a call site passes only
+  `"<Owner>.<member>"`.
+- Gzip already flattens the repetition (20 KB for 438 KB), which is why D9 gates on the minified size.
+
+**Verdict on size: passes** (47.0 % ≥ ~40 %).
+
+**(b) Fit and cost.** `metaEntry` (sema.cpp:4684–4750) builds the setter as an ordinary expression, which is then
+checked. Option 2 needs:
+1. **Sema synthesis.** For each (V, case, strict or nullable) a Meta call needs, a module-level function in the
+   **calling** module (R1-safe: it depends only on that module's own Meta calls).
+   - Name: `_pg_…`. That prefix is reserved for user code (P40 B3), so it cannot clash.
+   - The function must be checked after the pass that synthesizes it, because the unit's function list cannot grow
+     while sema walks it.
+   - Its position is the Meta call's, for diagnostics and origin info.
+2. **A module-private declaration fact.** None exists. TS drops `export` only for prelude declarations
+   (`isPrelude`, plugins/typescript/polyglot-plugin.json:3330/3434), and C# prints the module class's `access`. Every
+   plugin has to spell "not part of the module's API":
+   - TS: no `export`;
+   - C#/PHP: `private static`;
+   - Python: a leading `_`, which it already has.
+   - The anti-silent-drop contract makes every plugin declare it.
+3. **Imports.** Leave the helper out of `allNamesByCanon`, so a bare import never names it.
+4. **LSP.** Symbols, completion and go-to-definition skip synthesized declarations.
+5. **Tests.**
+   - The P42 Meta goldens (tests_p42_meta.cpp) change on all four targets.
+   - A unit test pins that the helpers are private and R1-stable.
+   - A conformance program pins the values and the unchanged error messages.
+
+Estimate: **M–L**, as PLAN C1 already said. Each piece is small. Items 2–4, though, add a language-wide capability, the
+compiler-synthesized module-private declaration, which only #103 needs today.
+
+**Verdict:** the size criterion passes and the cost criterion (≤ M) is borderline, so the go/no-go goes to the
+maintainer (D9).
