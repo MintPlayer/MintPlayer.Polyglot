@@ -63,6 +63,7 @@ namespace fs = std::filesystem;
 // unqualified names below keep the call sites unchanged.
 using cli::PgConfig;
 using cli::loadPgConfig;
+using cli::sourceRootOf; // P44 D6: the namespace root (the pgconfig's folder or its `sourceRoot`)
 using cli::loadPluginFile;
 using cli::pluginCacheDir;
 using cli::readFile;
@@ -480,15 +481,6 @@ std::string sinkPut(cli::OutputSink& sink, const fs::path& out, const std::strin
 // directories correctly (P30 slice 8); under origin info it carries the canonical output directory of
 // every file, so origin paths are emitted relative to it (P40 B7). Otherwise it's the caller's lib.
 // P40 B1: it always carries the per-file target-options lookup (project / include rule / --target-option).
-// P43 D18: the directory a module's C#/PHP namespace is relative to — the pgconfig's, canonicalised like the module
-// origins (weakly_canonical), so the Core's lexical comparison is exact. No pgconfig: "" (the entry's directory).
-std::string sourceRootOf(const PgConfig& pc) {
-    if (!pc.found) return {};
-    std::error_code ec;
-    const fs::path canon = fs::weakly_canonical(fs::absolute(pc.dir, ec), ec);
-    return (ec ? fs::absolute(pc.dir) : canon).string();
-}
-
 LibConfig libForTarget(const LibConfig& lib, const BackendHandle& target, const PgConfig& pc,
                        bool flagRouted, const fs::path& input, const fs::path& fallbackDir,
                        const cli::TargetOptionsByTarget& optionFlags) {

@@ -3854,7 +3854,7 @@ private:
                 } else {
                     TypeRef iter = s.value ? checkExpr(*s.value) : tUnknown();
                     elem = elementType(iter);
-                    refuseNonIterableExtern(iter, s.value ? s.value->pos : s.pos);
+                    refuseNonIterable(iter, s.value ? s.value->pos : s.pos);
                 }
                 std::unordered_set<std::string> assigned; // P40 D14: see While
                 collectAssigned(s.thenBody, false, false, assigned);
@@ -3906,28 +3906,41 @@ private:
             case StmtKind::Break: case StmtKind::Continue: break;
         }
     }
-    // P40 B4: an extern (native-bound) class is `for`-iterable only as List/Array/Iterable or through an
-    // indexer; anything else (a `Map`) would iterate whatever the native type happens to yield — keys on
-    // TS/Python, pairs on C#, values on PHP — so it is refused, pointing at a snapshot member when one exists.
-    void refuseNonIterableExtern(const TypeRef& t, SourcePos pos) {
-        if (t.kind != TypeRef::Kind::Named || t.nullable || isBuiltinType(t.name) || !externClassNames_.count(t.name))
-            return;
-        if (t.name == "List" || t.name == "Array" || t.name == "Iterable") return;
-        auto it = types_.find(t.name);
-        if (it == types_.end()) return;
-        std::vector<std::string> snaps;
-        for (const auto& m : it->second.members) {
-            if (m.kind == MemberKind::Operator && m.name == "get") return;
-            if (m.kind == MemberKind::Method && !m.isStatic && m.params.empty() && m.type.kind == TypeRef::Kind::Named &&
-                m.type.name == "List")
-                snaps.push_back(m.name);
+    // P44 D4 (issue #107) — `for` iterates only what every target iterates natively: a range (checked above), a `List`,
+    // an array, an `Iterable`, or an extern (native-bound) class with an indexer, the binding's promise that its native
+    // type iterates its elements (std's only one, `Bytes`, is `byte[]`, `Uint8Array`, `bytearray` and an `\ArrayObject`
+    // of ints: all four iterate it). Everything else used to pass with an unknown element type and emit a native loop
+    // the targets disagree on: a `Set`, `Queue` or class fails on C# (CS1579) and TS (TS2488); a `Map` iterates keys on
+    // TS/Python, pairs on C#, values on PHP (P40 B4, which refused externs only); a `string` iterates UTF-16 units on
+    // C#, code points on TS/Python and nothing on PHP. So the rule is positive, with a hint where there is a portable
+    // path: a zero-arg method returning a `List` (a snapshot: `.toList()`, `.keys()`), or a `string`'s index loop. An
+    // unknown type stays lenient (already reported). Nullability is not this rule's question, so a nullable `List` is
+    // judged like a `List`.
+    void refuseNonIterable(const TypeRef& t, SourcePos pos) {
+        if (t.kind == TypeRef::Kind::Named && t.name.empty()) return; // unknown: already reported
+        if (t.kind == TypeRef::Kind::Named) {
+            if (t.name == "List" || t.name == "Array" || t.name == "Iterable") return;
+            if (externClassNames_.count(t.name))
+                if (auto it = types_.find(t.name); it != types_.end())
+                    for (const auto& m : it->second.members)
+                        if (m.kind == MemberKind::Operator && m.name == "get") return;
         }
         std::string hint;
-        for (std::size_t i = 0; i < snaps.size(); ++i)
-            hint += (i == 0 ? "" : i + 1 == snaps.size() ? " or " : ", ") + std::string("'.") + snaps[i] + "()'";
-        diags_.error(pos, "'" + showTy(t) + "' is not iterable" +
-                              (hint.empty() ? std::string()
-                                            : "; iterate a snapshot instead: " + hint));
+        if (t.kind == TypeRef::Kind::Named && t.name == "string") {
+            hint = "; index it instead: 'for i in 0..s.len()' with 's.charAt(i)' or 's.codePointAt(i)', which count UTF-16 "
+                   "units on every target";
+        } else if (t.kind == TypeRef::Kind::Named) {
+            std::vector<std::string> snaps;
+            if (auto it = types_.find(t.name); it != types_.end())
+                for (const auto& m : it->second.members)
+                    if (m.kind == MemberKind::Method && !m.isStatic && m.params.empty() &&
+                        m.type.kind == TypeRef::Kind::Named && m.type.name == "List")
+                        snaps.push_back(m.name);
+            for (std::size_t i = 0; i < snaps.size(); ++i)
+                hint += (i == 0 ? "" : i + 1 == snaps.size() ? " or " : ", ") + std::string("'.") + snaps[i] + "()'";
+            if (!hint.empty()) hint = "; iterate a snapshot instead: " + hint;
+        }
+        diags_.error(pos, "'" + showTy(t) + "' is not iterable" + hint);
     }
     static bool isUnitT(const TypeRef& t) { return t.kind == TypeRef::Kind::Named && t.name == "unit" && !t.nullable; }
     // ---- P37 D: attributes (both tiers) + the Meta intrinsics -----------------------------------------
@@ -6952,8 +6965,15 @@ private:
         std::unordered_map<long long, std::string> coveredBy; // an enum value -> the first arm's case name
         TypeRef result = tUnknown();
         std::vector<ExprPtr*> armBodies; // P43 D1: the value arms, joined after the loop
+        // P44 D3 (#106): set once an unguarded arm matches every value (`_`, or an untyped plain binding — a typed one
+        // `d: Disk` is a type test). An arm after it can never run: C# rejects it (CS8510 in a switch expression,
+        // CS8120 in a statement), TS's if-chain silently skips it, and the statement switch's `default:` (D2) would
+        // run it on C# alone. So it is an error on every target.
+        bool everyValueMatched = false;
 
         for (auto& arm : e.arms) {
+            if (everyValueMatched)
+                diags_.error(arm.pattern.pos, "this arm can never match: an earlier arm matches every value");
             // P43 #95 (D7): a qualified arm (`Shape.Circle(r)`, `Color.Red`) names a case of the matched type; an
             // unqualified constructor arm names a case of the matched union. A case of another union used to slip
             // through and test the tag (a silent mismatch once cases are module-scoped and may share names).
@@ -7008,7 +7028,7 @@ private:
             if (arm.guard) continue;
             const Pattern& p = arm.pattern;
             switch (p.kind) {
-                case PatKind::Wildcard: catchAll = true; break;
+                case PatKind::Wildcard: catchAll = everyValueMatched = true; break;
                 case PatKind::Ctor: covered.insert(p.name); break;
                 case PatKind::Binding:
                     if (enumCases && isCaseOf(*enumCases, p.name)) {
@@ -7024,7 +7044,10 @@ private:
                         else coveredBy[v] = p.name;
                         covered.insert(p.name);
                     } else if (unionCases && isCaseOf(*unionCases, p.name)) covered.insert(p.name);
-                    else catchAll = true; // a plain variable binding matches anything
+                    else { // a plain variable binding matches anything (a typed one is a test; P44 D3 tells them apart)
+                        catchAll = true;
+                        if (!p.hasType) everyValueMatched = true;
+                    }
                     break;
                 case PatKind::Literal:
                     if (p.literal && p.literal->kind == ExprKind::BoolLit) (p.literal->boolVal ? coveredTrue : coveredFalse) = true;

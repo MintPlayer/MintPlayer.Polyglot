@@ -1406,6 +1406,10 @@ try {
     # compiled alone. One loop inside the smoke leg, typescript only (the numbering is target-independent IR).
     # Bounded: a module that does not compile on its own (it needs a flag the loop cannot infer, or lives in a
     # package subdirectory the whole-program build names differently) is counted as a skip, not a failure.
+    # The one documented R1 exception is attribute materialization (P43 D16 L3): a record is emitted iff some query of
+    # the build names it, and its importers' import lists follow (P44 D7, #102). So a program whose attribute is queried
+    # only from another module differs here by design. Keep such a query beside the attribute
+    # (meta_unqueried_attr/attrs.pg does).
     & {
         $progRoot = Join-Path $repo "tests/conformance/programs"
         $programs = @(Get-ChildItem $progRoot -Directory | Where-Object { Test-Path (Join-Path $_.FullName "entry.pg") })

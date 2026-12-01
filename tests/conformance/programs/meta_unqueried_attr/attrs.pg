@@ -1,0 +1,16 @@
+// P44 (issue #102): two Tier 2 attributes. Nothing queries `NeverQueried`, so it emits nothing (SPEC §9) and this
+// module never exports it. This module queries `Queried` itself, so it emits `Queried` whoever builds it: whether an
+// attribute record is emitted is a build-level fact (P43 D16 L3, the one exception to rule R1), and P41's
+// acceptance check compiles every non-entry module alone and compares it with the whole-program build.
+attribute Queried(n: i32)
+attribute NeverQueried(n: i32)
+
+union V {
+  Int(n: i32)
+}
+
+class Probe {
+  [Queried(0)] var p: i32 = 0
+}
+
+fn probeCount(): i32 => Meta.members<Probe, Queried, V>().count

@@ -247,6 +247,10 @@ struct PgConfig {
     // P43 D11: the folder (config-relative, `%(TargetLanguage)` allowed) holding the one copy of each std file and
     // of the C# shared prelude per target; empty = derived from the include rules (sharedDirFor).
     std::string sharedOutput;
+    // P44 D6 (issue #101): the folder (config-relative) that C#/PHP namespaces are relative to (P43 D18); empty = the
+    // pgconfig's own folder. A library that keeps its sources in `pg/` next to a csproj names `"sourceRoot": "pg"`, so
+    // `pg/io/dwg/reader.pg` is `<root>.Io.Dwg`, not `<root>.Pg.Io.Dwg`.
+    std::string sourceRoot;
     std::vector<std::string> errors;  // malformed-manifest diagnostics (a broken rule must not silently no-op)
     std::filesystem::path dir; // where the config was found (file: deps + the lockfile resolve against it)
 };
@@ -512,17 +516,21 @@ inline void validatePgConfigShape(const json::Value& v, std::vector<std::string>
             }
     };
     static const char* const kKeys[] = {"$schema", "root", "lib", "targets", "targetOptions", "originInfo",
-                                        "dependencies", "forbiddenIdentifiers", "include", "sharedOutput", "access"};
+                                        "dependencies", "forbiddenIdentifiers", "include", "sharedOutput", "sourceRoot",
+                                        "access"};
     for (const auto& [key, val] : v.members) {
         if (std::find_if(std::begin(kKeys), std::end(kKeys), [&](const char* k) { return key == k; }) == std::end(kKeys)) {
             errors.push_back("pgconfig.json: unknown key \"" + key + "\" (known keys: root, lib, targets, targetOptions, "
-                             "originInfo, dependencies, forbiddenIdentifiers, include, sharedOutput)");
+                             "originInfo, dependencies, forbiddenIdentifiers, include, sharedOutput, sourceRoot)");
             continue;
         }
         if (key == "root" && val.kind != K::String) errors.push_back("pgconfig.json: \"root\" must be a string");
         else if (key == "sharedOutput" && (val.kind != K::String || blank(val.asString())))
             errors.push_back("pgconfig.json: \"sharedOutput\" must be a non-empty folder, relative to the pgconfig.json "
                              "(%(TargetLanguage) may appear in it)");
+        else if (key == "sourceRoot" && (val.kind != K::String || blank(val.asString())))
+            errors.push_back("pgconfig.json: \"sourceRoot\" must be a non-empty folder, relative to the pgconfig.json "
+                             "(the folder C#/PHP namespaces are relative to)");
         else if (key == "lib" || key == "targets") {
             stringList(val, "\"" + key + "\"");
             // P40 review r3: `"targets": []` read as ABSENT for `build` (exit 64) but as a valid config for
@@ -601,6 +609,7 @@ inline PgConfig loadPgConfig(const std::filesystem::path& startDir) {
                                     "\"targetOptions\": { \"csharp\": { \"access\": \"" + v["access"].asString() + "\" } }");
             pc.originInfo = v["originInfo"].asBool(false); // P38/issue #69
             pc.sharedOutput = v["sharedOutput"].asString(); // P43 D11
+            pc.sourceRoot = v["sourceRoot"].asString();     // P44 D6
             for (const auto& e : v["targets"].items())
                 if (e.kind == json::Value::Kind::String) pc.targets.push_back(e.asString());
             for (const auto& kv : v["dependencies"].members)
@@ -834,6 +843,17 @@ inline bool routeSourceOutput(const PgConfig& pc, bool flagRouted, const std::fi
     out = fallbackDir / stem;
     out += ext;
     return true;
+}
+
+// P43 D18: the directory a module's C#/PHP namespace is relative to — the pgconfig's, or its `sourceRoot` folder
+// (P44 D6, issue #101, config-relative), canonicalised like the module origins (weakly_canonical), so the Core's
+// lexical comparison is exact. No pgconfig: "" (the entry's directory). Build, check and the LSP preview all read it here.
+inline std::string sourceRootOf(const PgConfig& pc) {
+    if (!pc.found) return {};
+    const std::filesystem::path base = pc.sourceRoot.empty() ? pc.dir : pc.dir / std::filesystem::path(pc.sourceRoot);
+    std::error_code ec;
+    const std::filesystem::path canon = std::filesystem::weakly_canonical(std::filesystem::absolute(base, ec), ec);
+    return (ec ? std::filesystem::absolute(base) : canon).string();
 }
 
 // P43 D11 (#90): the target's SHARED directory — where the one copy per build of each std file and of the C# shared

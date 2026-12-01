@@ -271,6 +271,12 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
         r.errors.push_back("backend spec: 'operandSnapshot' must spell both '{tmp}' (the temp) and '{0}' (the operand)");
         return r;
     }
+    r.spec.widenComparedRead = doc["widenComparedRead"].asString(); // P44 D8 (issue #104)
+    if (!r.spec.widenComparedRead.empty() && (r.spec.widenComparedRead.find("{0}") == std::string::npos ||
+                                              r.spec.widenComparedRead.find("{type}") == std::string::npos)) {
+        r.errors.push_back("backend spec: 'widenComparedRead' must spell both '{0}' (the read) and '{type}' (its declared type)");
+        return r;
+    }
     r.spec.nativeCoalesceAssign  = doc["nativeCoalesceAssign"].asBool(false);
     { // P40 review r5 item 23: required — a forgotten order would silently write a rebound slot (anti-silent-drop)
         const json::Value& ao = doc["assignmentOrder"];
@@ -706,6 +712,7 @@ std::string backendSpecToJson(const BackendSpec& spec) {
            std::string(",\"expressionOnlyLambdas\":") + (spec.expressionOnlyLambdas ? "true" : "false") +
            std::string(",\"nativeCompoundAssign\":") + (spec.nativeCompoundAssign ? "true" : "false") +
            (spec.operandSnapshot.empty() ? std::string() : ",\"operandSnapshot\":" + json::quote(spec.operandSnapshot)) +
+           (spec.widenComparedRead.empty() ? std::string() : ",\"widenComparedRead\":" + json::quote(spec.widenComparedRead)) +
            std::string(",\"nativeCoalesceAssign\":") + (spec.nativeCoalesceAssign ? "true" : "false") +
            std::string(",\"assignmentOrder\":") + (spec.assignValueFirst ? "\"valueFirst\"" : "\"targetFirst\"") +
            [&] {

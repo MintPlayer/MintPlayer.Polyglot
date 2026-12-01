@@ -54,6 +54,7 @@
     },
     "blockStyle": "bracesKnR",
     "stmtEnd": ";",
+    "widenComparedRead": "({0} as {type})",
     "throwKeyword": "throw",
     "trueLit": "true",
     "falseLit": "false",
@@ -1113,7 +1114,8 @@
               "get": "node.type"
             },
             {
-              "emit": "node.operand"
+              "emitChild": "node.operand",
+              "side": "primary"
             }
           ]
         }

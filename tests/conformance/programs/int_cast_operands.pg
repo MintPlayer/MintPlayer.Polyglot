@@ -1,0 +1,55 @@
+// P44 (issue #108): a narrowing cast keeps its whole operand on every target. On 0.10.9 the TS wrapInt template took
+// the operand as bare text, so an operand whose top-level operator binds looser than the template's own was split:
+// `(i16)(flags & 0xFFFF)` became `(flags & 0xFFFF << 16 >> 16)` and printed 61152 where C# prints -4384. Every row
+// takes its operands as parameters so nothing is folded. The values are C#'s (spike S1: two's-complement arithmetic,
+// confirmed against correctly parenthesized JS); rows marked "control" were already right on 0.10.9.
+
+fn i16And(f: i32): i16 => (i16)(f & 0xFFFF)
+fn i8Or(f: i32): i8 => (i8)(f | 0x01)
+fn u8Xor(f: i32): u8 => (u8)(f ^ 0x1FF)
+fn u32Or(a: i32, b: i32): u32 => (u32)(a | b)
+fn u16Coalesce(a: i32?): u16 => (u16)(a ?? 0x1FFFF)
+fn i16If(c: bool, a: i32, b: i32): i16 => (i16)(if c { a } else { b })
+fn i32CoalesceU32(a: u32?, b: u32): i32 => (i32)(a ?? b)
+fn u32CoalesceI32(a: i32?, b: i32): u32 => (u32)(a ?? b)
+fn i16AndOr(a: i32, b: i32): i16 => (i16)(a & b | 3)
+fn u16Or(a: i32, b: i32): u16 => (u16)(a | b)
+fn i8Xor(a: i32, b: i32): i8 => (i8)(a ^ b)
+fn u8And(a: i32, b: i32): u8 => (u8)(a & b)
+fn i16Add(a: i32): i16 => (i16)(a + 1)
+fn i16Shl(a: i32, b: i32): i16 => (i16)(a << b)
+fn i8Not(a: i32): i8 => (i8)(~a)
+fn i16Neg(a: i32): i16 => (i16)(-a)
+fn i32FromI64Or(a: i64, b: i64): i32 => (i32)(a | b)
+
+fn compound(a: i32, b: i32): i16 {
+  var x = 1i16
+  x += (i16)(a | b)
+  return x
+}
+
+fn main() {
+  print(i16And(61152))                         // -4384   (0.10.9 TS: 61152)
+  print(i16And(-1))                            // -1      control
+  print(i8Or(0x1FF))                           // -1      (0.10.9 TS: 511)
+  print(u8Xor(0x100))                          // 255     (0.10.9 TS: 511)
+  print(u32Or(-2, 1))                          // 4294967295  (0.10.9 TS: -1)
+  print(u16Coalesce(0x10001))                  // 1       (0.10.9 TS: 65537)
+  print(u16Coalesce(null))                     // 65535   control (the masked side was the null one)
+  print(i16If(true, 0x18000, 0))               // -32768  control (a conditional prints as an atom)
+  print(i16If(false, 0, 0x17FFF))              // 32767   control
+  print(i32CoalesceU32(4294967295u32, 0u32))   // -1      (0.10.9 TS: 4294967295)
+  print(i32CoalesceU32(null, 2147483648u32))   // -2147483648  control
+  print(u32CoalesceI32(-2, 0))                 // 4294967294  (0.10.9 TS: -2)
+  print(u32CoalesceI32(null, -1))              // 4294967295  control
+  print(i16AndOr(0x18000, 0x1FFFF))            // -32765  (0.10.9 TS: 98307)
+  print(u16Or(0x10000, 0x0F))                  // 15      (0.10.9 TS: 65551)
+  print(i8Xor(0x100, 0x7F))                    // 127     (0.10.9 TS: 383)
+  print(u8And(0x1FF, 0x10F))                   // 15      control (same operator as the mask)
+  print(i16Add(32767))                         // -32768  control (additive binds tighter than shift)
+  print(i16Shl(1, 15))                         // -32768  control
+  print(i8Not(0x80))                           // 127     control
+  print(i16Neg(-32768))                        // -32768  control
+  print(i32FromI64Or(4294967296i64, 5i64))     // 5       control (the i64 path narrows through a call)
+  print(compound(0x8000, 1))                   // -32766  control (the outer wrap masks the inner split)
+}

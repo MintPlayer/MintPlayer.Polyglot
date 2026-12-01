@@ -71,7 +71,106 @@ bool isSuperReceiver(const ir::Expr* e) {
 std::string superClassOf(const ir::Expr* e) {
     return isSuperReceiver(e) ? static_cast<const ir::This&>(*e).enclosingClass : std::string();
 }
+
+// ---- P44 D8 (issue #104): reads a target checker must not narrow across a call (BackendSpec::widenComparedRead)
+// A literal or `null`, under any conversion and a numeric sign: the operand that makes a compare narrow a read.
+bool isUnitLiteral(const ir::Expr& x) {
+    const ir::Expr* p = &x;
+    while (p->kind == ir::ExprKind::Cast && static_cast<const ir::Cast&>(*p).operand)
+        p = static_cast<const ir::Cast&>(*p).operand.get();
+    if (p->kind == ir::ExprKind::Unary && static_cast<const ir::Unary&>(*p).op == "-" && static_cast<const ir::Unary&>(*p).operand)
+        p = static_cast<const ir::Unary&>(*p).operand.get();
+    switch (p->kind) {
+        case ir::ExprKind::Int: case ir::ExprKind::Float: case ir::ExprKind::Bool: case ir::ExprKind::Str:
+        case ir::ExprKind::Char: case ir::ExprKind::Null:
+            return true;
+        default:
+            return false;
+    }
+}
+// A read no call can change: `this`, a literal, a local or parameter no lambda assigns (the language narrows those
+// itself, SPEC §4), a module value, a static `let` or enum case, and a record or `let` field of such a read. An
+// immutable string's bound read (its length) changes only with the string. Anything else — a `var` field, a static
+// `var`, a computed property, an element, another bound read, a variable a lambda assigns — may change under a call.
+bool stableRead(const ir::Expr& x) {
+    switch (x.kind) {
+        case ir::ExprKind::This: case ir::ExprKind::Int: case ir::ExprKind::Float: case ir::ExprKind::Bool:
+        case ir::ExprKind::Str: case ir::ExprKind::Char: case ir::ExprKind::Null:
+            return true;
+        case ir::ExprKind::Var:
+            return !static_cast<const ir::Var&>(x).assignedInLambda;
+        case ir::ExprKind::Cast: {
+            const auto& c = static_cast<const ir::Cast&>(x);
+            return !c.operand || stableRead(*c.operand);
+        }
+        case ir::ExprKind::NullAssert: {
+            const auto& n = static_cast<const ir::NullAssert&>(x);
+            return !n.operand || stableRead(*n.operand);
+        }
+        case ir::ExprKind::Member: {
+            const auto& m = static_cast<const ir::Member&>(x);
+            if (m.isProperty) return false;
+            if (!m.object) return !(m.staticField && m.staticFieldMutable);
+            return m.fieldImmutable && stableRead(*m.object);
+        }
+        case ir::ExprKind::Bound: {
+            const auto& b = static_cast<const ir::Bound&>(x);
+            return b.args.empty() && b.receiver && isStringTypeName(b.receiver->type) && !b.receiver->type.nullable &&
+                   stableRead(*b.receiver);
+        }
+        default:
+            return false;
+    }
+}
 } // namespace
+
+// Lexically a reference a checker can narrow: an identifier (or `this`) followed only by `.name`, `?.name`, a
+// postfix `!` and `[…]` — no call, no operator, and not a literal (`true`, `null`, `5`, `"a"`). A call's result is
+// never narrowed, so a bound read that prints as a call needs no widening.
+bool textIsReference(const std::string& t) {
+    auto identStart = [](char c) {
+        const auto u = static_cast<unsigned char>(c);
+        return std::isalpha(u) || c == '_' || c == '$' || u >= 0x80 || c == declkey::kOpen || c == declkey::kClose;
+    };
+    auto ident = [&](char c) { return identStart(c) || std::isdigit(static_cast<unsigned char>(c)); };
+    std::size_t i = 0;
+    auto name = [&] {
+        const std::size_t from = i;
+        if (i >= t.size() || !identStart(t[i])) return std::string();
+        while (i < t.size() && ident(t[i])) ++i;
+        return t.substr(from, i - from);
+    };
+    const std::string head = name();
+    if (head.empty() || head == "true" || head == "false" || head == "null" || head == "undefined" || head == "new" ||
+        head == "typeof" || head == "await" || head == "void")
+        return false;
+    while (i < t.size()) {
+        const char c = t[i];
+        if (c == '.' || (c == '?' && i + 1 < t.size() && t[i + 1] == '.')) {
+            i += c == '.' ? 1 : 2;
+            if (name().empty()) return false;
+            continue;
+        }
+        if (c == '!' && (i + 1 >= t.size() || t[i + 1] != '=')) { ++i; continue; }
+        if (c == '[') {
+            int depth = 0;
+            for (; i < t.size(); ++i) {
+                const char d = t[i];
+                if (d == '"' || d == '\'' || d == '`') { // skip a string literal (backslash escapes)
+                    for (++i; i < t.size() && t[i] != d; ++i) if (t[i] == '\\') ++i;
+                    continue;
+                }
+                if (d == '[') ++depth;
+                else if (d == ']' && --depth == 0) break;
+            }
+            if (i >= t.size()) return false;
+            ++i;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
 
 std::string IrExprCtx::get(const std::string& path) const {
     if (path == "node.type") return e_.type.name;
@@ -542,6 +641,23 @@ std::string IrExprCtx::emitChild(const std::string& path, const std::string& sid
     const ir::Expr* c = childExpr(path);
     if (!c) return "";
     std::string inner = emit_(*c);
+    // P44 D8 (issue #104): an `==`/`!=` operand compared with a literal or `null` that reads a location a call can
+    // change is spelled so the target checker does not narrow it (TS `(c.code as number) === 100`). The language
+    // narrows no such read, and tsc kept the narrowing across a call that changed it (TS2367 on valid code).
+    if ((path == "node.lhs" || path == "node.rhs") && e_.kind == ir::ExprKind::Binary && !spec_.widenComparedRead.empty()) {
+        const auto& b = static_cast<const ir::Binary&>(e_);
+        const ir::Expr* other = path == "node.lhs" ? b.rhs.get() : b.lhs.get();
+        if ((b.op == "==" || b.op == "!=") && other && isUnitLiteral(*other) && !stableRead(*c) && textIsReference(inner)) {
+            const std::string& w = spec_.widenComparedRead;
+            std::string out;
+            for (std::size_t i = 0; i < w.size();) {
+                if (w.compare(i, 3, "{0}") == 0) { out += inner; i += 3; }
+                else if (w.compare(i, 6, "{type}") == 0) { out += renderTypeRef(c->type); i += 6; }
+                else out += w[i++];
+            }
+            inner = std::move(out);
+        }
+    }
     // P40 review r4 #9: a variable left operand the target would read only after the right operand ran is
     // snapshotted first (BackendSpec::operandSnapshot: PHP `($__c3 = $n) + bump()`). The assignment is its own
     // parenthesized primary, so no precedence wrapping applies.
@@ -592,6 +708,11 @@ std::string IrExprCtx::emitChild(const std::string& path, const std::string& sid
     // it can on every target, so there it is always parenthesized, as for a binary operand (r5 #21): Python printed
     // `lambda : 1 if b else None` — a lambda returning `1 if b else None`, not a choice between two values.
     if (side == "operand") return c->kind == ir::ExprKind::Lambda ? "(" + inner + ")" : inner;
+    // P44 D1 (issue #108): "primary" — an operand pasted as text into a template whose own operators may bind tighter
+    // than the operand's top-level one (a `wrapInt` row such as `($x << 16 >> 16)`): bare only when its printed text
+    // is lexically primary. `f & 0xFFFF` printed bare split into `f & (0xFFFF << 16 >> 16)`. Judged on the text, so
+    // an operand that already prints parenthesized (`(a + 1 | 0)`) gains nothing.
+    if (side == "primary") return textIsPrimary(inner) ? inner : "(" + inner + ")";
     if (side == "unary" && c->kind == ir::ExprKind::Cast) return textIsPrimary(inner) ? inner : "(" + inner + ")";
     if (!side.empty() && wrapAtom(*c, side)) return "(" + inner + ")"; // "recv"/"unary": per-target policy
     return inner;
@@ -629,8 +750,17 @@ std::string IrExprCtx::builtin(const std::string& name, const std::vector<std::s
     // P40 A6 — {"fn":"parenIfContains","args":[<chars>, <text>]}: parenthesize <text> when it contains any of
     // <chars> (manifest data). C# uses it for an interpolation hole, where a top-level ':' starts a format
     // specifier; a false positive (a ':' nested in a call or a string) costs only harmless parentheses.
-    if (name == "parenIfContains" && args.size() >= 2)
-        return args[1].find_first_of(args[0]) == std::string::npos ? args[1] : "(" + args[1] + ")";
+    // P44 D5 (issue #101): the text is not final yet. A reference to another module's name is still a declaration key
+    // here, and finishEmit may prefix it with the layout's qualifier (C# `global::Ns.`, P43 D18) after this decision,
+    // so `{global::Ns.TypesModule.f(v)}` reached the output and C# read `global` with the format `:Ns…` (CS0103).
+    // A keyed text counts as containing the qualifier's characters; a same-namespace reference, which stays
+    // unqualified, gains only harmless parentheses.
+    if (name == "parenIfContains" && args.size() >= 2) {
+        const bool now = args[1].find_first_of(args[0]) != std::string::npos;
+        const bool later = !now && args[1].find(declkey::kOpen) != std::string::npos &&
+                           spec_.moduleLayout.qualifiedPrefix.find_first_of(args[0]) != std::string::npos;
+        return now || later ? "(" + args[1] + ")" : args[1];
+    }
     // P40 review r4 item 21 — {"fn":"parenIfStarts","args":[<token>, <text>]}: parenthesize <text> when it begins
     // with <token> (manifest data). TS uses it for an arrow's expression body: `() => {…}` would parse an object
     // literal (a union-case construction) as a block.

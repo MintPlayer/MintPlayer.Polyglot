@@ -228,7 +228,8 @@ extern class Map<K: IMapKey, V> {
   with `has`. (The rule is general: an extern class with a member typed `T?` refuses a nullable `T`.)
 - **A `Map` is not directly `for`-iterable** — the natives yield keys, pairs or values, and mutation while
   iterating differs on every target. Iterate `m.keys()` or `m.values()`; they are copies, so mutating the map
-  inside the loop is safe and not observed by it.
+  inside the loop is safe and not observed by it. The same holds for `Set` and `Queue`: iterate `s.toList()`
+  (§5, *What `for` iterates*).
 - **Costs:** `remove` is O(n) on C# (`OrderedDictionary` shifts its entry array) and O(1) elsewhere;
   `keys()`/`values()` copy, O(n). The PHP target keeps string keys prefixed so `"10"` never becomes the
   integer `10` (a bare PHP array coerces numeric strings), and decodes them in `keys()`.
@@ -416,7 +417,11 @@ field — so `if this.name != null { shout(this.name) }` is refused with that ru
 (`let v = this.name`, then test `v`), or use `!`. `!` on a narrowed variable is allowed and is a no-op.
 The narrowing is the language's, not a target checker's: tsc narrows `let t: T | null = null` to `null` until an
 assignment it can see, so TS writes a `null` initializer as `null as T | null` (P40 review r6; manifest
-`localNullInit`). A generic `T?` (an `Option`, §4.4) compared with `null` is a presence test (`match o { Some(_) =>
+`localNullInit`). For the same reason, a read compared with a literal or `null` that a call can change is written
+`(c.code as number) === 100` on TS. That covers a `var` field, a static `var`, a computed property, an element, a
+std-bound read, and a variable some lambda assigns. tsc otherwise narrowed the read to the literal and kept that
+narrowing across the call, so a second compare (`c.code == 200`) was TS2367 on valid code (P44, issue #104; manifest
+`widenComparedRead`). A generic `T?` (an `Option`, §4.4) compared with `null` is a presence test (`match o { Some(_) =>
 …, None => … }`), never a conversion to the native `T?` (which has no type for an unconstrained C# `T`: CS8506).
 
 ### 4.4 Interfaces, inheritance, generics
@@ -649,6 +654,12 @@ union Shape {
 `match` over a `union` is **exhaustiveness-checked at compile time** (P3) — a missing case is an error, not
 a fall-through.
 
+**An arm after a catch-all is an error** (P44, issue #106): once an unguarded `_`, or an untyped binding that is not a
+case (`other =>`), has matched every value, a later arm can never run (*this arm can never match: an earlier arm
+matches every value*). A guarded catch-all (`_ if big =>`) and a typed binding (`d: Disk =>`, a type test) are not
+catch-alls. In statement position a C# `match` is a `switch` statement, whose wildcard arm prints as `default:`
+(`case var _ when …:` when guarded).
+
 **Cases bare or qualified (P43 #95, D7).** A case is written bare (`Circle(r)`, `Empty`) or qualified by its union
 (`Shape.Circle(r)`, `Shape.Empty`), in expressions and in `match` arms alike; an enum's arm may be qualified too
 (`Direction.North =>`). **Importing a union makes its cases visible** (`import { Shape } from "./shapes"` is enough
@@ -747,7 +758,9 @@ extern attribute JsonProp(name: string) {
   to inline constants — no metadata file, no table, no reflection, identical on all four targets, and an
   attached-but-unqueried attribute emits **zero** runtime output — "queried" meaning by any root of the build: a
   multi-file build compiles its roots together (P43 D14(c)), and a module two roots share is one file, so it carries
-  the records any of them queries. No capability is involved (the compiler
+  the records any of them queries. Zero output includes the import: a module that imports such an attribute only to
+  attach it emits no import of it (P44, issue #102; it used to import a name its module never exports). No
+  capability is involved (the compiler
   both writes and reads the data), so it works on every target unconditionally. Queries are exact-type,
   definition-site lookups yielding a fresh value per evaluation — no inherited-attribute walk. Attribute
   types cannot be constructed directly. `Meta.member<T, A>("m")` on a member that `T` **inherits** (declared by a
@@ -831,6 +844,16 @@ break ; continue
 Loops iterate **either a range or an `Iterable<T>`** — one form, `for x in seq`. Ranges (`a..b`, `a..=b`)
 are recognized by the backends and emitted as C-style `for` loops where the bound is a plain integer range
 (readable output), or as iterator loops otherwise. `if`/`match` are expressions, so they can produce values.
+
+**What `for` iterates (P44, issue #107).** Exactly what every target iterates natively, and nothing else: a range, a
+`List<T>`, an array `T[]`, an `Iterable<T>` (a `yield` function, §7), and an extern class with an indexer (`operator
+fn get`; std's `Bytes`), whose binding promises that its native type iterates its elements. Anything else is an
+error, `'<T>' is not iterable`, with a hint where a portable path exists:
+- a type with a zero-argument method returning a `List` is iterated through that snapshot: `s.toList()` for `Set`
+  and `Queue`, `m.keys()`/`m.values()` for `Map` (§4);
+- a `string` is indexed: `for i in 0..s.len()` with `s.charAt(i)` or `s.codePointAt(i)`, which count UTF-16 units on
+  every target (§8). A native string loop does not: C# iterates UTF-16 units, TS and Python code points, PHP nothing;
+- a scalar, a union, a plain class (also one with a user `operator fn get`) has no `for` form.
 
 **Ranges (P40 A2).**
 - **Precedence is Rust's:** `..`/`..=` is the *loosest* binary form and does not chain, so `0..n - 1`,
@@ -1664,8 +1687,10 @@ its own namespace, so each `Shape` lands in its module's file, and a file that w
 under one name (it declares one and imports another) is refused.
 
 **C# and PHP: directory = namespace, file = class (P43 D18, D12).** A module's types go into the namespace of its
-source folder: the target-wide root namespace (the `namespace` option) followed by the folders from the pgconfig's
-directory down, each PascalCased (`shapes/round/disk.pg` → `Root.Shapes.Round`; PHP `Root\Shapes\Round`). Its
+source folder: the target-wide root namespace (the `namespace` option) followed by the folders from the **source
+root** down, each PascalCased (`shapes/round/disk.pg` → `Root.Shapes.Round`; PHP `Root\Shapes\Round`). The source
+root is the pgconfig's directory, or its `"sourceRoot"` folder (config-relative, P44 D6, issue #101) when set; a
+module outside it is an error. Std modules take the root namespace whatever the source root is (D12). Its
 functions and module values go into a static class per module named after the file, `<Stem>Module`
 (`disk.pg` → `DiskModule`; a dotted stem joins its parts, `app.helpers.pg` → `AppHelpersModule`); PHP makes it a
 `final class` with static members, and a module value's initializer runs as a statement after the class. A call,
