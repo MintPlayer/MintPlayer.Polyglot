@@ -3772,7 +3772,7 @@ matrix are in its `PLAN.md`.
     - the shared directory comes from the output template's leading directory part, never from the module graph;
     - Python output gets explicit `__init__.py` files and relative imports.
 
-## P44 — Mercator batch #101–#104, #106–#108: seven issues in three PRs — 📝 planned (2026-12-01; PRD `docs/prd/issue-101-108-batch/`, 4-agent investigation)
+## P44 — Mercator batch #101–#104, #106–#108: seven issues in three PRs — 🚧 PR A built (2026-12-01; PRD `docs/prd/issue-101-108-batch/`, 4-agent investigation, D1–D10 locked, spikes S1–S2 run)
 
 Mercator's DWG/DXF library hit seven issues on 0.10.9. Six have the P43 shape: valid `.pg`, exit 0, and output that fails to
 compile or gives a different value. #108 is a silent wrong value on TS: `(i16)(flags & 0xFFFF)` lost its operand's
