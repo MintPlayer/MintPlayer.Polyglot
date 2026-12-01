@@ -290,6 +290,11 @@ void b1WidenComparedReads() {
 }
 
 // ---- PR C (#103, D11–D15): one checked-unwrap helper per (module, V, case, strictness) ----------------------------
+std::string diagText(const EmitResult& r) {
+    std::string s;
+    for (const auto& d : r.diagnostics) s += "; " + d.message;
+    return s;
+}
 std::size_t occurrences(const std::string& s, const std::string& needle) {
     std::size_t n = 0;
     for (std::size_t i = s.find(needle); i != std::string::npos; i = s.find(needle, i + 1)) ++n;
