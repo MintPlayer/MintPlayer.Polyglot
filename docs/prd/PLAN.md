@@ -3780,8 +3780,8 @@ parentheses. #103 is size only. The maintainer allowed a split into two or three
 - **PR A → v0.10.10:** #108 (the TS cast operand goes in unary position), #106 (C# `default:`, and an arm after a
   catch-all is an error), #107 (a positive `for`-iterability rule), #101 (a key-aware interpolation guard and a
   `sourceRoot` key), #102 (skipped attribute records have no runtime binding, so imports drop them).
-- **PR B → v0.10.11:** #104 (TS widens a mutable read compared with a literal; D8 waits for spike S3 and the
-  maintainer).
+- **PR B → v0.10.11:** #104. TS widens a mutable-location read compared with a literal, an enum case, a bool or
+  `null`, because the language never narrows fields (SPEC 414–417). D8 was locked by the maintainer on 2026-12-01.
 - **PR C → v0.10.12:** #103 (per-case unwrap helpers), only if spike S4 says go; otherwise the issue stays open with
   the numbers.
 
