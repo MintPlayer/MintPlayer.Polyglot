@@ -280,11 +280,11 @@ void b1WidenComparedReads() {
 
     // The manifest key spells both placeholders, or the plugin does not load.
     const char* base = R"({"name":"x","assignmentOrder":"targetFirst","widenComparedRead":)";
-    check(loadBackendSpec(std::string(base) + R"("({0} as {type})"})").ok &&
-              !loadBackendSpec(std::string(base) + R"("({0} as number)"})").ok &&
-              !loadBackendSpec(std::string(base) + R"("({type})"})").ok,
+    check(loadBackendSpec(std::string(base) + R"j("({0} as {type})"})j").ok &&
+              !loadBackendSpec(std::string(base) + R"j("({0} as number)"})j").ok &&
+              !loadBackendSpec(std::string(base) + R"j("({type})"})j").ok,
           "P44 #104: 'widenComparedRead' must spell both {0} and {type}");
-    SpecLoadResult tsSpec = loadBackendSpec(std::string(base) + R"("({0} as {type})"})");
+    SpecLoadResult tsSpec = loadBackendSpec(std::string(base) + R"j("({0} as {type})"})j");
     check(tsSpec.ok && loadBackendSpec(backendSpecToJson(tsSpec.spec)).spec.widenComparedRead == "({0} as {type})",
           "P44 #104: 'widenComparedRead' round-trips through backendSpecToJson");
 }
