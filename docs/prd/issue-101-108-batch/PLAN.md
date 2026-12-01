@@ -94,7 +94,7 @@ runs strict `tsc` over the TS output.
 |---|---|
 | Investigation (4 agents) | ✅ 2026-12-01, ANALYSIS.md |
 | PRD / PLAN | ✅ v1.1, 2026-12-01: D1–D10 locked (D8, D9, D3/D4 confirmed by the maintainer) |
-| S1, S2 | ⏳ |
+| S1, S2 | ✅ 2026-12-01 (spikes/README.md): S1's 23 rows are pinned; S2 keeps `Bytes` iterable and expects no Mercator sites |
 | PR A slices A1–A7 | ⏳ |
 | S3 | ⏳ (after PR A; not a gate) |
 | PR B | ⏳ |
