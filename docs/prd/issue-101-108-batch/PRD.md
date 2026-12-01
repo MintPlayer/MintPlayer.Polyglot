@@ -105,6 +105,13 @@ compile or computes a different value.** That crosses the PRD §3 line "never a 
 - *As built:* the classification reads the linked unit (`unit.records` against `unit.metaMaterialized`) beside the
   manifest's `unboundImports`, the same fact lowering uses at lower.cpp:537. No new IR field was needed.
 - An attribute queried by *another* module of the build is emitted, so it stays imported.
+- **R1 (found by CI round 1).** An importer's import list now follows materialization, which is build-level (P43 D16
+  L3, the one R1 exception). This is forced: an import must name exactly what its module exports, and the export is
+  build-level. So D7 extends L3 to the import lists of the attribute's importers, and to nothing else.
+  - P41's acceptance loop compiles each non-entry module alone and compares it with the whole-program build. The
+    first version of `meta_unqueried_attr/` queried `Queried` only from `entry`, so `attrs` and `model` differed.
+  - The program now queries `Queried` beside the attribute, in `attrs.probeCount`, and still fails on 0.10.9.
+  - The loop's comment now names the exception.
 
 ### 3.2 PR B — TS literal narrowing (D8)
 

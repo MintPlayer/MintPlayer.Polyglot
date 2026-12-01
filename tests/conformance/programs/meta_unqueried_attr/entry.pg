@@ -1,17 +1,15 @@
 // P44 (issue #102): a module that attaches a Tier 2 attribute nothing queries must not import it, because the
 // attribute's module emits nothing for it (attached-but-unqueried metadata has zero runtime output, SPEC §9). On
-// 0.10.9 the importer kept the name: TS2305 under the library leg's strict tsc, and an ImportError when Python loaded
-// `model`. The golden pins the queried table, which must still see exactly the `Queried` members.
-import { Queried } from "./attrs"
+// 0.10.9 the importer kept the name: TS2305 under the library leg's strict tsc, Node failing to link `model`, and an
+// ImportError when Python loaded it. The golden pins the queried tables, which must still see exactly the `Queried`
+// members.
+import { Queried, V, probeCount } from "./attrs"
 import { Thing } from "./model"
 import { Note } from "./only"
 
-union V {
-  Int(n: i32)
-}
-
 fn main() {
   let table = Meta.members<Thing, Queried, V>()
+  print(probeCount())                         // 1
   print(table.count)                          // 2
   print(table[0].name + " " + table[1].name)  // a c
   print(table[0].attr.n + table[1].attr.n)    // 4

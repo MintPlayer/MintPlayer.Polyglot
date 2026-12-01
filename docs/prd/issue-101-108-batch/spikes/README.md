@@ -68,7 +68,79 @@ rejects. What can remain is `.pg` text inside unit tests, which only check emitt
 
 ## S3 — the #104 spelling and its noise (PR B)
 
-*Pending.*
+**Done, 2026-12-01** (tsc 5.8.3, `--strict --target es2022 --module esnext --moduleResolution bundler`). The files
+are in `spikes/s3/`:
+- `matrix.ts`: the hand-written TS matrix;
+- `probe.pg`: the same shapes in `.pg`, built with the 0.10.9 CLI;
+- `count.js`: the counter run over Mercator's emitted TS.
+
+**The matrix.** Each shape compares a field with one literal, calls `advance(c)`, which may change the field, then
+compares it with another literal.
+
+| Shape | Plain (0.10.9) | L: the read widened `(c.code as number) === 100` | R: the literal widened `c.code === (100 as number)` |
+|---|---|---|---|
+| number, bool, string, bigint field | TS2367 | clean | clean |
+| a TS-native enum, numeric or string | TS2367 | clean | clean |
+| `switch (c.code) { case 100: … }` | TS2367 | clean: `switch (c.code as number)` | every `case` label would need widening |
+| `c?.code === 100` | TS2367 | clean | — |
+| early return (`if (c.code !== 100) return`) | TS2367 | clean | clean |
+| static field, element `arr[0]` | TS2367 | clean | — |
+| `T \| null` field `=== null`, then `!== null` | **clean** | clean | clean |
+| `=== null`, then `c.next!.code` | **clean** | clean | — |
+| truthiness `if (c.flag)`, then `c.flag === false` | TS2367 | clean, once the second compare is widened | — |
+| **maintainer's row:** a `let` local a lambda assigns, compared, the lambda called | TS2367 | — | — |
+| the same with a parameter the lambda assigns | TS2367 | — | — |
+
+**The spelling: L, widen the read.**
+- A type assertion is not a narrowing reference, so the read is never narrowed. That is exactly the language's rule
+  for fields (SPEC 414–417).
+- One rule at the read covers `==`, `!=`, a `switch` discriminant and `?.`. R needs a widening per `case` label.
+
+**What tsc actually trips on.** Only a compare can fail, with TS2367:
+- tsc exempts `null` from TS2367;
+- a property access on a value narrowed to `never` is allowed;
+- a narrowed value passed where its declared type is wanted is fine.
+
+So widening a `!= null` compare is for agreement with the language only. It is kept, as the maintainer decided (D8).
+
+**Enum cases need no widening on TS.** Polyglot emits an enum as `type Kind = number` plus a plain object, so
+`Kind.A` is a `number` and `c.kind === Kind.A` never narrows. `probe.pg`'s `enumField` is clean on 0.10.9.
+Recommendation: D8 widens compares with a number, string, bool or bigint literal, or with `null`, and leaves enum
+cases plain. That removes 62 compares of pure noise from Mercator's output. TS-native enums would need it, but
+Polyglot does not emit them.
+
+**The maintainer's row hits: valid `.pg` gives TS2367.** `probe.pg`'s `lambdaLocal` fails on 0.10.9 (`probe.ts:11`):
+
+```
+var code = 100
+let adv: () => i32 = () => { code = 200
+  return 0 }
+if code == 100 { adv()
+  if code == 200 { return 1 } }
+```
+
+tsc narrows a captured local the same way it narrows a field: a call does not reset it. D8 keeps locals and parameters
+plain, so, per the plan, this goes back to the maintainer.
+- **Recommended:** treat a local or parameter that a lambda **assigns** as a mutable location for D8. The checker
+  already resolves captures, so the rule stays local and sound: exactly the locals whose value a call can change.
+- Every other local and parameter stays plain, so the language's own narrowing of locals is untouched.
+- The alternative, leaving it, is a strict-tsc failure on valid `.pg`.
+
+**The count (for the record, not a gate).** Mercator's emitted TS (`libs/mercator/cad/src/generated`, 89 files, read
+only), counted by text, so an upper bound: it cannot tell a `var` field from a `let` field or a getter.
+
+| Compare of a member read with | Count |
+|---|---|
+| a number literal | 137 |
+| a string literal | 12 |
+| a bool literal | 3 |
+| `null` | 16 |
+| **D8 widens (upper bound)** | **168, in 35 files** |
+| an enum case (recommended: plain) | 62 |
+| a union `.tag` (immutable discriminant: plain) | 2216 |
+| `.length` (a getter: plain) | 43 |
+
+None of them uses `switch` on a member, or puts the literal on the left.
 
 ## S4 — option 2's fit and size for #103 (PR C gate)
 
