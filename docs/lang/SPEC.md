@@ -417,7 +417,11 @@ field — so `if this.name != null { shout(this.name) }` is refused with that ru
 (`let v = this.name`, then test `v`), or use `!`. `!` on a narrowed variable is allowed and is a no-op.
 The narrowing is the language's, not a target checker's: tsc narrows `let t: T | null = null` to `null` until an
 assignment it can see, so TS writes a `null` initializer as `null as T | null` (P40 review r6; manifest
-`localNullInit`). A generic `T?` (an `Option`, §4.4) compared with `null` is a presence test (`match o { Some(_) =>
+`localNullInit`). For the same reason, a read compared with a literal or `null` that a call can change is written
+`(c.code as number) === 100` on TS. That covers a `var` field, a static `var`, a computed property, an element, a
+std-bound read, and a variable some lambda assigns. tsc otherwise narrowed the read to the literal and kept that
+narrowing across the call, so a second compare (`c.code == 200`) was TS2367 on valid code (P44, issue #104; manifest
+`widenComparedRead`). A generic `T?` (an `Option`, §4.4) compared with `null` is a presence test (`match o { Some(_) =>
 …, None => … }`), never a conversion to the native `T?` (which has no type for an unconstrained C# `T`: CS8506).
 
 ### 4.4 Interfaces, inheritance, generics

@@ -205,12 +205,15 @@ module, what it imports, the target and the config, never on who imports it. Kee
 emission. Python output is now a package (run with `python -m`).
 
 **P44** (issues #101–#104 and #106–#108, which came from Mercator's DWG/DXF library on 0.10.9;
-`docs/prd/issue-101-108-batch/`) ships as three PRs:
-- **A** (branch `issue-101-108-batch`): #108, #106, #107, #101 and #102 → v0.10.10.
-- **B:** #104 → v0.10.11.
-- **C:** #103 → v0.10.12, only if spike S4 says go.
+`docs/prd/issue-101-108-batch/`) ships as two PRs:
+- **A = PR #109** (branch `issue-101-108-batch`): #108, #106, #107, #101, #102 and #104 (PR B was folded in).
+- **C:** #103 (per-case Meta setter helpers, which needs a compiler-synthesized module-private declaration), after A
+  merges. The maintainer chose to build it after spike S4.
 
-**Next step:** P44 (spikes S1/S2, then PR A's slices), issue #74, P23 verification, or the P22 tail.
+#104 adds a manifest key, `widenComparedRead`. TS writes a compared read that a call can change as
+`(c.code as number)`, because the language never narrows such a read and tsc did.
+
+**Next step:** P44 (#109 to merge, then PR C), issue #74, P23 verification, or the P22 tail.
 
 To verify a build: `pwsh scripts/build-and-test.ps1` (build → unit tests → differential C#/TS/Python
 conformance), or the **`/build-and-test`** skill.

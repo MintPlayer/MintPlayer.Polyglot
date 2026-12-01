@@ -5,6 +5,8 @@
 
 #include "test_support.hpp"
 
+#include "mintplayer/polyglot/emitter_base.hpp" // textIsReference (#104)
+
 namespace {
 
 void a1CastOperands() {
@@ -210,6 +212,83 @@ void a6UnqueriedAttributeImports() {
     }
 }
 
+void b1WidenComparedReads() {
+    // #104 (D8): tsc narrows a read compared with a literal and keeps that narrowing across a call that changes it, so
+    // `if c.code == 100 { c.advance(); if c.code == 200 {…} }` was TS2367 on valid `.pg`. The language narrows no
+    // such read (SPEC §4), so TS spells it `(c.code as number)`, which tsc does not narrow. A read nothing can change
+    // (a `let` or record field of a stable receiver, a static `let`, a local or parameter no lambda assigns) stays
+    // plain, and so does a compare with no literal or `null` on the other side.
+    const char* src =
+        "import \"std.strings\"\n"
+        "import { List } from \"std.collections\"\n"
+        "class Cursor {\n"
+        "  var code: i32 = 0\n"
+        "  let fixed: i32 = 7\n"
+        "  var next: Cursor? = null\n"
+        "  var items: List<i32> = []\n"
+        "  static var hits: i32 = 0\n"
+        "  static let ZERO: i32 = 0\n"
+        "  let size: i32 {\n    get => this.items.count\n  }\n"
+        "  fn isStart(): bool => this.code == 100\n"
+        "}\n"
+        "record Pt(x: i32)\n"
+        "fn field(c: Cursor): bool => c.code == 100\n"
+        "fn flipped(c: Cursor): bool => 100 != c.code\n"
+        "fn nullTest(c: Cursor): bool => c.next != null\n"
+        "fn count(c: Cursor): bool => c.items.count == 0\n"
+        "fn prop(c: Cursor): bool => c.size == 0\n"
+        "fn stat(): bool => Cursor.hits == 0\n"
+        "fn elem(xs: List<i32>): bool => xs[0] == 3\n"
+        "fn letField(c: Cursor): bool => c.fixed == 7\n"
+        "fn rec(p: Pt): bool => p.x == 1\n"
+        "fn staticLet(): bool => Cursor.ZERO == 0\n"
+        "fn local(n: i32): bool => n == 100\n"
+        "fn text(s: string): bool => s.len() == 0\n"
+        "fn noLiteral(c: Cursor, d: Cursor): bool => c.code == d.code\n"
+        "fn lambdaLocal(): i32 {\n  var code = 100\n  let adv: () => i32 = () => {\n    code = 200\n    return 0\n  }\n"
+        "  if code == 100 {\n    adv()\n    if code == 200 { return 1 }\n  }\n  return 0\n}\n"
+        "fn plainLocal(): i32 {\n  var n = 100\n  if n == 100 { n = 200 }\n  return n\n}\n";
+    EmitResult ts = compileStd(src, findTarget("typescript"));
+    check(ts.ok, "P44 #104: the narrowing program compiles on TS" + (ts.ok ? std::string() : " (" + firstErr(ts) + ")"));
+    check(has(ts.code, "(c.code as number) === 100") && has(ts.code, "100 !== (c.code as number)"),
+          "P44 #104: TS widens a `var` field compared with a literal, on either side");
+    check(has(ts.code, "(this.code as number) === 100"), "P44 #104: TS widens `this`'s `var` field");
+    check(has(ts.code, "(c.next as (Cursor | null)) !== null"), "P44 #104: TS widens a `var` field compared with null");
+    check(has(ts.code, "(c.items.length as number) === 0"), "P44 #104: TS widens a std-bound read (List.count)");
+    check(has(ts.code, "(c.size as number) === 0"), "P44 #104: TS widens a computed property");
+    check(has(ts.code, "(Cursor.hits as number) === 0"), "P44 #104: TS widens a static `var`");
+    check(has(ts.code, "(xs[0] as number) === 3"), "P44 #104: TS widens an element read");
+    check(has(ts.code, "(code as number) === 100") && has(ts.code, "(code as number) === 200"),
+          "P44 #104: TS widens a local some lambda assigns (the maintainer's S3 row)");
+    check(has(ts.code, "c.fixed === 7") && has(ts.code, "p.x === 1") && has(ts.code, "Cursor.ZERO === 0") &&
+              has(ts.code, "n === 100") && has(ts.code, "s.length === 0") && has(ts.code, "c.code === d.code"),
+          "P44 #104: TS leaves a stable read, and a compare with no literal, plain");
+    check(!has(ts.code, "(n as number)") && !has(ts.code, "(c.fixed as") && !has(ts.code, "(s.length as"),
+          "P44 #104: TS never widens a stable read");
+    for (const char* t : {"csharp", "python", "php"}) {
+        EmitResult r = compileStd(src, findTarget(t));
+        check(r.ok && !has(r.code, " as number") && !has(r.code, "code as int"),
+              "P44 #104: " + std::string(t) + " has no checker narrowing to defeat, so its compares stay plain" +
+                  (r.ok ? std::string() : " (" + firstErr(r) + ")"));
+    }
+
+    // The lexical gate: only a reference a checker can narrow is widened; a call's result never is.
+    for (const char* yes : {"a.b", "this.c?.d", "xs[0]", "x!.y", "a[\"]\"].b", "Cursor.hits", "code"})
+        check(textIsReference(yes), std::string("P44 #104: '") + yes + "' is a reference");
+    for (const char* no : {"f()", "a.b()", "true", "null", "5", "\"s\"", "a + b", "(a as T)", "new X().y", "a.b != c"})
+        check(!textIsReference(no), std::string("P44 #104: '") + no + "' is not a reference");
+
+    // The manifest key spells both placeholders, or the plugin does not load.
+    const char* base = R"({"name":"x","assignmentOrder":"targetFirst","widenComparedRead":)";
+    check(loadBackendSpec(std::string(base) + R"("({0} as {type})"})").ok &&
+              !loadBackendSpec(std::string(base) + R"("({0} as number)"})").ok &&
+              !loadBackendSpec(std::string(base) + R"("({type})"})").ok,
+          "P44 #104: 'widenComparedRead' must spell both {0} and {type}");
+    SpecLoadResult tsSpec = loadBackendSpec(std::string(base) + R"("({0} as {type})"})");
+    check(tsSpec.ok && loadBackendSpec(backendSpecToJson(tsSpec.spec)).spec.widenComparedRead == "({0} as {type})",
+          "P44 #104: 'widenComparedRead' round-trips through backendSpecToJson");
+}
+
 } // namespace
 
 void run_p44() {
@@ -225,4 +304,6 @@ void run_p44() {
     a5SourceRoot();
     // ---- PR A, slice A6: an unqueried attribute leaves its importers' imports (#102, D7) --------------------------
     a6UnqueriedAttributeImports();
+    // ---- #104 (folded into PR A, #109): compared reads the TS checker must not narrow across a call (D8) ----------
+    b1WidenComparedReads();
 }

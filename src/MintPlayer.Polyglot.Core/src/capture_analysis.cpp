@@ -296,9 +296,17 @@ private:
     void finalize() {
         for (auto& [id, bi] : info_) {
             bool needsCell = bi.assigned || bi.selfRef;
-            bool captured = false;
-            for (auto* rec : lamRecs_) for (auto& c : rec->caps) if (c.binderId == id) captured = true;
+            bool captured = false, lambdaAssigned = false;
+            for (auto* rec : lamRecs_)
+                for (auto& c : rec->caps)
+                    if (c.binderId == id) {
+                        captured = true;
+                        lambdaAssigned = lambdaAssigned || c.mutatedInside;
+                    }
             if (!captured) continue;
+            // P44 D8 (issue #104): a call can change a variable some lambda assigns, so every read of it is one a
+            // target checker must not narrow across a call (ir::Var::assignedInLambda).
+            if (lambdaAssigned) for (auto* v : bi.reads) v->assignedInLambda = true;
             if (bi.let)   { bi.let->captured = true;   bi.let->needsCell = needsCell; }
             if (bi.param) { bi.param->captured = true; bi.param->needsCell = needsCell; }
             if (bi.forN)  { bi.forN->captured = true;  if (needsCell) bi.forN->needsCell = true; }

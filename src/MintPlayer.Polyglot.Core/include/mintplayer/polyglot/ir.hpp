@@ -96,6 +96,9 @@ struct Var : Expr { // reference to a local or parameter
     // module's class on a target with a module layout). 0 = a local or a parameter.
     int declFile = 0;
     std::string moduleClass; // stamped from declFile before emit (stampModuleClasses); empty = none
+    // P44 D8 (issue #104): some lambda assigns this variable, so a call can change it between two reads, and the
+    // language never narrows it (SPEC §4, narrowing). Capture analysis stamps every read of such a variable.
+    bool assignedInLambda = false;
     Var(SourcePos p, Type t, std::string n) : Expr(ExprKind::Var, p, std::move(t)), name(std::move(n)) {}
 };
 struct This : Expr {
@@ -262,6 +265,10 @@ struct Member : Expr { // field / property access `object.field` — or a static
     bool staticField = false;
     bool staticFieldMutable = false;
     bool staticFieldInitIsLiteral = false;
+    // P44 D8 (issue #104): an instance read of a field nothing can reassign — a record's field (records are
+    // immutable) or a class's `let` field, own or inherited. Never a computed property: a getter may read state
+    // a call changes.
+    bool fieldImmutable = false;
     Member(SourcePos p, Type t, ExprPtr o, std::string f, bool ns)
         : Expr(ExprKind::Member, p, std::move(t)), object(std::move(o)), field(std::move(f)), nullSafe(ns) {}
 };

@@ -301,7 +301,14 @@ public:
                     bool isStatic = mem.kind == MemberKind::Const;
                     for (const auto& mod : mem.modifiers) if (mod == "static") isStatic = true;
                     if (isStatic) staticFields_[c.name + "." + mem.name] = {mem.isMutable, mem.init && isLiteralInit(*mem.init)};
+                    else if (!mem.isMutable) immutableFields_[c.name].insert(mem.name); // P44 D8: a `let` field
                 }
+        // P44 D8 (issue #104): every field of a record is immutable (a record is immutable value data, SPEC §4).
+        for (const auto& r : unit.records) {
+            for (const auto& f : r.fields) immutableFields_[r.name].insert(f.name);
+            for (const auto& mem : r.members)
+                if (mem.kind == MemberKind::Field) immutableFields_[r.name].insert(mem.name);
+        }
         // P37 D: attribute machinery — Tier 1 bindings by name, and the Tier 2 materialized set (attribute
         // records some Meta query constructs; the rest emit nothing).
         unit_ = &unit;
@@ -799,6 +806,7 @@ private:
     std::unordered_set<std::string> indexerTypes_;                   // types declaring `operator fn get`
     std::unordered_set<std::string> userEqTypes_;                    // types declaring `operator fn eq` (#49)
     std::unordered_map<std::string, std::unordered_set<std::string>> propertyMembers_; // type -> computed-property names
+    std::unordered_map<std::string, std::unordered_set<std::string>> immutableFields_; // P44 D8: type -> `let`/record fields
     struct StaticFieldFacts { bool isMutable; bool initIsLiteral; };
     std::unordered_map<std::string, StaticFieldFacts> staticFields_; // "Class.field" -> its facts (class statics)
     // A single literal — optionally a negated numeric one — is what every target accepts as a compile-time
@@ -853,6 +861,15 @@ private:
     // Is `member` a computed property of `typeName` or of one of its bases? P42 slice 5: an inherited getter read
     // through a subclass receiver (or through `super`, whose type is the base) is a property access too — PHP
     // calls it `recv->p()`; keyed by the declaring type alone, `sub.p` read as a missing field there.
+    // P44 D8 (issue #104): is `member` a field of `typeName` (own or inherited) that nothing can reassign?
+    bool isImmutableFieldOf(const std::string& typeName, const std::string& member) const {
+        if (auto it = immutableFields_.find(typeName); it != immutableFields_.end() && it->second.count(member))
+            return true;
+        if (auto b = bases_.find(typeName); b != bases_.end())
+            for (const auto& base : b->second)
+                if (isImmutableFieldOf(base, member)) return true;
+        return false;
+    }
     bool isPropertyOf(const std::string& typeName, const std::string& member) const {
         if (auto pit = propertyMembers_.find(typeName); pit != propertyMembers_.end() && pit->second.count(member))
             return true;
@@ -1400,6 +1417,8 @@ private:
                 if (nullSafe && mem->object) markAbsentConsumer(*mem->object, "nullSafe"); // a `?.` receiver
                 if (eff(*e.lhs).kind == TypeRef::Kind::Named && isPropertyOf(eff(*e.lhs).name, e.text))
                     mem->isProperty = true; // the accessed member is a computed property (own or inherited)
+                else if (eff(*e.lhs).kind == TypeRef::Kind::Named && isImmutableFieldOf(eff(*e.lhs).name, e.text))
+                    mem->fieldImmutable = true; // P44 D8: a record field or a class's `let` field
                 return mem;
             }
             case ExprKind::Match:     return matchExpr(e);

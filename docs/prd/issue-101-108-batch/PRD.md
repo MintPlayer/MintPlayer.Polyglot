@@ -56,8 +56,8 @@ compile or computes a different value.** That crosses the PRD §3 line "never a 
 | D5 | #101 | **`parenIfContains` sees the qualifier that `finishEmit` will insert.** It also parenthesizes a text that carries a declaration key when the manifest's `moduleLayout.qualifiedPrefix` contains one of the asked characters (`global::` contains `:`). The decision stays manifest data, and the Core names no target. A same-namespace keyed hole gains harmless parentheses. **Rejected:** hole-aware qualification inside `finishEmit`, a positional text pass that would have to parse interpolation holes. |
 | D6 | #101 | **A `sourceRoot` pgconfig key**, config-relative like `sharedOutput`. D18 namespaces are relative to it, and it defaults to the pgconfig's directory. A module outside it stays refused, and the message names the source root. Std (root namespace, D12) and `sharedOutput` (D11) do not change. Build, check and the LSP read it through the one `sourceRootOf`. |
 | D7 | #102 | **An attribute record that lowering skipped has no runtime binding.** Lowering records each skipped `{originModule, name}`, and `buildImports` classifies it as `unboundByCanon[origin][name] = 'u'`, the mechanism TS/Python union cases and #95's empty-import rule already use. That makes a per-name import leave it out (TS, Python), and an import whose every name drops prints no line. It is target-independent. Whether a record is emitted is already a build-level fact (D16's L3 exception, SPEC §9): the importer now agrees with that fact, so this adds no new exception. **Rejected:** always exporting the record, which breaks "an attached but unqueried attribute emits nothing". |
-| D8 | #104 | **Locked 2026-12-01: the sound local rule.** A new manifest trait (working name `narrowsComparedReads`; TS sets it) makes lowering mark every `==`/`!=` whose one side reads a **mutable location** and whose other side has a unit type: a literal, an enum case, a bool, or **`null`**. A mutable location is a `var` field, a static `var` or an index read. The TS `Binary` rule then widens the read: `(c.code as T) === 100`, `(c.next as Node \| null) !== null`. A `node.lhsType` type path supplies `T`. This copies the `snapshotLhs`/`operandSnapshot` precedent. **Why it is right, not only safe (maintainer):** SPEC.md:414–417 already says fields are never narrowed ("the narrowing is the language's, not a target checker's"), so the widening makes the TS agree with the language. No generated code relies on tsc narrowing a field, including after `!= null`. The `as T` is erased by every bundler: 0 bytes of JS, no runtime cost, and the extra text is only in generated, gitignored TS. **Locals and parameters stay plain:** the language narrows those, so they must not be widened. **Rejected:** flow analysis, which would rebuild mutation analysis to keep a narrowing the language does not have. S3 picks the spelling and records the count; the count is not a gate. **Acceptance:** strict `tsc` over Mercator's generated TS stays at zero errors. |
-| D9 | #103 | **Locked 2026-12-01 as proposed; the outcome is S4's measurement.** Option 2 (ANALYSIS C.3): one checked-unwrap helper per (union, case), synthesized by sema **in the using module** (R1-safe), so each setter becomes `o.x = _pg_asReal(v, "Line.x")`. It goes ahead in PR C if S4 sizes it at M or less and measures at least ~40 % off Mercator's **minified** `dxfmaps.ts`. S4 reports the gzipped sizes too, but the gate is the minified size: parse and compile time in the browser follow it, and gzip already flattens the repetition. On a no-go, #103 stays open with S4's table. Mercator is not blocked, because the issue is size only. Option 1 (a generic std helper, about −25 %) is not built as a stopgap: option 2 would replace it, and the output would churn twice. |
+| D8 | #104 | **Locked 2026-12-01: the sound local rule.** A new manifest trait (working name `narrowsComparedReads`; TS sets it) makes lowering mark every `==`/`!=` whose one side reads a **mutable location** and whose other side has a unit type: a literal, an enum case, a bool, or **`null`**. A mutable location is a `var` field, a static `var` or an index read. The TS `Binary` rule then widens the read: `(c.code as T) === 100`, `(c.next as Node \| null) !== null`. A `node.lhsType` type path supplies `T`. This copies the `snapshotLhs`/`operandSnapshot` precedent. **Why it is right, not only safe (maintainer):** SPEC.md:414–417 already says fields are never narrowed ("the narrowing is the language's, not a target checker's"), so the widening makes the TS agree with the language. No generated code relies on tsc narrowing a field, including after `!= null`. The `as T` is erased by every bundler: 0 bytes of JS, no runtime cost, and the extra text is only in generated, gitignored TS. **Locals and parameters stay plain:** the language narrows those, so they must not be widened. **Rejected:** flow analysis, which would rebuild mutation analysis to keep a narrowing the language does not have. S3 picks the spelling and records the count; the count is not a gate. **Acceptance:** strict `tsc` over Mercator's generated TS stays at zero errors. **Amended by S3, and accepted by the maintainer (2026-12-01):** the spelling is "widen the read". Enum cases stay plain, because TS emits an enum as `number` and it never narrows. A variable that some lambda assigns counts as a mutable location (SPEC: the language never narrows it). **Widened while building (the probe in spikes/s3):** tsc also narrows a computed property, a std-bound read (`List.count` → `.length`), and a `let` field whose receiver can change. So the rule is stated by what is **stable** instead: a read is widened unless it is `this`, a local or parameter no lambda assigns, a module value, a static `let` or enum case, or a record or `let` field of a stable read. An immutable string's `.length` is stable too. **As built:** a manifest spec key, `widenComparedRead` (TS `({0} as {type})`), applied in `IrExprCtx::emitChild` to `node.lhs`/`node.rhs`. It applies only when the printed operand is a reference (`textIsReference`), so no `Binary` rule changed. The IR facts are `Member::fieldImmutable` (from lowering) and `Var::assignedInLambda` (from capture analysis). **Folded into PR A (#109)** on the maintainer's "new changes on this pull-request are still allowed". |
+| D9 | #103 | **Locked 2026-12-01 as proposed; the outcome is S4's measurement.** Option 2 (ANALYSIS C.3): one checked-unwrap helper per (union, case), synthesized by sema **in the using module** (R1-safe), so each setter becomes `o.x = _pg_asReal(v, "Line.x")`. It goes ahead in PR C if S4 sizes it at M or less and measures at least ~40 % off Mercator's **minified** `dxfmaps.ts`. S4 reports the gzipped sizes too, but the gate is the minified size: parse and compile time in the browser follow it, and gzip already flattens the repetition. On a no-go, #103 stays open with S4's table. Mercator is not blocked, because the issue is size only. Option 1 (a generic std helper, about −25 %) is not built as a stopgap: option 2 would replace it, and the output would churn twice. **S4 (2026-12-01):** 47.0 % off the minified size, so the size test passes. The cost is M–L, so the cost test does not. The Mercator review recommended no-go; #103 was commented on with the table. **The maintainer then decided to build it anyway** ("we could/should do #103 anyway"), as a separate PR C after #109. That PR introduces the compiler-synthesized module-private declaration (S4(b) lists its parts). |
 | D10 | all | **Three PRs** (maintainer, 2026-12-01), in this order. Each merge auto-tags the next patch (`auto-tag.yml`). **PR A**, branch `issue-101-108-batch`: #108, #106, #107, #101, #102 → **v0.10.10**. These are the issues with one right answer each, and #108 does not wait for anything. **PR B:** #104 → v0.10.11. **PR C:** #103 → v0.10.12, or no PR (D9). B and C each start from master after the previous PR merges, so no branch ever merges master in. |
 
 ## 3. Design by PR
@@ -113,19 +113,27 @@ compile or computes a different value.** That crosses the PRD §3 line "never a 
   - The program now queries `Queried` beside the attribute, in `attrs.probeCount`, and still fails on 0.10.9.
   - The loop's comment now names the exception.
 
-### 3.2 PR B — TS literal narrowing (D8)
+### 3.2 #104 — TS literal narrowing (D8), folded into PR A (#109)
 
-- ir.hpp `Binary` gains the fact, and lower.cpp sets it next to `snapshotLhs` (~1363–1371), gated on the BackendSpec
-  trait.
-- It applies when one operand reads a mutable location and the other is a literal, an enum case, a bool or `null`.
-  A `let` field, a local and a parameter never qualify.
-- An instance field's mutability comes from its `ClassDecl` member (`isMutable`). Statics already carry it.
-- src/emitter_base.cpp exposes `node.widenLhs` and the type path `node.lhsType`.
-- The TS `Binary` rule (typescript json:4202) gets the widening arm, and `switch` on a mutable read gets the same
-  treatment if S3 shows TS narrows through it (it does: `switch (c.code)`).
-- The other three manifests do not set the trait, so their output stays byte-identical.
+*As built.* The design first planned a `Binary` fact and a new arm in the TS `Binary` rule. The S3 probe found more
+narrowed reads than D8 named, so the rule moved to the one place every `Binary` arm prints its operands:
+- **The manifest key.** `widenComparedRead` (BackendSpec, validated: it must spell `{0}` and `{type}`). TS sets it
+  to `({0} as {type})`, and the other three manifests leave it unset, so their output is byte-identical.
+- **Where it applies.** `IrExprCtx::emitChild` (emitter_base.cpp), for `node.lhs`/`node.rhs` of a `==`/`!=` whose
+  other operand is a literal or `null` (`isUnitLiteral`, under casts and a numeric sign). It applies when the operand
+  is not a `stableRead` and its printed text is a reference (`textIsReference`: no call, no operator, no literal).
+- **The stable reads:** `this`; a local or parameter no lambda assigns (`Var::assignedInLambda`, stamped by
+  capture analysis on every read); a module value; a static `let` or enum case; a record field or class `let` field
+  (`Member::fieldImmutable`, own or inherited, from lowering) of a stable read; an immutable string's argument-less
+  bound read. Everything else is widened: a `var` field, a static `var`, a computed property, an element, other
+  bound reads, and a lambda-assigned variable.
+- **Match needs nothing.** TS snapshots the scrutinee into an annotated `const _m: T`, so it is never narrowed.
+  Truthiness (`if (c.flag)`) narrows, but the later compare is widened, which is enough.
+- **Tests.** `tests_p44.cpp` `b1WidenComparedReads` covers each widened and each plain shape, the other three
+  targets, `textIsReference`, and the key's validation and round trip. Conformance `narrow_after_call.pg` has 12 rows,
+  and 0.10.9 gives 10 TS2367 errors under the library leg's strict `tsc`.
 
-### 3.3 PR C — `Meta` setter size (D9, only on S4's go)
+### 3.3 PR C — `Meta` setter size (D9; the maintainer chose to build it after S4)
 
 `metaEntry` (src/sema.cpp:4671) emits a call to a module-private helper keyed by (union, case, payload type). The using
 module gets one synthesized function per key. The design questions are S4's:
@@ -142,13 +150,13 @@ The setter's behavior and messages stay the same, and the `meta_members_*` confo
   an explicit API (S2), not `for`.
 - **SPEC, match:** an arm after an unguarded catch-all is an error (D3).
 - **SPEC and README, config:** `sourceRoot` (D6), next to `sharedOutput`.
-- **docs/plugin-authoring.md:** the `wrap` operand rule (D1), and the `narrowsComparedReads` trait (D8, PR B).
+- **docs/plugin-authoring.md:** the `wrap` operand rule (D1), and the `widenComparedRead` key (D8).
 - **docs/prd/PLAN.md:** a `## P44` section, updated by each PR.
 - **CLAUDE.md "Status & next step":** P43 merged, and P44's state (each PR).
 
 ## 5. Release notes (draft)
 
-**v0.10.10 (PR A)**
+**PR A (#109): the next release**
 - **TS:** a narrowing integer cast of an operand with a looser operator (`&`, `|`, `^`, `??`) keeps the operand whole.
   `(i16)(flags & 0xFFFF)` now gives -4384 for 61152, as on C#. (#108)
 - **C#:** a statement `match` prints `default:` for a `_` arm and `case var _ when …` for a guarded one. (#106)
@@ -164,11 +172,11 @@ The setter's behavior and messages stay the same, and the `meta_members_*` confo
 - a `for` over a non-iterable type, and an arm after a catch-all, were accepted before and are now errors;
 - namespaces change only if you add `sourceRoot`.
 
-**v0.10.11 (PR B)**
-- **TS:** a compare of a mutable field, static or element with a literal widens the read, so TS's narrowing no longer
-  survives a call that changes it. (#104)
+- **TS:** a read compared with a literal or `null` that a call can change (a `var` field, a static `var`, a property,
+  an element, a bound read, a lambda-assigned variable) is written `(c.code as number) === 100`, so tsc's narrowing no
+  longer survives a call that changes it. (#104, folded into PR A)
 
-**v0.10.12 (PR C, if S4 says go)**
+**PR C (#103): the release after**
 - `Meta.members`/`memberGroups` setters call one checked-unwrap helper per union case, for about half the size. (#103)
 
 ## 6. Out of scope

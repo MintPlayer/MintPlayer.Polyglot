@@ -218,6 +218,15 @@ struct BackendSpec {
     // operand and the emitter snapshots it through this template — `{tmp}` is a fresh temp name, `{0}` the
     // operand's text (PHP: `(${tmp} = {0})`) — and an expanded compound is never folded back to `op=`.
     std::string operandSnapshot;
+    // P44 D8 (issue #104): non-empty = the target's type checker narrows a read compared with a literal or `null`
+    // and keeps that narrowing across a call that may change the read (tsc: `c.code === 100`, then `advance(c)`,
+    // then `c.code === 200` is TS2367). The language narrows no such read (SPEC §4), so the emitter spells it
+    // through this template, which must not narrow: `{0}` is the read's text, `{type}` its declared type (TS:
+    // `({0} as {type})`). It applies to an `==`/`!=` operand compared with a literal or `null` that reads a
+    // location a call can change: a `var` field, a static `var`, a computed property, an element, a std-bound
+    // read, or a variable some lambda assigns, directly or through its receiver; and only when its printed text is a
+    // reference (no call).
+    std::string widenComparedRead;
     // P40 review r4 item 17: the target has a native `t ??= v` (store only when `t` is null). Off (Python), lowering
     // expands it to `if t == null { t = v }`, the target's receiver and indices evaluated once.
     bool nativeCoalesceAssign = false;

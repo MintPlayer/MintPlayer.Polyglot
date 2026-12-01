@@ -1,0 +1,163 @@
+// P44 (issue #104): a read compared with a literal or `null`, then a call that changes it, then a second compare.
+// The language narrows none of these reads (SPEC §4, narrowing), but tsc narrowed each one to the first literal and
+// kept that narrowing across the call: on 0.10.9 every function below was TS2367 under the library leg's strict tsc
+// ("the types '100' and '200' have no overlap"). TS now spells such a read `(c.code as number)`. Each row prints 1
+// when the second compare sees the changed value, as C# does.
+import "std.io"
+import { List } from "std.collections"
+
+class Cursor {
+  static var hits: i32 = 0
+  static let ZERO: i32 = 0
+  var code: i32 = 0
+  var flag: bool = false
+  var name: string = "a"
+  var next: Cursor? = null
+  let fixed: i32 = 7
+  var items: List<i32> = []
+  let size: i32 {
+    get => this.items.count
+  }
+  fn advance() {
+    this.code = 200
+    this.flag = false
+    this.name = "b"
+    this.next = Cursor()
+    this.items.add(1)
+    Cursor.hits = 5
+  }
+  fn selfCheck(): i32 {
+    if this.code == 100 {
+      this.advance()
+      if this.code == 200 { return 1 }
+    }
+    return 0
+  }
+}
+
+fn field(c: Cursor): i32 {
+  if c.code == 100 {
+    c.advance()
+    if c.code == 200 { return 1 }
+  }
+  return 0
+}
+
+fn earlyReturn(c: Cursor): i32 {
+  if c.code != 100 { return 0 }
+  c.advance()
+  if c.code == 200 { return 1 }
+  return 2
+}
+
+fn truthy(c: Cursor): i32 {
+  if c.flag {
+    c.advance()
+    if c.flag == false { return 1 }
+  }
+  return 0
+}
+
+fn text(c: Cursor): i32 {
+  if c.name == "a" {
+    c.advance()
+    if c.name == "b" { return 1 }
+  }
+  return 0
+}
+
+fn nullField(c: Cursor): i32 {
+  if c.next == null {
+    c.advance()
+    if c.next != null { return 1 }
+  }
+  return 0
+}
+
+fn count(c: Cursor): i32 {
+  if c.items.count == 0 {
+    c.advance()
+    if c.items.count == 1 { return 1 }
+  }
+  return 0
+}
+
+fn property(c: Cursor): i32 {
+  if c.size == 0 {
+    c.advance()
+    if c.size == 1 { return 1 }
+  }
+  return 0
+}
+
+fn staticField(c: Cursor): i32 {
+  if Cursor.hits == 0 {
+    c.advance()
+    if Cursor.hits == 5 { return 1 }
+  }
+  return 0
+}
+
+fn element(): i32 {
+  var xs: List<i32> = [0]
+  let set: () => i32 = () => {
+    xs[0] = 3
+    return 0
+  }
+  if xs[0] == 0 {
+    set()
+    if xs[0] == 3 { return 1 }
+  }
+  return 0
+}
+
+// The maintainer's S3 row: a `var` local that a lambda assigns, compared, then the lambda called.
+fn lambdaLocal(): i32 {
+  var code = 100
+  let adv: () => i32 = () => {
+    code = 200
+    return 0
+  }
+  if code == 100 {
+    adv()
+    if code == 200 { return 1 }
+  }
+  return 0
+}
+
+fn advanced(c: Cursor): i32 {
+  c.advance()
+  return 0
+}
+
+fn inMatch(c: Cursor): i32 => match c.code {
+  100 => advanced(c) + (if c.code == 200 { 1 } else { 2 }),
+  _ => 0
+}
+
+fn started(code: i32): Cursor {
+  let c = Cursor()
+  c.code = code
+  return c
+}
+
+fn main() {
+  print(field(started(100)))
+  print(earlyReturn(started(100)))
+  print(started(100).selfCheck())
+  let t = Cursor()
+  t.flag = true
+  print(truthy(t))
+  print(text(Cursor()))
+  print(nullField(Cursor()))
+  print(count(Cursor()))
+  print(property(Cursor()))
+  Cursor.hits = 0 // every advance() above set it
+  print(staticField(Cursor()))
+  print(element())
+  print(lambdaLocal())
+  print(inMatch(started(100)))
+  // Stable reads stay plain and keep their values: a `let` field and a static `let`.
+  let s = Cursor()
+  print(s.fixed == 7 && Cursor.ZERO == 0)
+}

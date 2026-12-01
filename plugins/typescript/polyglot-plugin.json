@@ -54,6 +54,7 @@
     },
     "blockStyle": "bracesKnR",
     "stmtEnd": ";",
+    "widenComparedRead": "({0} as {type})",
     "throwKeyword": "throw",
     "trueLit": "true",
     "falseLit": "false",

@@ -1,13 +1,16 @@
 # P44 — Mercator batch #101–#104, #106–#108: implementation plan
 
 This plan goes with [PRD.md](./PRD.md). The evidence for each issue, with file:line references at `5fee917`, is in
-[ANALYSIS.md](./ANALYSIS.md). **Three PRs** (D10), merged in order. Each merge auto-tags the next patch.
+[ANALYSIS.md](./ANALYSIS.md). The plan was **three PRs** (D10), merged in order, each auto-tagging the next patch.
+**As it went (2026-12-01):**
+- PR B was folded into PR A, on the maintainer's "new changes on this pull-request are still allowed".
+- PR C goes ahead on the maintainer's "we could/should do #103 anyway", after S4.
 
 | PR | Branch | Issues | Release |
 |---|---|---|---|
-| A | `issue-101-108-batch` | #108, #106, #107, #101, #102 | v0.10.10 |
-| B | `issue-104-ts-narrowing` (from master after A merges) | #104 | v0.10.11 |
-| C | `issue-103-meta-setters` (from master after B merges), **only on S4's go** | #103 | v0.10.12 |
+| A = **#109** | `issue-101-108-batch` | #108, #106, #107, #101, #102, **#104** | v0.10.10 (patch, as the task asked; the Mercator review noted 0.11.0 would follow 0.x semver, and that is the maintainer's `release:minor` label to add) |
+| ~~B~~ | — | (#104 is in A) | — |
+| C | `issue-103-meta-setters` (from master after A merges) | #103 | the release after A |
 
 **Discipline (CLAUDE.md):**
 - Nothing is built or tested locally. Implement every slice of a PR, commit, push, and let GitHub Actions verify. When
@@ -97,6 +100,6 @@ runs strict `tsc` over the TS output.
 | S1, S2 | ✅ 2026-12-01 (spikes/README.md): S1's 23 rows are pinned; S2 keeps `Bytes` iterable and expects no Mercator sites |
 | PR A slices A1–A7 | ✅ **PR #109, CI green in round 2 (2026-12-01); waiting for the maintainer's `/queue`.** A1 built: a new `emitChild` side `"primary"` (keeps the operand bare only when its printed text is lexically primary), on the TS cast's `else` branch. `side:"unary"` would have doubled the parentheses of an operand that already prints parenthesized (`(a + 1 \| 0)`). The `i64` cast site is a call argument and needs nothing. A2 built: D3 in sema, D2 in the C# manifest, `match_statement_wildcard.pg` + `.expected`. D3 has its own flag, because a typed binding (`d: Disk`) is a type test, not a catch-all. The stray `;` was dropped from D2 (Core-wide, cosmetic). A3 built: `refuseNonIterable` (positive rule, string hint, Map text unchanged), SPEC §4/§5/match. A4 built: key-aware `parenIfContains`, `interp_cross_namespace/` + `.expected`. A5 built: the `sourceRoot` key; `sourceRootOf` moved from main.cpp into pgconfig.hpp, so the tests can call it; the outside-root message names the key; README and SPEC. A6 built: the skipped attribute records are classified `'u'` from the linked unit (no new IR field); `meta_unqueried_attr/` + `.expected`. 0.10.9 also failed on Node, which could not link the module (the missing export is a SyntaxError at link time). A7: pushed; PR #109 opened with `Closes #101 #102 #106 #107 #108`, the #108 value table and the breaking-rule notes. CI round 1: the P41 acceptance loop flagged `meta_unqueried_attr` (D16 L3, see PRD D7); fixed by querying beside the attribute. Mercator census: 0 errors (spikes/README.md S2). |
 | S3 | ✅ done 2026-12-01: spelling L (widen the read). Enum cases stay plain on TS (no narrowing). Count 168 (upper bound). **The lambda-local row hits on valid `.pg`: back to the maintainer, with a recommendation.** |
-| PR B | ⏳ |
+| #104 (was PR B) | 🚧 2026-12-01: folded into #109. Built: `widenComparedRead` (TS `({0} as {type})`), `stableRead`/`textIsReference`/`isUnitLiteral` in emitter_base.cpp, `Member::fieldImmutable` (lower.cpp), `Var::assignedInLambda` (capture analysis), `b1WidenComparedReads`, conformance `narrow_after_call` (0.10.9: 10 × TS2367). The maintainer accepted S3's three recommendations; the probe added properties, bound reads and `let` fields of unstable receivers. Next: CI, then strict `tsc` over Mercator's TS emitted by the CI-built CLI (acceptance). |
 | S4, D9 gate | ✅ measured 2026-12-01: option 2 saves 47.0 % minified (13.4 % gzipped), so size passes. The cost is M–L (a new module-private declaration fact across four plugins), so the go/no-go is the maintainer's. |
-| PR C | ⏳ |
+| PR C | ⏳ go (the maintainer, 2026-12-01, after S4), as its own PR after #109 merges; #103 was commented on with S4's table before that decision, and gets an update when PR C opens. |
