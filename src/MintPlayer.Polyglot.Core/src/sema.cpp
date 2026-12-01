@@ -3854,7 +3854,7 @@ private:
                 } else {
                     TypeRef iter = s.value ? checkExpr(*s.value) : tUnknown();
                     elem = elementType(iter);
-                    refuseNonIterableExtern(iter, s.value ? s.value->pos : s.pos);
+                    refuseNonIterable(iter, s.value ? s.value->pos : s.pos);
                 }
                 std::unordered_set<std::string> assigned; // P40 D14: see While
                 collectAssigned(s.thenBody, false, false, assigned);
@@ -3906,28 +3906,41 @@ private:
             case StmtKind::Break: case StmtKind::Continue: break;
         }
     }
-    // P40 B4: an extern (native-bound) class is `for`-iterable only as List/Array/Iterable or through an
-    // indexer; anything else (a `Map`) would iterate whatever the native type happens to yield — keys on
-    // TS/Python, pairs on C#, values on PHP — so it is refused, pointing at a snapshot member when one exists.
-    void refuseNonIterableExtern(const TypeRef& t, SourcePos pos) {
-        if (t.kind != TypeRef::Kind::Named || t.nullable || isBuiltinType(t.name) || !externClassNames_.count(t.name))
-            return;
-        if (t.name == "List" || t.name == "Array" || t.name == "Iterable") return;
-        auto it = types_.find(t.name);
-        if (it == types_.end()) return;
-        std::vector<std::string> snaps;
-        for (const auto& m : it->second.members) {
-            if (m.kind == MemberKind::Operator && m.name == "get") return;
-            if (m.kind == MemberKind::Method && !m.isStatic && m.params.empty() && m.type.kind == TypeRef::Kind::Named &&
-                m.type.name == "List")
-                snaps.push_back(m.name);
+    // P44 D4 (issue #107) — `for` iterates only what every target iterates natively: a range (checked above), a `List`,
+    // an array, an `Iterable`, or an extern (native-bound) class with an indexer, the binding's promise that its native
+    // type iterates its elements (std's only one, `Bytes`, is `byte[]`, `Uint8Array`, `bytearray` and an `\ArrayObject`
+    // of ints: all four iterate it). Everything else used to pass with an unknown element type and emit a native loop
+    // the targets disagree on: a `Set`, `Queue` or class fails on C# (CS1579) and TS (TS2488); a `Map` iterates keys on
+    // TS/Python, pairs on C#, values on PHP (P40 B4, which refused externs only); a `string` iterates UTF-16 units on
+    // C#, code points on TS/Python and nothing on PHP. So the rule is positive, with a hint where there is a portable
+    // path: a zero-arg method returning a `List` (a snapshot: `.toList()`, `.keys()`), or a `string`'s index loop. An
+    // unknown type stays lenient (already reported). Nullability is not this rule's question, so a nullable `List` is
+    // judged like a `List`.
+    void refuseNonIterable(const TypeRef& t, SourcePos pos) {
+        if (t.kind == TypeRef::Kind::Named && t.name.empty()) return; // unknown: already reported
+        if (t.kind == TypeRef::Kind::Named) {
+            if (t.name == "List" || t.name == "Array" || t.name == "Iterable") return;
+            if (externClassNames_.count(t.name))
+                if (auto it = types_.find(t.name); it != types_.end())
+                    for (const auto& m : it->second.members)
+                        if (m.kind == MemberKind::Operator && m.name == "get") return;
         }
         std::string hint;
-        for (std::size_t i = 0; i < snaps.size(); ++i)
-            hint += (i == 0 ? "" : i + 1 == snaps.size() ? " or " : ", ") + std::string("'.") + snaps[i] + "()'";
-        diags_.error(pos, "'" + showTy(t) + "' is not iterable" +
-                              (hint.empty() ? std::string()
-                                            : "; iterate a snapshot instead: " + hint));
+        if (t.kind == TypeRef::Kind::Named && t.name == "string") {
+            hint = "; index it instead: 'for i in 0..s.len()' with 's.charAt(i)' or 's.codePointAt(i)', which count UTF-16 "
+                   "units on every target";
+        } else if (t.kind == TypeRef::Kind::Named) {
+            std::vector<std::string> snaps;
+            if (auto it = types_.find(t.name); it != types_.end())
+                for (const auto& m : it->second.members)
+                    if (m.kind == MemberKind::Method && !m.isStatic && m.params.empty() &&
+                        m.type.kind == TypeRef::Kind::Named && m.type.name == "List")
+                        snaps.push_back(m.name);
+            for (std::size_t i = 0; i < snaps.size(); ++i)
+                hint += (i == 0 ? "" : i + 1 == snaps.size() ? " or " : ", ") + std::string("'.") + snaps[i] + "()'";
+            if (!hint.empty()) hint = "; iterate a snapshot instead: " + hint;
+        }
+        diags_.error(pos, "'" + showTy(t) + "' is not iterable" + hint);
     }
     static bool isUnitT(const TypeRef& t) { return t.kind == TypeRef::Kind::Named && t.name == "unit" && !t.nullable; }
     // ---- P37 D: attributes (both tiers) + the Meta intrinsics -----------------------------------------

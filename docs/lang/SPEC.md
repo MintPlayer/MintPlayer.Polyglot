@@ -228,7 +228,8 @@ extern class Map<K: IMapKey, V> {
   with `has`. (The rule is general: an extern class with a member typed `T?` refuses a nullable `T`.)
 - **A `Map` is not directly `for`-iterable** — the natives yield keys, pairs or values, and mutation while
   iterating differs on every target. Iterate `m.keys()` or `m.values()`; they are copies, so mutating the map
-  inside the loop is safe and not observed by it.
+  inside the loop is safe and not observed by it. The same holds for `Set` and `Queue`: iterate `s.toList()`
+  (§5, *What `for` iterates*).
 - **Costs:** `remove` is O(n) on C# (`OrderedDictionary` shifts its entry array) and O(1) elsewhere;
   `keys()`/`values()` copy, O(n). The PHP target keeps string keys prefixed so `"10"` never becomes the
   integer `10` (a bare PHP array coerces numeric strings), and decodes them in `keys()`.
@@ -649,6 +650,12 @@ union Shape {
 `match` over a `union` is **exhaustiveness-checked at compile time** (P3) — a missing case is an error, not
 a fall-through.
 
+**An arm after a catch-all is an error** (P44, issue #106): once an unguarded `_`, or an untyped binding that is not a
+case (`other =>`), has matched every value, a later arm can never run (*this arm can never match: an earlier arm
+matches every value*). A guarded catch-all (`_ if big =>`) and a typed binding (`d: Disk =>`, a type test) are not
+catch-alls. In statement position a C# `match` is a `switch` statement, whose wildcard arm prints as `default:`
+(`case var _ when …:` when guarded).
+
 **Cases bare or qualified (P43 #95, D7).** A case is written bare (`Circle(r)`, `Empty`) or qualified by its union
 (`Shape.Circle(r)`, `Shape.Empty`), in expressions and in `match` arms alike; an enum's arm may be qualified too
 (`Direction.North =>`). **Importing a union makes its cases visible** (`import { Shape } from "./shapes"` is enough
@@ -831,6 +838,16 @@ break ; continue
 Loops iterate **either a range or an `Iterable<T>`** — one form, `for x in seq`. Ranges (`a..b`, `a..=b`)
 are recognized by the backends and emitted as C-style `for` loops where the bound is a plain integer range
 (readable output), or as iterator loops otherwise. `if`/`match` are expressions, so they can produce values.
+
+**What `for` iterates (P44, issue #107).** Exactly what every target iterates natively, and nothing else: a range, a
+`List<T>`, an array `T[]`, an `Iterable<T>` (a `yield` function, §7), and an extern class with an indexer (`operator
+fn get`; std's `Bytes`), whose binding promises that its native type iterates its elements. Anything else is an
+error, `'<T>' is not iterable`, with a hint where a portable path exists:
+- a type with a zero-argument method returning a `List` is iterated through that snapshot: `s.toList()` for `Set`
+  and `Queue`, `m.keys()`/`m.values()` for `Map` (§4);
+- a `string` is indexed: `for i in 0..s.len()` with `s.charAt(i)` or `s.codePointAt(i)`, which count UTF-16 units on
+  every target (§8). A native string loop does not: C# iterates UTF-16 units, TS and Python code points, PHP nothing;
+- a scalar, a union, a plain class (also one with a user `operator fn get`) has no `for` form.
 
 **Ranges (P40 A2).**
 - **Precedence is Rust's:** `..`/`..=` is the *loosest* binary form and does not chain, so `0..n - 1`,

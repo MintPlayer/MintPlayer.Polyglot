@@ -72,6 +72,40 @@ void a2MatchArms() {
           "P44 D3: a typed binding is a type test, not a catch-all");
 }
 
+void a3ForIterability() {
+    // #107 (D4): `for` used to accept any type it could not find an element type for, and emit a native loop no
+    // target agreed on. It now iterates only a range, a List, an array, an Iterable or an extern class with an indexer.
+    auto refused = [](const std::string& src, const std::string& what) { return has(typeErr(src), "'" + what + "' is not iterable"); };
+    const std::string set =
+        "import { Set } from \"std.collections\"\nfn f(s: Set<string>): i32 {\n  var n = 0\n  for x in s {\n    n += 1\n  }\n"
+        "  return n\n}\n";
+    check(refused(set, "Set<string>") && has(typeErr(set), "'.toList()'"),
+          "P44 #107: `for` over a std Set is refused, pointing at `.toList()`");
+    check(refused("import { Queue } from \"std.collections\"\nfn f(q: Queue<i32>) {\n  for x in q {\n  }\n}\n", "Queue<i32>"),
+          "P44 #107: `for` over a std Queue is refused");
+    const std::string str = "fn f(s: string) {\n  for c in s {\n  }\n}\n";
+    check(refused(str, "string") && has(typeErr(str), "'for i in 0..s.len()'") && has(typeErr(str), "'s.charAt(i)'"),
+          "P44 #107: `for` over a string is refused (UTF-16 units on C#, code points on TS, nothing on PHP), pointing at an index loop");
+    check(refused("fn f(n: i32) {\n  for c in n {\n  }\n}\n", "i32"), "P44 #107: `for` over a scalar is refused");
+    check(refused("class Cells {\n  constructor() {}\n  operator fn get(i: i32): i32 => i\n}\nfn f(c: Cells) {\n  for x in c {\n  }\n}\n",
+                  "Cells"),
+          "P44 #107: `for` over a non-extern class with an indexer is refused (it emitted foreach over the object)");
+    // The Map refusal (P40 B4) keeps its text.
+    const std::string map = typeErr("fn f(m: Map<string, i32>) {\n  for k in m {\n  }\n}\n");
+    check(has(map, "'Map<string, i32>' is not iterable") && has(map, "'.keys()' or '.values()'"),
+          "P44 #107: the Map refusal and its snapshot hint are unchanged");
+    // What every target iterates natively still passes.
+    const std::string ok =
+        "import { List, Set } from \"std.collections\"\nimport { Bytes } from \"std.binary\"\n"
+        "fn gen(n: i32): Iterable<i32> {\n  var i = 0\n  while i < n {\n    yield i\n    i += 1\n  }\n}\n"
+        "fn f(s: Set<string>, xs: i32[], b: Bytes, l: List<i32>, ml: List<i32>?): i32 {\n  var n = 0\n"
+        "  for x in s.toList() {\n    n += 1\n  }\n  for x in xs {\n    n += x\n  }\n  for x in b {\n    n += (i32)x\n  }\n"
+        "  for x in l {\n    n += x\n  }\n  for x in gen(3) {\n    n += x\n  }\n  for i in 0..3 {\n    n += i\n  }\n"
+        "  if ml != null {\n    for x in ml {\n      n += x\n    }\n  }\n  return n\n}\n";
+    check(typeErr(ok).empty(), "P44 #107: a range, a List, an array, an Iterable, Bytes and a snapshot still iterate (" +
+                                   typeErr(ok) + ")");
+}
+
 } // namespace
 
 void run_p44() {
@@ -79,4 +113,6 @@ void run_p44() {
     a1CastOperands();
     // ---- PR A, slice A2: wildcard arms of a C# switch statement; no arm after a catch-all (#106, D2, D3) ----------
     a2MatchArms();
+    // ---- PR A, slice A3: `for` iterates only what every target iterates natively (#107, D4) -----------------------
+    a3ForIterability();
 }
