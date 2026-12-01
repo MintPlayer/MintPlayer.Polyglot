@@ -602,6 +602,19 @@ void slice10DirectoryNamespaces() {
               has(phpGeo, "ShapesModule::$UNIT = 1;"),
           "P43 D18: PHP's module class holds static functions and properties, initialised after the class");
 
+    // #91's repro: a class method reads a `let` imported from a module in the same folder. C# emitted the bare name,
+    // with no `using static` in the reading file (CS0103); every target now names the module's class.
+    MapModuleResolver names({{"./names", "let greeting: string = \"hello\"\n"}});
+    const char* greeter = "import { greeting } from \"./names\"\n"
+                          "class Greeter {\n  constructor() {\n  }\n\n  fn greet(): string => greeting\n}\n";
+    EmitResult csGreet = compile(greeter, findTarget("csharp"), &names, LibConfig{}, "greeter.pg");
+    check(csGreet.ok && has(csGreet.code, "class Greeter") && has(csGreet.code, "NamesModule.greeting") &&
+              !has(csGreet.code, "=> greeting;") && !has(csGreet.code, "using static"),
+          "P43 #91: C# reads an imported let inside a class through its module class (" + firstErr(csGreet) + ")");
+    EmitResult phpGreet = compile(greeter, findTarget("php"), &names, LibConfig{}, "greeter.pg");
+    check(phpGreet.ok && has(phpGreet.code, "NamesModule::$greeting") && !has(phpGreet.code, "global $"),
+          "P43 #91: PHP reads it through its module class too (" + firstErr(phpGreet) + ")");
+
     // Folder names: `my-geo` -> MyGeo, `geo.core` -> Geo\Core; a folder that is no identifier is refused.
     MapModuleResolver named({{"./my-geo/a", "fn one(): i32 => 1\n"}, {"./geo.core/b", "fn two(): i32 => 2\n"}});
     EmitResult nm = compile("import { one } from \"./my-geo/a\"\nimport { two } from \"./geo.core/b\"\nfn f(): i32 => one() + two()\n",
