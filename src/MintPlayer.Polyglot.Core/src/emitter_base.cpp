@@ -634,8 +634,17 @@ std::string IrExprCtx::builtin(const std::string& name, const std::vector<std::s
     // P40 A6 — {"fn":"parenIfContains","args":[<chars>, <text>]}: parenthesize <text> when it contains any of
     // <chars> (manifest data). C# uses it for an interpolation hole, where a top-level ':' starts a format
     // specifier; a false positive (a ':' nested in a call or a string) costs only harmless parentheses.
-    if (name == "parenIfContains" && args.size() >= 2)
-        return args[1].find_first_of(args[0]) == std::string::npos ? args[1] : "(" + args[1] + ")";
+    // P44 D5 (issue #101): the text is not final yet. A reference to another module's name is still a declaration key
+    // here, and finishEmit may prefix it with the layout's qualifier (C# `global::Ns.`, P43 D18) after this decision,
+    // so `{global::Ns.TypesModule.f(v)}` reached the output and C# read `global` with the format `:Ns…` (CS0103).
+    // A keyed text counts as containing the qualifier's characters; a same-namespace reference, which stays
+    // unqualified, gains only harmless parentheses.
+    if (name == "parenIfContains" && args.size() >= 2) {
+        const bool now = args[1].find_first_of(args[0]) != std::string::npos;
+        const bool later = !now && args[1].find(declkey::kOpen) != std::string::npos &&
+                           spec_.moduleLayout.qualifiedPrefix.find_first_of(args[0]) != std::string::npos;
+        return now || later ? "(" + args[1] + ")" : args[1];
+    }
     // P40 review r4 item 21 — {"fn":"parenIfStarts","args":[<token>, <text>]}: parenthesize <text> when it begins
     // with <token> (manifest data). TS uses it for an arrow's expression body: `() => {…}` would parse an object
     // literal (a union-case construction) as a block.

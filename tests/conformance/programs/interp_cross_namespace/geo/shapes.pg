@@ -1,0 +1,4 @@
+// P44 (issue #101): the module in another folder, so on C# and PHP in another namespace.
+fn versionName(v: i32): string => "AC${v}"
+
+let LABEL: string = "shapes"

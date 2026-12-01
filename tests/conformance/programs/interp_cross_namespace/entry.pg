@@ -1,0 +1,15 @@
+// P44 (issue #101): a string hole that reads another folder's module function or value. On C# that module is another
+// namespace (P43 D18), and the reference is qualified from the global namespace after emission: the hole printed
+// `{global::Geo.ShapesModule.versionName(v)}`, where C# reads the first ':' as the start of a format specifier and
+// fails with CS0103 ('global' does not exist). The hole is now parenthesized. The csc oracle compiles it; the golden
+// pins the shared output.
+import { versionName, LABEL } from "./geo/shapes"
+
+fn local(v: i32): string => "L${v}"
+
+fn describe(v: i32): string => "File version: ${versionName(v)}, ${LABEL}, ${local(v)}"
+
+fn main() {
+  print(describe(18))         // File version: AC18, shapes, L18
+  print("${versionName(32)}") // AC32
+}

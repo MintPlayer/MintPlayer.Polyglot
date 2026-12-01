@@ -106,6 +106,34 @@ void a3ForIterability() {
                                    typeErr(ok) + ")");
 }
 
+LibConfig rootNamespace(const std::string& target, const std::string& ns) {
+    LibConfig lib;
+    lib.targetOptions = [target, ns](const std::string& t, const std::string&) {
+        return t == target ? std::map<std::string, std::string>{{"namespace", ns}} : std::map<std::string, std::string>{};
+    };
+    return lib;
+}
+
+void a4InterpolationHoles() {
+    // #101 (D5): a string hole that reads another folder's module (another namespace on C#, P43 D18) is qualified by
+    // finishEmit after emission — `{global::App.Geo.ShapesModule.name(v)}` — and C# reads the first ':' of a hole as a
+    // format specifier (CS0103 'global'). The hole guard now counts a declaration key as the qualifier it may become.
+    MapModuleResolver geo({{"./geo/shapes", "fn name(v: i32): string => \"N${v}\"\nlet LABEL: string = \"L\"\n"}});
+    const char* entry =
+        "import { name, LABEL } from \"./geo/shapes\"\nfn here(v: i32): string => \"h${v}\"\n"
+        "fn f(v: i32): string => \"x ${name(v)} ${LABEL} ${here(v)}\"\n";
+    EmitResult cs = compile(entry, findTarget("csharp"), &geo, rootNamespace("csharp", "App"), "main.pg");
+    check(cs.ok, "P44 #101: the cross-namespace interpolation compiles on C#" + (cs.ok ? std::string() : " (" + firstErr(cs) + ")"));
+    check(has(cs.code, "{(global::App.Geo.ShapesModule.name(v))}") && has(cs.code, "{(global::App.Geo.ShapesModule.LABEL)}"),
+          "P44 #101: a C# hole reading another namespace's function or value is parenthesized");
+    check(!has(cs.code, "{global::"), "P44 #101: no C# hole starts with `global::`");
+    // The same guard on a target whose holes are concatenation (PHP's qualifier `\` is not a ':') changes nothing there.
+    for (const char* t : {"typescript", "python", "php"}) {
+        EmitResult r = compile(entry, findTarget(t), &geo, std::string(t) == "php" ? rootNamespace(t, "App") : LibConfig{}, "main.pg");
+        check(r.ok, "P44 #101: the cross-namespace interpolation compiles on " + std::string(t) + (r.ok ? "" : " (" + firstErr(r) + ")"));
+    }
+}
+
 } // namespace
 
 void run_p44() {
@@ -115,4 +143,6 @@ void run_p44() {
     a2MatchArms();
     // ---- PR A, slice A3: `for` iterates only what every target iterates natively (#107, D4) -----------------------
     a3ForIterability();
+    // ---- PR A, slice A4: a C# hole reading another namespace is parenthesized (#101, D5) --------------------------
+    a4InterpolationHoles();
 }
