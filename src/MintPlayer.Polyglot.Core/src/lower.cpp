@@ -687,6 +687,7 @@ public:
             f.isIterator = sawYield_;
             f.tempsUsed = endBody();
             f.originModule = fn.originModule;
+            f.modulePrivate = fn.modulePrivate; // P44 D14 (#103)
             f.globalRefs = scanGlobalRefs(moduleGlobals_, fn.params, fn.body, nullptr);
             m.functions.push_back(std::move(f));
         }

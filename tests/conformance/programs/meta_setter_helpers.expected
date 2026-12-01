@@ -1,0 +1,12 @@
+ok
+5
+Arc.a: the value is not a V.Int
+ok
+true
+Arc.label: the value is not a V.Text
+ok
+7
+Box.b: the value is not a V.Int
+ok
+hi
+Box.note: the value is not a V.Text

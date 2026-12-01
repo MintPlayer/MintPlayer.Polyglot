@@ -46,7 +46,9 @@ void run_p42_meta() {
         check(has(cs.code, "new MetaMember<Line, Code, DxfValue>(") && has(cs.code, "(\"flags\", new Code(70)") &&
                   has(cs.code, "(\"thickness\", new Code(39)"),
               "P42 R3: C# builds each entry as a MetaMember with its name and the attribute's inline construction");
-        check(has(cs.code, "_pg_o.flags") && has(cs.code, "\"Line.flags: the value is not a DxfValue.Int\""),
+        // P44 #103 (D11): the case test is the module's one `_pg_as<Case>` helper; the setter passes "Owner.member".
+        check(has(cs.code, "_pg_o.flags") && has(cs.code, "_pg_asInt(_pg_v, \"Line.flags\")") &&
+                  has(cs.code, "\": the value is not a DxfValue.Int\""),
               "P42 R3: C# reads the member in the getter and names the wrong case in the setter's throw");
         check(!has(cs.code, "\"Line.thickness: the value is not"),
               "P42 R3: a `let` member gets no setter (C#)");
@@ -57,7 +59,7 @@ void run_p42_meta() {
         check(ts.ok, "P42 R3: a Meta.members table compiles on TS" + diagText(ts));
         check(has(ts.code, "new MetaMember") && has(ts.code, "\"flags\", new Code(70)") &&
                   has(ts.code, "\"thickness\", new Code(39)") && has(ts.code, "_pg_o.flags") &&
-                  has(ts.code, "\"Line.flags: the value is not a DxfValue.Int\""),
+                  has(ts.code, "_pg_asInt(_pg_v, \"Line.flags\")") && has(ts.code, "\": the value is not a DxfValue.Int\""),
               "P42 R3: TS builds the same entries, getter and setter text");
         check(has(ts.code, "from \"./__polyglot_std_meta\"") && !has(ts.code, "class MetaMember"),
               "P42 R3: TS imports MetaMember from the std.meta file instead of defining it");

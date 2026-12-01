@@ -344,6 +344,13 @@ struct FunctionDecl {
     std::vector<AttrUse> attributes; // P37 D: attributes attached to this function
     bool isAsync = false;          // `async fn` — a coroutine; each backend wraps the return in Task/Promise/async def (§4.7)
     std::string originModule;      // module linking (§4.5): "" = entry-own; a canonical path = imported user module; "<prelude>" = core/lib/std
+    // P44 D14/D15 (#103): a function the COMPILER wrote — a `Meta` setter's checked-unwrap helper, synthesized by sema
+    // in the module whose `Meta` call needs it. `synthesized`: no user spelled it, so the name walker and the D16
+    // scope pass skip it whole (as they skip a desugared subtree) and its position is a line-0 identity (D13).
+    // `modulePrivate`: not part of the module's API — never imported, and each plugin prints it outside the module's
+    // exports as its manifest's `modulePrivate` key declares (`decl.isModulePrivate`).
+    bool synthesized = false;
+    bool modulePrivate = false;
 };
 
 // A per-target call-site binding for a method/property: raw target code with `$this` (the receiver)

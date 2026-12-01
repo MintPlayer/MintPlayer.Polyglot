@@ -216,6 +216,7 @@
     "typeOnlyImports": ["union", "interface"],
     "unboundImports": ["unionCase"],
     "assignmentOrder": "targetFirst",
+    "modulePrivate": "fact",
     "exprStmt": { "parenIfStarts": ["{"] },
     "wrapAtom": {
       "recvPrimary": [
@@ -3438,7 +3439,10 @@
     "tsFnSig": {
       "tmpl": [
         {
-          "call": "tsExport"
+          "case": {
+            "when": [ [ { "eq": ["decl.isModulePrivate", "true"] }, "" ] ],
+            "else": { "call": "tsExport" }
+          }
         },
         {
           "case": {

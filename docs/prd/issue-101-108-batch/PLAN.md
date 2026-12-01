@@ -55,12 +55,14 @@ Order: A3 after S2. A2 before A7's SPEC text. Everything else is independent.
 | B1 | **The widening fact and trait (D8).** The `Binary` fact (ir.hpp), set in lower.cpp next to `snapshotLhs` and gated on the trait. `node.widenLhs` and `node.lhsType`. The TS `Binary` arm and `switch`. | #104 | ir.hpp:134–150; lower.cpp ~1363–1371; src/emitter_base.cpp:96–108; typescript json:39–41, 4202 | M |
 | B2 | **Docs.** plugin-authoring (the trait), PLAN.md, CLAUDE.md. | — | docs | S |
 
-## PR C slices (only on S4's go)
+## PR C slices (go: the maintainer, after S4; branch `issue-103-meta-setters` from `642d7d6`)
 
 | # | Slice | Closes | Main code | Size |
 |---|---|---|---|---|
 | C0 | **Spike S4.** | — | scratch | S |
-| C1 | **Per-case unwrap helpers (D9).** Synthesized module-private functions; `metaEntry` calls them. The goldens in tests_p42_meta.cpp. | #103 | src/sema.cpp:4251–4460, 4671–4740 | M–L |
+| C1 | **Helper synthesis (D11–D13).** `metaHelper` in sema: key, name (D12), line-0 identity (D13), `FnSig` registration, deferred body check; `metaEntry` calls it. `OriginScope`: line 0 has no origin. | #103 | sema.cpp (`metaEntry`, `run`), emitter_base.hpp | M |
+| C1b | **Module-private (D14, D15).** `FunctionDecl::{modulePrivate,synthesized}`, `ir::Function::modulePrivate`, `decl.isModulePrivate`; spec key `modulePrivate` (required, validated); TS/C#/Python/PHP manifests; capability walker and scope pass skip; `allNamesByCanon` leaves it out. | #103 | ast.hpp, ir.hpp, lower.cpp, emitter_base.cpp, backend_spec*.cpp/hpp, backend.cpp, capability.cpp, compiler.cpp, plugins | M |
+| C1c | **Tests.** tests_p42_meta.cpp assertions; a new `c1MetaSetterHelpers` (one helper per case and module, private on every target, R1: the same text alone and in a build, messages unchanged, spec-key validation); a conformance program with two modules that share a union. | #103 | tests | S |
 | C2 | **Docs.** | — | docs | S |
 
 ## Test matrix
@@ -102,4 +104,5 @@ runs strict `tsc` over the TS output.
 | S3 | ✅ done 2026-12-01: spelling L (widen the read). Enum cases stay plain on TS (no narrowing). Count 168 (upper bound). **The lambda-local row hits on valid `.pg`: back to the maintainer, with a recommendation.** |
 | #104 (was PR B) | ✅ 2026-12-01: folded into #109. Built: `widenComparedRead` (TS `({0} as {type})`), `stableRead`/`textIsReference`/`isUnitLiteral` in emitter_base.cpp, `Member::fieldImmutable` (lower.cpp), `Var::assignedInLambda` (capture analysis), `b1WidenComparedReads`, conformance `narrow_after_call` (0.10.9: 10 × TS2367). The maintainer accepted S3's three recommendations; the probe added properties, bound reads and `let` fields of unstable receivers. **CI green (round 2; round 1 was a raw-string delimiter in the test).** **Acceptance met:** Mercator (`git archive` at Spark `339faada3`) built by the CI-built CLI gives 164 widened compares in 21 files, and strict `tsc` with Mercator's own options reports **0 errors**. |
 | S4, D9 gate | ✅ measured 2026-12-01: option 2 saves 47.0 % minified (13.4 % gzipped), so size passes. The cost is M–L (a new module-private declaration fact across four plugins), so the go/no-go is the maintainer's. |
-| PR C | ⏳ go (the maintainer, 2026-12-01, after S4), as its own PR after #109 merges; #103 was commented on with S4's table before that decision, and gets an update when PR C opens. |
+| PR A merge | ✅ **#109 merged 2026-12-01 as `642d7d6`** (the maintainer's `/queue`); auto-tag made **v0.10.10**. The CLI release run's macOS x64 job got no runner for 15 min and was cancelled, so `github-release`/`nuget` were skipped; its failed jobs were re-run. |
+| PR C | 🚧 built 2026-12-01 on `issue-103-meta-setters` (from `642d7d6`): D11–D15 (PRD §3.3), `c1MetaSetterHelpers`, conformance `meta_setter_helpers/` (its golden checked against 0.10.9's inline setters on TS, Python and PHP). Next: CI, then Mercator's minified `dxfmaps.ts` size and strict `tsc` with the CI-built CLI. |

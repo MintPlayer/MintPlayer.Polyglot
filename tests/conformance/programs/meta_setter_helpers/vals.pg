@@ -1,0 +1,33 @@
+// P44 (issue #103): a `Meta` setter calls its module's checked-unwrap helper for the member's case (`_pg_asInt`,
+// `_pg_asNText`) instead of inlining the case test. This module and the entry each build a table over the same union,
+// so each declares its own helpers; the entry imports this module bare, which makes this module's helpers visible to
+// it as well, and each setter must still bind its own module's. The messages are the ones the inline setter threw.
+import { List } from "std.collections"
+
+attribute Code(n: i32)
+
+union V {
+  Int(n: i32),
+  Text(s: string?)
+}
+
+class Arc {
+  [Code(1)] var a: i32 = 0
+  [Code(2)] var label: string? = "x"
+}
+
+// Write `v` through this module's own table: "ok", or the setter's message.
+fn setArc(arc: Arc, i: i32, v: V): string {
+  let table = Meta.members<Arc, Code, V>()
+  var result = "no setter"
+  let s = table[i].set
+  if s != null {
+    try {
+      s(arc, v)
+      result = "ok"
+    } catch (e: Error) {
+      result = e.message
+    }
+  }
+  return result
+}

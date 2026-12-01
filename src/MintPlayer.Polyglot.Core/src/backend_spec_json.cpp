@@ -277,6 +277,13 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
         r.errors.push_back("backend spec: 'widenComparedRead' must spell both '{0}' (the read) and '{type}' (its declared type)");
         return r;
     }
+    r.spec.modulePrivate = doc["modulePrivate"].asString(); // P44 D14 (#103); required at plugin load (backend.cpp)
+    if (!r.spec.modulePrivate.empty() && r.spec.modulePrivate != "fact" && r.spec.modulePrivate != "underscore" &&
+        r.spec.modulePrivate != "public") {
+        r.errors.push_back("backend spec: 'modulePrivate' must be \"fact\", \"underscore\" or \"public\" (got \"" +
+                           r.spec.modulePrivate + "\")");
+        return r;
+    }
     r.spec.nativeCoalesceAssign  = doc["nativeCoalesceAssign"].asBool(false);
     { // P40 review r5 item 23: required — a forgotten order would silently write a rebound slot (anti-silent-drop)
         const json::Value& ao = doc["assignmentOrder"];
@@ -713,6 +720,7 @@ std::string backendSpecToJson(const BackendSpec& spec) {
            std::string(",\"nativeCompoundAssign\":") + (spec.nativeCompoundAssign ? "true" : "false") +
            (spec.operandSnapshot.empty() ? std::string() : ",\"operandSnapshot\":" + json::quote(spec.operandSnapshot)) +
            (spec.widenComparedRead.empty() ? std::string() : ",\"widenComparedRead\":" + json::quote(spec.widenComparedRead)) +
+           (spec.modulePrivate.empty() ? std::string() : ",\"modulePrivate\":" + json::quote(spec.modulePrivate)) +
            std::string(",\"nativeCoalesceAssign\":") + (spec.nativeCoalesceAssign ? "true" : "false") +
            std::string(",\"assignmentOrder\":") + (spec.assignValueFirst ? "\"valueFirst\"" : "\"targetFirst\"") +
            [&] {

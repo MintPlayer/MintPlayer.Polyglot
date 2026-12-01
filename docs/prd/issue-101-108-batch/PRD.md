@@ -135,14 +135,44 @@ narrowed reads than D8 named, so the rule moved to the one place every `Binary` 
 
 ### 3.3 PR C — `Meta` setter size (D9; the maintainer chose to build it after S4)
 
-`metaEntry` (src/sema.cpp:4671) emits a call to a module-private helper keyed by (union, case, payload type). The using
-module gets one synthesized function per key. The design questions are S4's:
-- the name under D15's module-scoped names;
-- the visibility;
-- the LSP model;
-- where Python and PHP put a module-private function.
+**Designed 2026-12-01, on master after #109 (`642d7d6`).** Each setter calls one checked-unwrap helper per
+(union, case, strictness), and the helper lives in the module whose `Meta` call needs it.
 
-The setter's behavior and messages stay the same, and the `meta_members_*` conformance programs pin them.
+- **D11, the helper.** `metaEntry` (sema.cpp) asks for a helper by key (module, V, case, strict or nullable) and
+  synthesizes it on first use as an ordinary `.pg` function, built from the same nodes the inline setter used:
+  - strict: `fn _pg_as<Case>(_pg_v: V, _pg_at: string): P`, which matches, throws
+    `_pg_at + ": the value is not a V.Case"` on a miss, and returns the payload;
+  - nullable: `fn _pg_asN<Case>(_pg_v: V, _pg_at: string): P?`, which tests the case first, as before.
+  The setter keeps what is per member: `_pg_o.m = _pg_asReal(_pg_v, "Line.x")`, plus the `(E)` cast for an enum
+  and the `as M` downcast and its own throw for a base-class case. Every message is unchanged, and the
+  `meta_members_*` conformance goldens pin them.
+- **D12, names.** The prefix `_pg_` is reserved for the compiler (P40 B3), so no user name can clash. Two keys
+  that would print the same name in one module, compared without case (PHP methods ignore case), take `_2`,
+  `_3`… in the module's own order. So the name depends only on the module (D16 R1).
+- **D13, identity and origin.** Sema keys declarations by position, and every helper of one `Meta` call would
+  share its position. So a helper sits at **line 0** (ast.hpp: line 0 = synthesized), with a per-module ordinal
+  as its column, and `OriginScope` treats line 0 as having no origin. A shared helper has no single `.pg` line,
+  so it is hidden from coverage the way a prelude is, and C# never sees `#line 0` (CS1576). The setter call
+  keeps the `Meta` call's line.
+- **D14, module-private.** `FunctionDecl::modulePrivate` → `ir::Function::modulePrivate` → the fact
+  `decl.isModulePrivate`. Each plugin declares how it spells it, under a new required spec key
+  `modulePrivate` (anti-silent-drop; a missing key is a load error):
+  - `"fact"`: its rules read the fact, which load-time validation checks. TS drops `export`, and C# prints
+    `internal static` (a module's classes are its siblings, so `private` would not reach them).
+  - `"underscore"`: the leading `_` the name already has is the target's convention (Python).
+  - `"public"`: the target has no visibility that hides a member from the API and still lets the module's
+    other classes call it. PHP keeps `public static` under the reserved name.
+- **D15, the passes.** `FunctionDecl::synthesized` makes the capability name walker and the D16 scope pass skip
+  the helper whole, as they already skip a desugared subtree. The importers' name lists (`allNamesByCanon`) leave
+  it out, so a bare import never names it. The LSP model never registers it: it is created after
+  `registerUserSymbols`, outside any indexed body. A call to a helper binds the helper of its own module
+  (`metaHelperSigs_`, a table of its own beside `fns_`): a bare import makes the other module's same-signature
+  helper visible too. **Known limit:** a target with `"namespaceGranularity": "closure"` (none is in-box since
+  P43 D18) puts every module's functions in one class. On such a target, two modules' helpers of one name are
+  refused by `checkClosureNames`, as any two same-signature functions are. Nothing is miscompiled.
+- **Checking order.** A helper's signature enters `fns_` when it is synthesized, so the setter's call resolves
+  at once. Its body is checked after every other body, and before `assignLinkNames`, `checkThroughCalls` and
+  `checkFlow`. The function list is never grown while it is walked.
 
 ## 4. Spec and documentation changes
 

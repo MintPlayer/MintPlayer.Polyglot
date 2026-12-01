@@ -378,6 +378,7 @@ public:
 
     void run(const CompilationUnit& u) {
         for (const auto& f : u.functions) {
+            if (f.synthesized) continue; // P44 D15 (#103): a compiler-written helper — its `_pg_` names are ours
             prelude_ = ir::isPreludeOrigin(f.originModule);
             add(f.name, f.namePos);
             params(f.params);

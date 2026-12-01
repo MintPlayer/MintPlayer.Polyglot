@@ -806,6 +806,11 @@ writer walking every entity, builds the table once in a module-level `let` and r
 reads or writes the object it is handed. The conformance program `meta_members_module_let` pins this on all
 four targets.
 
+A setter tests the case through one helper per union case in its module (P44, #103). The helper unwraps the case
+or throws, so the setter reads `_pg_o.x = _pg_asReal(_pg_v, "Line.x")`, and a table of many members carries each
+case test once, not once per member. Each module that builds a table declares the helpers it uses. They are private
+to it and never imported, and the messages are the same as before.
+
 Each member is matched to one case of `V`, by these rules:
 - A case whose payload type equals the member's type wins.
 - Otherwise the member takes the single case whose payload is a class or interface the member's type extends.

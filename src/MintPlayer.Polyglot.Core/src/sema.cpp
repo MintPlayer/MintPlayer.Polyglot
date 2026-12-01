@@ -621,6 +621,7 @@ public:
             popGenerics(d.generics);
             currentThis_ = tUnknown();
         }
+        checkMetaHelpers(unit); // P44 D11 (#103): the `Meta` setters' helpers, after every body that could ask for one
         assignLinkNames(unit);
         checkThroughCalls(unit); // review r4 (part 2): what an initializer reads through the calls it makes
         // P40 review (A9/B11): reachability, missing returns, field definite assignment, self-comparison.
@@ -4639,15 +4640,24 @@ private:
         s->value = std::move(value);
         return s;
     }
-    // `if cond { throw Error("text") }`
-    static StmtPtr mtThrowIf(ExprPtr cond, const std::string& text, SourcePos p) {
+    // `if cond { throw Error(message) }`
+    static StmtPtr mtThrowIfExpr(ExprPtr cond, ExprPtr message, SourcePos p) {
         auto th = mtStmt(StmtKind::Throw, p);
         auto err = mtCall(mtName("Error", p), p);
-        err->args.push_back(mtStr(text, p));
+        err->args.push_back(std::move(message));
         th->value = std::move(err);
         auto s = mtStmt(StmtKind::If, p);
         s->value = std::move(cond);
         s->thenBody.push_back(std::move(th));
+        return s;
+    }
+    // `if cond { throw Error("text") }`
+    static StmtPtr mtThrowIf(ExprPtr cond, const std::string& text, SourcePos p) {
+        return mtThrowIfExpr(std::move(cond), mtStr(text, p), p);
+    }
+    static StmtPtr mtReturn(ExprPtr v, SourcePos p) {
+        auto s = mtStmt(StmtKind::Return, p);
+        s->value = std::move(v);
         return s;
     }
     // `match _pg_v { Case(_pg_x) => _pg_x, _ => null }`, or with `test` `match _pg_v { Case(_) => true, _ => false }`.
@@ -4704,22 +4714,25 @@ private:
             entry->args.push_back(mtNode(ExprKind::NullLit, p));
             return entry;
         }
-        // the setter: (_pg_o: T, _pg_v: V) => { … }
+        // the setter: (_pg_o: T, _pg_v: V) => { … }. P44 D11 (#103): the case test and its throw live in one helper per
+        // (module, V, case, strictness) — `_pg_o.m = _pg_asReal(_pg_v, "Line.x")` — and the setter keeps only what is
+        // per member: the enum cast, or a base-class case's downcast and its own throw. The messages are unchanged.
         const std::string where = m.owner + "." + m.name + ": ";
-        const std::string caseText = where + "the value is not a " + vn + "." + fit.kase;
         auto setter = mtNode(ExprKind::Lambda, p);
         setter->flag = true;
         setter->params.push_back(mtParam("_pg_o", tT, p));
         setter->params.push_back(mtParam("_pg_v", tV, p));
         auto& b = setter->block;
         auto isNull = [&](const char* n, const char* op) { return mtBinary(op, mtName(n, p), mtNode(ExprKind::NullLit, p), p); };
-        TypeRef slot = fit.payload; // the payload, made nullable for the null sentinel
-        slot.nullable = true;
+        auto unwrap = [&](bool nullable) { // _pg_as<Case>(_pg_v, "Owner.member")
+            auto call = mtCall(mtName(metaHelper(p, tV, vn, fit, nullable), p), p);
+            call->args.push_back(mtName("_pg_v", p));
+            call->args.push_back(mtStr(m.owner + "." + m.name, p));
+            return call;
+        };
         if (!m.type.nullable) {
-            // let _pg_r: P? = match …;  if _pg_r == null { throw };  then the member takes _pg_r!
-            b.push_back(mtLet("_pg_r", mtCaseMatch(fit.kase, false, p), p, &slot));
-            b.push_back(mtThrowIf(isNull("_pg_r", "=="), caseText, p));
-            auto value = mtWrap(ExprKind::NullAssert, mtName("_pg_r", p), p);
+            // the member takes the payload (the helper throws on another case)
+            ExprPtr value = unwrap(false);
             if (fit.how == How::Enum) {
                 value = mtWrap(ExprKind::Cast, std::move(value), p, m.type); // unchecked `(E)n`, D22
             } else if (fit.how == How::Base) {
@@ -4729,24 +4742,140 @@ private:
                 value = mtWrap(ExprKind::NullAssert, mtName("_pg_d", p), p);
             }
             b.push_back(mtAssign(field(), std::move(value), p));
+        } else if (fit.how == How::Base) {
+            // A nullable payload has no null sentinel: the helper tests the case first.
+            TypeRef slot = fit.payload;
+            slot.nullable = true;
+            TypeRef sub = m.type;
+            sub.nullable = false;
+            b.push_back(mtLet("_pg_r", unwrap(true), p, &slot));
+            b.push_back(mtLet("_pg_d", mtWrap(ExprKind::As, mtName("_pg_r", p), p, sub), p));
+            b.push_back(mtThrowIf(mtBinary("&&", isNull("_pg_r", "!="), isNull("_pg_d", "=="), p),
+                                  where + "the " + vn + "." + fit.kase + " payload is not a " + m.type.name, p));
+            b.push_back(mtAssign(field(), mtName("_pg_d", p), p));
         } else {
-            // A nullable payload has no null sentinel: test the case first.
-            b.push_back(mtLet("_pg_ok", mtCaseMatch(fit.kase, true, p), p));
-            b.push_back(mtThrowIf(mtNot(mtName("_pg_ok", p), p), caseText, p));
-            if (fit.how == How::Base) {
-                TypeRef sub = m.type;
-                sub.nullable = false;
-                b.push_back(mtLet("_pg_r", mtCaseMatch(fit.kase, false, p), p, &slot));
-                b.push_back(mtLet("_pg_d", mtWrap(ExprKind::As, mtName("_pg_r", p), p, sub), p));
-                b.push_back(mtThrowIf(mtBinary("&&", isNull("_pg_r", "!="), isNull("_pg_d", "=="), p),
-                                      where + "the " + vn + "." + fit.kase + " payload is not a " + m.type.name, p));
-                b.push_back(mtAssign(field(), mtName("_pg_d", p), p));
-            } else {
-                b.push_back(mtAssign(field(), mtCaseMatch(fit.kase, false, p), p));
-            }
+            b.push_back(mtAssign(field(), unwrap(true), p));
         }
         entry->args.push_back(std::move(setter));
         return entry;
+    }
+
+    // ---- P44 D11–D13 (#103): one checked-unwrap helper per (module, V, case, strictness) ----
+    // Each `Meta` setter used to inline its whole case test (~660 characters of TS each, 1471 setters in Mercator's
+    // dxfmaps). The test depends only on (V, case), so the module whose `Meta` call needs it gets ONE helper, written
+    // from the nodes the inline setter used:
+    //   strict:   fn _pg_as<Case>(_pg_v: V, _pg_at: string): P   — `match`, throw on a miss, return the payload
+    //   nullable: fn _pg_asN<Case>(_pg_v: V, _pg_at: string): P? — test the case, throw on a miss, return the payload
+    // The message is `_pg_at + ": the value is not a V.Case"`: the setter passes "Owner.member", so the text is the
+    // one the inline setter threw. The helper is module-private (D14) and synthesized (D15); its signature enters
+    // metaHelperSigs_ now, so the setter's call resolves at once, and its body is checked after every other body
+    // (checkMetaHelpers) — the unit's function list never grows while it is walked.
+    std::map<std::string, std::string> metaHelperByKey_;        // "file|V|case|s/n" -> the helper's name
+    std::map<int, std::set<std::string>> metaHelperTaken_;       // file -> the names it took, lowercased (D12)
+    std::map<int, int> metaHelperOrdinal_;                       // file -> its synthesized declarations so far (D13)
+    std::map<std::string, std::vector<FnSig>> metaHelperSigs_;  // name -> every module's helper of that name (checkCall)
+    std::vector<FunctionDecl> metaHelpers_;                      // synthesized, checked by checkMetaHelpers
+    std::map<int, std::string> originByFile_;                    // file -> its declarations' originModule
+
+    // The module (originModule) of the declarations in `fileId` — a `Meta` call's helper is that module's.
+    const std::string& originOfFile(int fileId) {
+        if (originByFile_.empty()) {
+            auto add = [&](const SourcePos& pos, const std::string& origin) { originByFile_.emplace(pos.fileId, origin); };
+            for (const auto& d : unit_->functions)  add(d.pos, d.originModule);
+            for (const auto& d : unit_->values)     add(d.pos, d.originModule);
+            for (const auto& d : unit_->classes)    add(d.pos, d.originModule);
+            for (const auto& d : unit_->records)    add(d.pos, d.originModule);
+            for (const auto& d : unit_->unions)     add(d.pos, d.originModule);
+            for (const auto& d : unit_->enums)      add(d.pos, d.originModule);
+            for (const auto& d : unit_->interfaces) add(d.pos, d.originModule);
+            for (const auto& d : unit_->extensions) add(d.pos, d.originModule);
+        }
+        static const std::string none;
+        auto it = originByFile_.find(fileId);
+        return it == originByFile_.end() ? none : it->second;
+    }
+
+    std::string metaHelper(SourcePos p, const TypeRef& tV, const std::string& vn, const MetaCaseFit& fit, bool nullable) {
+        const std::string key = std::to_string(p.fileId) + "|" + vn + "|" + fit.kase + (nullable ? "|n" : "|s");
+        if (auto it = metaHelperByKey_.find(key); it != metaHelperByKey_.end()) return it->second;
+        // D12: `_pg_` is reserved for the compiler (P40 B3), so no user name clashes; two keys of one module that would
+        // print one name — compared without case, as PHP compares method names — take `_2`, `_3`… in the module's own
+        // order, so the name depends on the module alone (D16 R1).
+        auto lower = [](std::string s) {
+            for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return s;
+        };
+        const std::string base = std::string(nullable ? "_pg_asN" : "_pg_as") + declkey::strip(fit.kase);
+        auto& taken = metaHelperTaken_[p.fileId];
+        std::string name = base;
+        for (int k = 2; taken.count(lower(name)); ++k) name = base + "_" + std::to_string(k);
+        taken.insert(lower(name));
+        metaHelperByKey_[key] = name;
+
+        // D13: sema keys a declaration by its position, and every helper of one `Meta` call would share the call's.
+        // Line 0 is a synthesized position (ast.hpp), the column a per-module ordinal: the identity is unique, and the
+        // helper — shared by many `.pg` lines — has no origin (hidden from coverage, never a C# `#line 0`).
+        const SourcePos at{0, ++metaHelperOrdinal_[p.fileId], p.fileId};
+        TypeRef ret = fit.payload; // strict: the payload (the miss threw); nullable: the payload, made nullable
+        ret.nullable = nullable;
+        FunctionDecl fn;
+        fn.name = name;
+        fn.mangledName = name;
+        fn.linkName = name;
+        fn.pos = at;
+        fn.namePos = at;
+        fn.bodyEnd = at;
+        fn.params.push_back(mtParam("_pg_v", tV, at));
+        fn.params.push_back(mtParam("_pg_at", tNamed("string"), at));
+        fn.returnType = ret;
+        fn.originModule = originOfFile(p.fileId);
+        fn.synthesized = true;
+        fn.modulePrivate = true;
+        auto message = [&] {
+            return mtBinary("+", mtName("_pg_at", at), mtStr(": the value is not a " + vn + "." + fit.kase, at), at);
+        };
+        if (!nullable) {
+            // let _pg_r: P? = match …;  if _pg_r == null { throw };  return _pg_r!
+            TypeRef slot = fit.payload;
+            slot.nullable = true;
+            fn.body.push_back(mtLet("_pg_r", mtCaseMatch(fit.kase, false, at), at, &slot));
+            fn.body.push_back(mtThrowIfExpr(mtBinary("==", mtName("_pg_r", at), mtNode(ExprKind::NullLit, at), at),
+                                            message(), at));
+            fn.body.push_back(mtReturn(mtWrap(ExprKind::NullAssert, mtName("_pg_r", at), at), at));
+        } else {
+            // a nullable payload has no null sentinel: let _pg_ok = match …;  if !_pg_ok { throw };  return match …
+            fn.body.push_back(mtLet("_pg_ok", mtCaseMatch(fit.kase, true, at), at));
+            fn.body.push_back(mtThrowIfExpr(mtNot(mtName("_pg_ok", at), at), message(), at));
+            fn.body.push_back(mtReturn(mtCaseMatch(fit.kase, false, at), at));
+        }
+
+        FnSig sig;
+        for (const auto& prm : fn.params) sig.params.push_back(prm.type);
+        sig.required = sig.params.size();
+        sig.result = fn.returnType;
+        sig.pos = at;
+        sig.mangled = name;
+        sig.linkName = name;
+        metaHelperSigs_[name].push_back(std::move(sig));
+        metaHelpers_.push_back(std::move(fn));
+        return name;
+    }
+
+    // P44 D11: the helpers' bodies, checked after every other body; then they join the unit (lowered and emitted in
+    // their module, after its own functions).
+    void checkMetaHelpers(CompilationUnit& unit) {
+        for (auto& fn : metaHelpers_) {
+            currentReturn_ = fn.returnType;
+            currentThis_ = tUnknown();
+            pushScope();
+            for (const auto& prm : fn.params) declare(prm.name, prm.type, false, prm.pos);
+            bodyKey_ = fnBodyKey(fn.pos);
+            checkBlock(fn.body);
+            bodyKey_.clear();
+            popScope();
+        }
+        for (auto& fn : metaHelpers_) unit.functions.push_back(std::move(fn));
+        metaHelpers_.clear();
     }
 
     // P37 B3: check an `if` condition, accepting `is` bindings along its top-level `&&` spine only —
@@ -6783,15 +6912,27 @@ private:
             checkArgs(uc->second.params, argTypes, e.args, "'" + name + "'", e.pos);
             return inferResult(uc->second.generics, uc->second.params, argTypes, uc->second.result); // Some(5) -> Option<i32>
         }
-        if (auto f = fns_.find(name); f != fns_.end()) {
+        // P44 D11 (#103): a `Meta` setter's helper has its own table — it is synthesized MID-check, and an insertion into
+        // fns_ (unordered) could rehash it under an enclosing call still holding an iterator (a table in a lambda
+        // argument is checked after that call's lookup). std::map insertion invalidates nothing.
+        const std::vector<FnSig>* overloads = nullptr;
+        const auto helper = metaHelperSigs_.find(name);
+        if (helper != metaHelperSigs_.end()) overloads = &helper->second;
+        else if (auto f = fns_.find(name); f != fns_.end()) overloads = &f->second;
+        if (overloads) {
             if (auto it = fnDefId_.find(name); it != fnDefId_.end()) recordRef(e.lhs->pos, name, it->second);
             // P40 review A8 (D16): only the overloads the CALLING module can see compete — a never-imported
             // overload in another module must not win (C# bound it, TS called an unimported mangled name). When
             // none is visible the set is kept whole, and the scope pass refuses the name with its import hint.
             std::vector<FnSig> visibleSet;
-            const std::vector<FnSig>* candidates = &f->second;
-            if (modules_ && modules_->visible && f->second.size() > 1) {
-                for (const auto& sig : f->second)
+            const std::vector<FnSig>* candidates = overloads;
+            if (helper != metaHelperSigs_.end()) {
+                // P44 D11: only a `Meta` setter calls a helper (the name is reserved), and it calls its OWN module's —
+                // a bare import makes every name of another module visible, its same-signature helper too.
+                for (const auto& sig : *overloads) if (sig.pos.fileId == e.pos.fileId) visibleSet.push_back(sig);
+                candidates = &visibleSet;
+            } else if (modules_ && modules_->visible && overloads->size() > 1) {
+                for (const auto& sig : *overloads)
                     if (modules_->visible(e.pos.fileId, sig.pos.fileId, name)) visibleSet.push_back(sig);
                 if (!visibleSet.empty()) candidates = &visibleSet;
             }

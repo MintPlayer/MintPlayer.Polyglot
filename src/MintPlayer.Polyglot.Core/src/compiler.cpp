@@ -2272,7 +2272,8 @@ public:
             for (const auto& c : d.cases) note(values_, c.name, d.pos.fileId);
         }
         for (const auto& d : u.values)     note(values_, d.name, d.pos.fileId);
-        for (const auto& d : u.functions)  note(values_, d.name, d.pos.fileId);
+        for (const auto& d : u.functions)
+            if (!d.synthesized) note(values_, d.name, d.pos.fileId); // P44 D15: a helper is no name a module can reach
         for (const auto& d : u.extensions) note(exts_, extensionKey(d), d.pos.fileId); // P42 slice 6: the key (ast.hpp)
         for (const auto& d : u.classes)
             for (const auto& m : d.members) members_[d.name].insert(m.name);
@@ -2288,7 +2289,9 @@ public:
 
     void run() {
         for (const auto& d : unit_.functions) {
-            if (!enter(d.pos.fileId)) continue;
+            // P44 D15 (#103): a compiler-written helper names a payload type its module may never import (a setter
+            // never did either: the D16 pass judges only what the user spelled, as it skips a desugared subtree).
+            if (d.synthesized || !enter(d.pos.fileId)) continue;
             Locals loc(d.generics);
             for (const auto& p : d.params) { loc.names.insert(p.name); type(p.type, p.pos, loc); }
             type(d.returnType, d.namePos, loc);
@@ -5277,7 +5280,8 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             for (const auto& d : m.interfaces) add(d.originModule, d.name);
             for (const auto& d : m.globals) add(d.originModule, d.name);
             for (const auto& d : m.extensions) add(d.originModule, d.mangledName.empty() ? d.name : d.mangledName);
-            for (const auto& d : m.functions) add(d.originModule, d.mangledName.empty() ? d.name : d.mangledName);
+            for (const auto& d : m.functions) // P44 D14 (#103): a module-private helper is no name an importer names
+                if (!d.modulePrivate) add(d.originModule, d.mangledName.empty() ? d.name : d.mangledName);
             for (const auto& [origin, names] : byOrigin) {
                 std::string joined;
                 for (const auto& n : names) { if (!joined.empty()) joined += ", "; joined += n; }
