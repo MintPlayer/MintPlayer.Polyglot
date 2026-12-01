@@ -6952,8 +6952,15 @@ private:
         std::unordered_map<long long, std::string> coveredBy; // an enum value -> the first arm's case name
         TypeRef result = tUnknown();
         std::vector<ExprPtr*> armBodies; // P43 D1: the value arms, joined after the loop
+        // P44 D3 (#106): set once an unguarded arm matches every value (`_`, or an untyped plain binding — a typed one
+        // `d: Disk` is a type test). An arm after it can never run: C# rejects it (CS8510 in a switch expression,
+        // CS8120 in a statement), TS's if-chain silently skips it, and the statement switch's `default:` (D2) would
+        // run it on C# alone. So it is an error on every target.
+        bool everyValueMatched = false;
 
         for (auto& arm : e.arms) {
+            if (everyValueMatched)
+                diags_.error(arm.pattern.pos, "this arm can never match: an earlier arm matches every value");
             // P43 #95 (D7): a qualified arm (`Shape.Circle(r)`, `Color.Red`) names a case of the matched type; an
             // unqualified constructor arm names a case of the matched union. A case of another union used to slip
             // through and test the tag (a silent mismatch once cases are module-scoped and may share names).
@@ -7008,7 +7015,7 @@ private:
             if (arm.guard) continue;
             const Pattern& p = arm.pattern;
             switch (p.kind) {
-                case PatKind::Wildcard: catchAll = true; break;
+                case PatKind::Wildcard: catchAll = everyValueMatched = true; break;
                 case PatKind::Ctor: covered.insert(p.name); break;
                 case PatKind::Binding:
                     if (enumCases && isCaseOf(*enumCases, p.name)) {
@@ -7024,7 +7031,10 @@ private:
                         else coveredBy[v] = p.name;
                         covered.insert(p.name);
                     } else if (unionCases && isCaseOf(*unionCases, p.name)) covered.insert(p.name);
-                    else catchAll = true; // a plain variable binding matches anything
+                    else { // a plain variable binding matches anything (a typed one is a test; P44 D3 tells them apart)
+                        catchAll = true;
+                        if (!p.hasType) everyValueMatched = true;
+                    }
                     break;
                 case PatKind::Literal:
                     if (p.literal && p.literal->kind == ExprKind::BoolLit) (p.literal->boolVal ? coveredTrue : coveredFalse) = true;

@@ -1131,12 +1131,30 @@
                   "sep": " ",
                   "item": {
                     "tmpl": [
-                      "case ",
                       {
-                        "call": "csMatchPat"
-                      },
-                      {
-                        "call": "csMatchGuard"
+                        "case": {
+                          "when": [
+                            [
+                              { "and": [ { "eq": [ "item.pattern.kind", "wildcard" ] }, { "not": { "eq": [ "item.hasGuard", "true" ] } } ] },
+                              "default"
+                            ],
+                            [
+                              { "eq": [ "item.pattern.kind", "wildcard" ] },
+                              { "tmpl": [ "case var _", { "call": "csMatchGuard" } ] }
+                            ]
+                          ],
+                          "else": {
+                            "tmpl": [
+                              "case ",
+                              {
+                                "call": "csMatchPat"
+                              },
+                              {
+                                "call": "csMatchGuard"
+                              }
+                            ]
+                          }
+                        }
                       },
                       ": ",
                       {

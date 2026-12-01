@@ -1,0 +1,53 @@
+// P44 (issue #106): a STATEMENT match with a wildcard arm. C# renders a statement match as a switch statement (#52),
+// and there `case _:` is not a discard: C# looks `_` up as a name (CS0103), and the guarded `case _ when g:` fails the
+// same way. The wildcard prints as `default:`, a guarded one as `case var _ when g:`. A nested `_` (`Rect(_, h)`) and
+// a binding arm (`other`) were already valid. The csc oracle compiles it; the golden pins the shared output.
+
+union Shape {
+  Circle(r: i32)
+  Rect(w: i32, h: i32)
+  Dot
+}
+
+fn plain(s: Shape) {
+  match s {
+    Circle(r) => print(r),
+    _         => print(-1),
+  }
+}
+
+fn guarded(s: Shape, big: bool) {
+  match s {
+    Rect(w, _) => print(w),
+    _ if big   => print(100),
+    _          => print(0),
+  }
+}
+
+fn nested(s: Shape) {
+  match s {
+    Rect(_, h) => print(h),
+    Circle(_)  => print(1),
+    _          => print(2),
+  }
+}
+
+fn bound(n: i32) {
+  match n {
+    0     => print(0),
+    other => print(other * 2),
+  }
+}
+
+fn main() {
+  plain(Circle(4))          // 4
+  plain(Dot)                // -1
+  guarded(Rect(7, 1), true) // 7
+  guarded(Dot, true)        // 100
+  guarded(Circle(1), false) // 0
+  nested(Rect(2, 9))        // 9
+  nested(Circle(3))         // 1
+  nested(Dot)               // 2
+  bound(0)                  // 0
+  bound(21)                 // 42
+}

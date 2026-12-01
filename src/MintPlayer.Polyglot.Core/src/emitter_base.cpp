@@ -592,6 +592,11 @@ std::string IrExprCtx::emitChild(const std::string& path, const std::string& sid
     // it can on every target, so there it is always parenthesized, as for a binary operand (r5 #21): Python printed
     // `lambda : 1 if b else None` — a lambda returning `1 if b else None`, not a choice between two values.
     if (side == "operand") return c->kind == ir::ExprKind::Lambda ? "(" + inner + ")" : inner;
+    // P44 D1 (issue #108): "primary" — an operand pasted as text into a template whose own operators may bind tighter
+    // than the operand's top-level one (a `wrapInt` row such as `($x << 16 >> 16)`): bare only when its printed text
+    // is lexically primary. `f & 0xFFFF` printed bare split into `f & (0xFFFF << 16 >> 16)`. Judged on the text, so
+    // an operand that already prints parenthesized (`(a + 1 | 0)`) gains nothing.
+    if (side == "primary") return textIsPrimary(inner) ? inner : "(" + inner + ")";
     if (side == "unary" && c->kind == ir::ExprKind::Cast) return textIsPrimary(inner) ? inner : "(" + inner + ")";
     if (!side.empty() && wrapAtom(*c, side)) return "(" + inner + ")"; // "recv"/"unary": per-target policy
     return inner;

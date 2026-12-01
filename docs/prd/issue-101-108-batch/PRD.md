@@ -49,8 +49,8 @@ compile or computes a different value.** That crosses the PRD §3 line "never a 
 
 | D | Issue | Decision |
 |---|---|---|
-| D1 | #108 | **The TS cast sites emit their operand in unary position.** typescript json:972–979 and :1110–1118 change from `{"emit":"node.operand"}` to `{"emitChild":"node.operand","side":"unary"}`, which is the existing precedence mechanism (src/emitter_base.cpp:546). An atom stays bare (`(f << 16 >> 16)`). A non-atom is parenthesized (`((f & 0xFFFF) << 16 >> 16)`, `((a ?? b) \| 0)`). The templates and the Core do not change. The rule is written down in docs/plugin-authoring.md: a `wrap` operand must be emitted in unary position, or be an arithmetic expression that binds tighter than every `wrapInt` template. The audit found no other unsafe site on any target (ANALYSIS A.1). **Rejected:** `(($x) …)` templates, which add redundant parentheses to every arithmetic wrap; and a lexical guard in `specWrapInt`, which would guess what the rendered text means. |
-| D2 | #106 | **The C# statement switch:** an unguarded `_` arm prints `default:`, and a guarded one prints `case var _ when g:`. Nested wildcards (`case Circle(_):`) and binding arms (`case var other:`) stay as they are. The stray `;` after the switch's `}` goes. Only the `isStatement` branch of the `Match` rule changes, and `csMatchPat` stays shared with the expression form. |
+| D1 | #108 | **The TS cast emits its operand in `"primary"` position.** The cast rule's `else` branch (typescript json:1110–1118) changes from `{"emit":"node.operand"}` to `{"emitChild":"node.operand","side":"primary"}`. `"primary"` is a new `emitChild` side (src/emitter_base.cpp, next to `"operand"`): the operand stays bare only when its printed text is lexically primary (`textIsPrimary`: a name, a call, a member chain, a fully parenthesized group). An atom stays bare (`(f << 16 >> 16)`). A looser operand is parenthesized (`((f & 0xFFFF) << 16 >> 16)`, `((a ?? b) \| 0)`). An operand that already prints parenthesized (`(a + 1 \| 0)`) gains nothing. The templates do not change. *Refined while building:* the investigation proposed `side:"unary"`, but that judges a non-cast child by its node kind and would have doubled the parentheses around every arithmetic operand. The `i64` cast site (json:972) substitutes into `BigInt.asIntN(64, $x)`, a call argument, so it needs nothing. The rule is written down in docs/plugin-authoring.md (`wrapInt`, `emitChild`). The audit found no other unsafe site on any target (ANALYSIS A.1). **Rejected:** `(($x) …)` templates, which add redundant parentheses to every arithmetic wrap; and a lexical guard inside `wrap`, which would also parenthesize the bare arithmetic results the arithmetic rules pass it. |
+| D2 | #106 | **The C# statement switch:** an unguarded `_` arm prints `default:`, and a guarded one prints `case var _ when g:`. Nested wildcards (`case Circle(_):`) and binding arms (`case var other:`) stay as they are. Only the `isStatement` branch of the `Match` rule changes, and `csMatchPat` stays shared with the expression form. *Dropped while building:* the stray `;` after the switch's `}` stays. The Core appends the statement terminator to every expression statement (src/emitter_base.cpp:2638), so removing it would need a new Core fact and a manifest flag for a cosmetic change. |
 | D3 | #106 | **The checker refuses an arm after an unguarded catch-all**, a wildcard or a plain binding, in both the statement and the expression form: "the arm can never match: an earlier arm matches every value". Today C# rejects such an arm (CS8510, CS8120) while TS silently skips it. Under D2's `default:`, C# would **run** it. D3 is the precondition for D2. **It is a hard error at once, with no warning or deprecation phase** (maintainer: Polyglot is preview, and consumers change with the contract). Mercator should have no such sites, because its C# builds and C# already rejects them. |
 | D4 | #107 | **`for` iterates only what every target iterates natively:** a range, `List<T>`, `T[]` and `Iterable<T>`, plus any extern type that spike S2 shows all four targets iterate. Every other type gets a positive refusal, `'<T>' is not iterable`, with the snapshot hint the checker already computes (`.toList()` for `Set` and `Queue`, `.keys()`/`.values()` for `Map`). `refuseNonIterableExtern` becomes `refuseNonIterable`. `string` is refused too (SPEC §8: it iterates differently on each target), and S2 picks its hint. `Bytes` is allowed only if S2 shows all four targets iterate it the same way; otherwise an index loop is the consumer's path. **It is a hard error at once, with no deprecation phase.** The in-repo sites are fixed in PR A. Mercator's sites go into the PR description, and Mercator moves over when it takes 0.10.10. **An iterable `Set` is a feature:** it needs an iterator protocol plus a rule for mutation during iteration, which SPEC §5 refuses for `Map`. It is out of scope. |
 | D5 | #101 | **`parenIfContains` sees the qualifier that `finishEmit` will insert.** It also parenthesizes a text that carries a declaration key when the manifest's `moduleLayout.qualifiedPrefix` contains one of the asked characters (`global::` contains `:`). The decision stays manifest data, and the Core names no target. A same-namespace keyed hole gains harmless parentheses. **Rejected:** hole-aware qualification inside `finishEmit`, a positional text pass that would have to parse interpolation holes. |
@@ -65,9 +65,9 @@ compile or computes a different value.** That crosses the PRD §3 line "never a 
 ### 3.1 PR A — correctness (D1–D7)
 
 **#108 (D1).**
-- It is a manifest-only change at the two TS cast sites.
-- `side:"unary"` keeps names, calls, members and literals bare, so the output does not change wherever the operand is
-  already an atom.
+- There is one new `emitChild` side in the Core (three lines, no target name), used at the TS cast's `else` branch.
+- `side:"primary"` keeps names, calls, members, literals and already-parenthesized text bare, so the output does not
+  change wherever the operand was already safe.
 - The only new text is the parentheses a looser operand needs.
 
 **#106 (D2, D3).**
@@ -75,9 +75,10 @@ compile or computes a different value.** That crosses the PRD §3 line "never a 
   1. a `wildcard` pattern without a guard prints `default:`;
   2. a `wildcard` with a guard prints `case var _ when <g>:`;
   3. anything else keeps `case <csMatchPat><csMatchGuard>:`.
-- The trailing `;` goes.
 - D3 lives in sema's match-arm loop (src/sema.cpp ~6990–7030), next to the existing "can never match" errors. Once an
-  unguarded `Wildcard`, or a `Binding` that is not a case, has been seen, every later arm is an error at its pattern.
+  unguarded `Wildcard`, or an **untyped** `Binding` that is not a case, has been seen, every later arm is an error at
+  its pattern. A typed binding (`d: Disk`) is a type test. The exhaustiveness check keeps counting it as covering
+  everything, as before, but D3 has its own flag, so `d: Disk => …, _ => …` stays valid.
 
 **#107 (D4).**
 - Sema's `StmtKind::For` (src/sema.cpp:3846) gets a positive rule. The iterable must be a range, `List`, `Array`,

@@ -35,7 +35,7 @@ Record the results in [spikes/README.md](./spikes/README.md).
 |---|---|---|---|---|
 | A0 | **Spikes S1, S2.** | — | scratch only; results in spikes/README.md | S |
 | A1 | **TS cast operands (D1).** Both cast sites use `emitChild side:"unary"`. The `wrap` operand rule goes into docs/plugin-authoring.md. | #108 | typescript json:972–979, 1110–1118 | S |
-| A2 | **Match arms (D3, then D2).** Sema refuses an arm after an unguarded catch-all. The C# statement branch prints `default:` / `case var _ when` and drops the stray `;`. The C# goldens are updated. | #106 | src/sema.cpp ~6990–7030; csharp json:1111–1148 | S–M |
+| A2 | **Match arms (D3, then D2).** Sema refuses an arm after an unguarded catch-all. The C# statement branch prints `default:` / `case var _ when`. | #106 | src/sema.cpp ~6990–7030; csharp json:1111–1148 | S–M |
 | A3 | **`for` iterability (D4).** A positive rule in `StmtKind::For`, with S2's allow-list. `refuseNonIterableExtern` → `refuseNonIterable`. In-repo sources from S2 are fixed. SPEC §5 and §8. | #107 | src/sema.cpp:3846, 3912–3930, 4856 | S–M |
 | A4 | **Interpolation holes (D5).** The key-aware `parenIfContains`. | #101 | src/emitter_base.cpp:629 | S |
 | A5 | **`sourceRoot` (D6).** The key, the validation, `sourceRootOf`, the reworded refusal, README and SPEC. | #101 | pgconfig.hpp ~249/514–603; main.cpp:485; src/compiler.cpp:4464 | S |
@@ -95,7 +95,7 @@ runs strict `tsc` over the TS output.
 | Investigation (4 agents) | ✅ 2026-12-01, ANALYSIS.md |
 | PRD / PLAN | ✅ v1.1, 2026-12-01: D1–D10 locked (D8, D9, D3/D4 confirmed by the maintainer) |
 | S1, S2 | ✅ 2026-12-01 (spikes/README.md): S1's 23 rows are pinned; S2 keeps `Bytes` iterable and expects no Mercator sites |
-| PR A slices A1–A7 | ⏳ |
+| PR A slices A1–A7 | 🚧 A1 built: a new `emitChild` side `"primary"` (keeps the operand bare only when its printed text is lexically primary), on the TS cast's `else` branch. `side:"unary"` would have doubled the parentheses of an operand that already prints parenthesized (`(a + 1 \| 0)`). The `i64` cast site is a call argument and needs nothing. A2 built: D3 in sema, D2 in the C# manifest, `match_statement_wildcard.pg` + `.expected`. A3–A7 ⏳ |
 | S3 | ⏳ (after PR A; not a gate) |
 | PR B | ⏳ |
 | S4, D9 gate | ⏳ |

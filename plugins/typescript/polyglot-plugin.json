@@ -1113,7 +1113,8 @@
               "get": "node.type"
             },
             {
-              "emit": "node.operand"
+              "emitChild": "node.operand",
+              "side": "primary"
             }
           ]
         }
