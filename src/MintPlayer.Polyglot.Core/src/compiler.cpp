@@ -4463,7 +4463,7 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
                             "module '" + path + "' lies outside the source root '" +
                                 (sourceRoot.empty() ? dirPart(entryPath) : sourceRoot) + "': on target '" +
                                 backend.name() + "' a module's namespace is its directory relative to that root (the "
-                                "pgconfig's directory); move the module under it");
+                                "pgconfig's \"sourceRoot\", by default its own directory); move the module under it");
                 continue;
             }
             for (std::size_t i = root.size(); i < dir.size(); ++i) {

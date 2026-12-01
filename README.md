@@ -262,7 +262,9 @@ matches), or with `--target-option <target>.<name>=<value>` (which wins over bot
 
 **C# and PHP: the directory is the namespace, the file is the class.** A module's namespace is the root
 `namespace` option plus its folder below the `pgconfig.json`, each folder PascalCased (`geometry/shapes.pg` →
-`MyCompany.Strings.Geometry`; a dotted folder name gives several segments). Its functions and `let`s live in a
+`MyCompany.Strings.Geometry`; a dotted folder name gives several segments). Sources kept in a subfolder next to a
+project file can name it as the root with `"sourceRoot": "pg"` (config-relative), so `pg/geometry/shapes.pg` is
+`MyCompany.Strings.Geometry` too, not `MyCompany.Strings.Pg.Geometry`; a module outside the source root is refused. Its functions and `let`s live in a
 static class named after the file: `shapes.pg` → `ShapesModule` (C# `static partial class`, PHP `final class`
 with static members). Records, classes, interfaces and enums are members of the namespace itself. So two modules
 may each declare a `Point` or a `helper` in different folders; in one folder, two `Point`s — or a type spelled

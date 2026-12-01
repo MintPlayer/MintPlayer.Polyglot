@@ -1681,8 +1681,10 @@ its own namespace, so each `Shape` lands in its module's file, and a file that w
 under one name (it declares one and imports another) is refused.
 
 **C# and PHP: directory = namespace, file = class (P43 D18, D12).** A module's types go into the namespace of its
-source folder: the target-wide root namespace (the `namespace` option) followed by the folders from the pgconfig's
-directory down, each PascalCased (`shapes/round/disk.pg` → `Root.Shapes.Round`; PHP `Root\Shapes\Round`). Its
+source folder: the target-wide root namespace (the `namespace` option) followed by the folders from the **source
+root** down, each PascalCased (`shapes/round/disk.pg` → `Root.Shapes.Round`; PHP `Root\Shapes\Round`). The source
+root is the pgconfig's directory, or its `"sourceRoot"` folder (config-relative, P44 D6, issue #101) when set; a
+module outside it is an error. Std modules take the root namespace whatever the source root is (D12). Its
 functions and module values go into a static class per module named after the file, `<Stem>Module`
 (`disk.pg` → `DiskModule`; a dotted stem joins its parts, `app.helpers.pg` → `AppHelpersModule`); PHP makes it a
 `final class` with static members, and a module value's initializer runs as a statement after the class. A call,

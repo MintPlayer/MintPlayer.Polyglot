@@ -134,6 +134,50 @@ void a4InterpolationHoles() {
     }
 }
 
+void a5SourceRoot() {
+    // #101, second point (D6): C#/PHP namespaces are relative to the source root, which was always the pgconfig's own
+    // folder, so sources kept in `pg/` next to a csproj got a `Pg` segment. `"sourceRoot": "pg"` names the root.
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path base = (fs::temp_directory_path() / "p44-a5").lexically_normal();
+    fs::remove_all(base, ec);
+    auto config = [&](const std::string& name, const std::string& json) {
+        fs::create_directories(base / name, ec);
+        cli::writeFile(base / name / "pgconfig.json", json);
+        return cli::loadPgConfig(base / name);
+    };
+    const cli::PgConfig set = config("set", "{ \"targets\": [\"csharp\"], \"sourceRoot\": \"pg\" }\n");
+    check(set.found && set.errors.empty() && set.sourceRoot == "pg", "P44 #101: `sourceRoot` is a known pgconfig key");
+    check(fs::path(cli::sourceRootOf(set)) == fs::weakly_canonical(base / "set" / "pg"),
+          "P44 #101: the source root is the config-relative `sourceRoot` folder");
+    const cli::PgConfig dflt = config("default", "{ \"targets\": [\"csharp\"] }\n");
+    check(fs::path(cli::sourceRootOf(dflt)) == fs::weakly_canonical(base / "default"),
+          "P44 #101: without `sourceRoot` the source root stays the pgconfig's folder");
+    auto refusedWith = [](const cli::PgConfig& pc) {
+        for (const auto& e : pc.errors) if (has(e, "\"sourceRoot\" must be a non-empty folder")) return true;
+        return false;
+    };
+    check(refusedWith(config("blank", "{ \"targets\": [\"csharp\"], \"sourceRoot\": \"\" }\n")) &&
+              refusedWith(config("number", "{ \"targets\": [\"csharp\"], \"sourceRoot\": 3 }\n")),
+          "P44 #101: a blank or non-string `sourceRoot` is a config error");
+    fs::remove_all(base, ec);
+
+    // The Core side: a module under the root takes the folders below it; one outside it is refused, naming the key.
+    LibConfig lib = rootNamespace("csharp", "Mercator.Cad");
+    lib.sourceRoot = "/proj/pg";
+    EmitResult inside = compile("fn f(): i32 => 1\n", findTarget("csharp"), nullptr, lib, "/proj/pg/io/dwg/reader.pg");
+    check(inside.ok && has(inside.code, "namespace Mercator.Cad.Io.Dwg;") && !has(inside.code, ".Pg."),
+          "P44 #101: under `sourceRoot` the namespace starts below it (" + firstErr(inside) + ")");
+    MapModuleResolver tools({{"/proj/tools/gen", "fn one(): i32 => 1\n"}});
+    EmitResult outside = compile("import { one } from \"/proj/tools/gen\"\nfn f(): i32 => one()\n", findTarget("csharp"),
+                                 &tools, lib, "/proj/pg/app/main.pg");
+    bool named = false;
+    for (const auto& d : outside.diagnostics)
+        if (has(d.message, "lies outside the source root") && has(d.message, "\"sourceRoot\"")) named = true;
+    check(!outside.ok && named,
+          "P44 #101: a module outside the source root is refused, naming `sourceRoot` (" + firstErr(outside) + ")");
+}
+
 } // namespace
 
 void run_p44() {
@@ -145,4 +189,6 @@ void run_p44() {
     a3ForIterability();
     // ---- PR A, slice A4: a C# hole reading another namespace is parenthesized (#101, D5) --------------------------
     a4InterpolationHoles();
+    // ---- PR A, slice A5: a `sourceRoot` pgconfig key for the namespace root (#101, D6) ----------------------------
+    a5SourceRoot();
 }
