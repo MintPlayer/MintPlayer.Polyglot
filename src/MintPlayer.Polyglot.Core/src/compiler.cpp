@@ -5305,6 +5305,17 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         };
         classify(target.backend()->typeOnlyImports(), 't');
         classify(target.backend()->unboundImports(), 'u');
+        // P44 D7 (issue #102): an attribute record lowering skipped — attached, but no Meta query of the build reads it,
+        // so it emits nothing (SPEC §9) — has no runtime binding on any target. An importer that names it only to
+        // attach it (`[NeverQueried(2)] var b`) used to import a name its module never exports: TS2305, and a Python
+        // ImportError at run time. Whether the record is emitted is the build-level fact lowering read
+        // (unit.metaMaterialized, D16's L3 exception), so the importer now agrees with the attribute's module.
+        {
+            const std::set<std::string> materialized(unit.metaMaterialized.begin(), unit.metaMaterialized.end());
+            for (const auto& r : unit.records)
+                if (r.isAttribute && !materialized.count(r.name) && r.originModule != kPreludeOrigin && !r.originModule.empty())
+                    unboundByCanon[r.originModule][r.name] = 'u';
+        }
         for (const auto& d : m.interfaces) allInterfaceNames.push_back(d.name);
     }
     // P40 §0: what the whole closure reaches of the prelude — the union a file holding the prelude on behalf of

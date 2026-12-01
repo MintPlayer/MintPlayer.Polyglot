@@ -754,7 +754,9 @@ extern attribute JsonProp(name: string) {
   to inline constants — no metadata file, no table, no reflection, identical on all four targets, and an
   attached-but-unqueried attribute emits **zero** runtime output — "queried" meaning by any root of the build: a
   multi-file build compiles its roots together (P43 D14(c)), and a module two roots share is one file, so it carries
-  the records any of them queries. No capability is involved (the compiler
+  the records any of them queries. Zero output includes the import: a module that imports such an attribute only to
+  attach it emits no import of it (P44, issue #102; it used to import a name its module never exports). No
+  capability is involved (the compiler
   both writes and reads the data), so it works on every target unconditionally. Queries are exact-type,
   definition-site lookups yielding a fresh value per evaluation — no inherited-attribute walk. Attribute
   types cannot be constructed directly. `Meta.member<T, A>("m")` on a member that `T` **inherits** (declared by a

@@ -1,0 +1,6 @@
+// P44 (issue #102): a module whose only import is the unqueried attribute: with it dropped, no import line is left.
+import { NeverQueried } from "./attrs"
+
+class Note {
+  [NeverQueried(9)] var text: string = "note"
+}

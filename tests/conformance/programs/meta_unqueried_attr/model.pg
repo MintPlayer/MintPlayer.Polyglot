@@ -1,0 +1,9 @@
+// P44 (issue #102): attaches both attributes. Its TS and Python output used to import `NeverQueried`, which `attrs`
+// never exports: TS2305 under tsc, and an ImportError when Python loads the module.
+import { NeverQueried, Queried } from "./attrs"
+
+class Thing {
+  [Queried(1)] var a: i32 = 0
+  [NeverQueried(2)] var b: i32 = 0
+  [Queried(3)] var c: i32 = 0
+}

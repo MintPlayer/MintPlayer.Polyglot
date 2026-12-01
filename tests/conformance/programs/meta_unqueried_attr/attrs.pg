@@ -1,0 +1,4 @@
+// P44 (issue #102): two Tier 2 attributes. `entry` queries `Queried`; nothing queries `NeverQueried`, so it emits
+// nothing (SPEC §9) and this module never exports it.
+attribute Queried(n: i32)
+attribute NeverQueried(n: i32)

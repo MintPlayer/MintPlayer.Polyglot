@@ -100,7 +100,10 @@ compile or computes a different value.** That crosses the PRD §3 line "never a 
 **#102 (D7).**
 - lower.cpp:537 records each skipped attribute (name, origin module) on the lowered module.
 - `buildImports`' `unboundByCanon` classification (src/compiler.cpp ~5296) adds them as `'u'`.
-- Aliased imports (`NeverQueried as NQ`) and an import of only unqueried attributes are covered.
+- An import of only unqueried attributes is covered: it prints no line. (Aliased imports cannot occur, because the
+  language refuses a renaming import, PRD §3.B.)
+- *As built:* the classification reads the linked unit (`unit.records` against `unit.metaMaterialized`) beside the
+  manifest's `unboundImports`, the same fact lowering uses at lower.cpp:537. No new IR field was needed.
 - An attribute queried by *another* module of the build is emitted, so it stays imported.
 
 ### 3.2 PR B — TS literal narrowing (D8)

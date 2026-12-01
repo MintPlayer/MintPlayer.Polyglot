@@ -178,6 +178,38 @@ void a5SourceRoot() {
           "P44 #101: a module outside the source root is refused, naming `sourceRoot` (" + firstErr(outside) + ")");
 }
 
+void a6UnqueriedAttributeImports() {
+    // #102 (D7): an attached Tier 2 attribute that no Meta query reads emits nothing in its own module (SPEC §9), but an
+    // importer that names it to attach it kept the name: TS2305 (and Node failing to link the module), Python
+    // ImportError. Its import is now dropped like any name with no runtime binding.
+    MapModuleResolver res({
+        {"./attrs", "attribute Queried(n: i32)\nattribute NeverQueried(n: i32)\n"},
+        {"./model", "import { NeverQueried, Queried } from \"./attrs\"\nclass Thing {\n  [Queried(1)] var a: i32 = 0\n"
+                    "  [NeverQueried(2)] var b: i32 = 0\n}\n"},
+        {"./only", "import { NeverQueried } from \"./attrs\"\nclass Note {\n  [NeverQueried(9)] var text: string = \"n\"\n}\n"},
+    });
+    const char* entry =
+        "import { Queried } from \"./attrs\"\nimport { Thing } from \"./model\"\nimport { Note } from \"./only\"\n"
+        "union V {\n  Int(n: i32)\n}\n"
+        "fn count(): i32 => Meta.members<Thing, Queried, V>().count\nfn note(): string => Note().text\n";
+    for (const char* t : {"typescript", "python"}) {
+        EmitResult r = compile(entry, findTarget(t), &res, LibConfig{{"io"}}, "main.pg");
+        const std::string tag = std::string(t);
+        check(r.ok, "P44 #102: the unqueried-attribute program compiles on " + tag + (r.ok ? "" : " (" + firstErr(r) + ")"));
+        const std::string attrs = moduleCode(r, "attrs"), model = moduleCode(r, "model"), only = moduleCode(r, "only");
+        check(has(attrs, "Queried") && !has(attrs, "NeverQueried"),
+              "P44 #102: on " + tag + " the attribute module emits only the queried attribute");
+        check(!has(model, "NeverQueried") && has(model, "Queried"),
+              "P44 #102: on " + tag + " an importer drops the unqueried attribute from its import");
+        check(!has(only, "NeverQueried") && !has(only, "attrs"),
+              "P44 #102: on " + tag + " a module importing only the unqueried attribute has no import line from it");
+    }
+    for (const char* t : {"csharp", "php"}) {
+        EmitResult r = compile(entry, findTarget(t), &res, LibConfig{{"io"}}, "main.pg");
+        check(r.ok, "P44 #102: the unqueried-attribute program compiles on " + std::string(t) + (r.ok ? "" : " (" + firstErr(r) + ")"));
+    }
+}
+
 } // namespace
 
 void run_p44() {
@@ -191,4 +223,6 @@ void run_p44() {
     a4InterpolationHoles();
     // ---- PR A, slice A5: a `sourceRoot` pgconfig key for the namespace root (#101, D6) ----------------------------
     a5SourceRoot();
+    // ---- PR A, slice A6: an unqueried attribute leaves its importers' imports (#102, D7) --------------------------
+    a6UnqueriedAttributeImports();
 }
