@@ -1,0 +1,2 @@
+// P43 #92: a keyword stays reserved where a name binds (a parameter), and the message says so.
+fn named(actual: i32): i32 => actual

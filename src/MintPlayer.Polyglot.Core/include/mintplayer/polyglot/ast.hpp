@@ -6,6 +6,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "mintplayer/polyglot/declkey.hpp"
 #include "mintplayer/polyglot/diagnostics.hpp"
 
 // The AST. Type annotations are syntactic `TypeRef`s (name + generic args / tuple / function + nullable);
@@ -148,6 +149,11 @@ struct Param {
 struct GenericParam {
     std::string name;
     std::vector<TypeRef> bounds;   // `T: A & B`
+    // P43 D9: the `class` marker in the bound list (`T: class`, `T: class & IEntry`) — every argument is a reference
+    // type, so a native `T?` is faithful (C# `where T : class`). A bound that is itself a class, record or union
+    // already implies it (sema refuses the redundant marker). A separate flag, not a bound, so a later `struct`
+    // marker is a sibling and nothing that walks `bounds` meets a non-type.
+    bool classMarker = false;
 };
 
 struct FieldInit {           // `name = value` inside a `with { ... }` expression
@@ -165,6 +171,12 @@ struct Pattern {
     std::vector<Pattern> sub;    // Ctor arguments / Tuple elements
     TypeRef type;                // typed binding `x: T`
     bool hasType = false;
+    // P43 #95 (D7): a qualified case pattern `Shape.Circle(r)` / `Shape.Dot` (a Ctor). `qualifier` is the union (or
+    // enum) as written; the name pass turns it into that type's declaration key, and sema requires it to be the
+    // matched value's type. `noParens`: written without an argument list (`Shape.Dot`), so the printer keeps it so.
+    std::string qualifier;
+    SourcePos qualifierPos;
+    bool noParens = false;
 };
 
 struct MatchArm {
@@ -233,6 +245,15 @@ struct Expr {
     // literal of `MetaMember(...)` constructions). Only its `typeArgs` were spelled by the user: the D16 scope pass
     // judges those and nothing below, and the user-name checks skip the subtree (its `_pg_` locals are ours).
     bool synthesized = false;
+    // Cast (set by sema — P43 D1): a widening the arm join of an `if`/`match`/`??`/list literal inserted, so the arms
+    // agree on one type when the value has no slot. A slot the value then flows into converts each ORIGINAL arm on
+    // its own instead (checkConvert unwraps this cast first), so the join never refuses what the slot accepts.
+    bool armJoin = false;
+    // P43 #95 (D7): a Name the name pass made from a qualified case `Shape.Circle` — the union's declaration key (the
+    // case is reached through it, so the module needs the union visible, not the case; a local `Circle` does not
+    // shadow it). Empty for every other Name.
+    std::string caseQualifier;
+    SourcePos caseQualifierPos;
 
     ExprPtr lhs;                // operand/object/left/callee/base/cond/scrutinee
     ExprPtr rhs;                // Binary/Range right | IfExpr then
@@ -247,13 +268,20 @@ struct Expr {
     TypeRef castType;              // Cast/Is/As: the target/tested type (operand is `lhs`; Is binding is `text`)
     std::string overloadName;      // Call: the resolved overload's mangled name (set by sema); empty = none
     std::string linkName;          // Call: the resolved overload's LINK name (FunctionDecl::linkName); empty = none
-    std::string uniqueName;        // Call: the resolved overload's UNIQUE name (FunctionDecl::uniqueName); empty = none
+    // P43 D18: the file of the module-level declaration a Call, a function reference or a module-value Name
+    // resolved to (set by sema) — C# and PHP reach it through that module's class. 0 = none (a local, a lambda).
+    int declFile = 0;
     std::string staticOwner;       // Name/Call: resolves to a static/const member of this enclosing class
                                    // (set by sema so lowering can qualify it as `Owner.member`); empty = none
     // Member (the callee of a call, set by sema — P42 slice 6): the key (`extensionKey`) of the extension the call
     // resolved to — `List<i32>.sum` for a specialization, `List.map` for a generic one. Lowering and the scope pass
     // read it instead of re-deriving the key from the receiver's name, which cannot tell the two apart. Empty = none.
     std::string extKey;
+    // P43 D10 (#94): this expression is typed as a bounded type parameter `T`, and the member, method, operator or
+    // indexer applied to it resolved through this bound (set by sema). The expression keeps its type `T`; lowering
+    // reads the bound where it reads a receiver's type name (a computed property, an operator's routing, a bound std
+    // member). Empty = not through a bound.
+    TypeRef viaBound;
     std::vector<std::string> preludeKeys; // Extern: manifest prelude keys the text needs (P40 §0 binding `requires`)
 };
 
@@ -297,15 +325,13 @@ struct Stmt {
 struct FunctionDecl {
     std::string name;
     std::string mangledName;       // per-target name for overloads (set by sema); == name when not overloaded
-    // P40 review r3 2(e) / r4 #12-#13: the name for a target that links every module's free functions into ONE
-    // scope WITH native overloading (C#'s PolyglotProgram): == name unless the program has a REAL clash — a
-    // call where a second same-named declaration of that one scope could also apply, so the target's own
-    // overload resolution might bind another overload than sema chose (a generic beside a specific one, or an
-    // overload from a module the caller never imported). Then the always-mangled signature name.
+    // P40 review r3 2(e) / r4 #12-#13: the name for a target that puts a module's functions into one class WITH
+    // native overloading (C#; P43 D18 made that class per module): == name unless the module has a REAL clash — a
+    // call where a second same-named declaration of that class could also apply, so the target's own overload
+    // resolution might bind another overload than sema chose (a generic beside a specific one). Then the
+    // always-mangled signature name. (A target WITHOUT overloading names a function by its `mangledName`: since
+    // D18 no target links two modules' functions into one scope, so no program-wide unique name is needed.)
     std::string linkName;
-    // P40 review r4 #13: the name for a one-scope target WITHOUT overloading (PHP's function namespace): the
-    // signature name whenever the program declares the name more than once, else the name.
-    std::string uniqueName;
     SourcePos pos;                 // the `fn` keyword
     SourcePos namePos;             // the function-name identifier (where go-to-definition targets it; §4.8)
     std::vector<GenericParam> generics;
@@ -480,11 +506,28 @@ inline std::string extensionKey(const TypeRef& receiver, const std::vector<Gener
     return receiver.name + "." + name;
 }
 inline std::string extensionKey(const ExtensionDecl& e) { return extensionKey(e.receiver, e.generics, e.name); }
+// P43 D15 (slice 14): a USER extension's identity — its key with the declaring module's file id on the method name
+// (`i32.twice\x013\xFF`, declkey.hpp). Two modules may each declare `i32.twice`: a call binds the one its module sees
+// (sema), and every table keyed by the identity keeps the two apart. A std or core extension keeps the bare key.
+inline std::string extensionId(const ExtensionDecl& e) {
+    if (e.originModule == "<prelude>" || e.pos.fileId <= 0) return extensionKey(e);
+    return extensionKey(e.receiver, e.generics, declkey::make(e.name, e.pos.fileId));
+}
+// The key an identity was made from (extensionKey): the identity without its trailing file id.
+inline std::string extensionIdKey(const std::string& id) { return declkey::dropTrailing(id); }
 // The receiver part of a key as an identifier fragment: `List<i32>.sum` -> `List_i32`, `List.map` -> `List`.
+// P43 D15: a declaration key (declkey.hpp) inside the receiver is copied whole — the output strips it, and turning its
+// bytes into `_` would print the file id.
 inline std::string extensionKeyIdent(const std::string& key) {
     std::string recv = key.substr(0, key.rfind('.'));
     std::string out;
-    for (char ch : recv) {
+    for (std::size_t i = 0; i < recv.size(); ++i) {
+        if (const std::size_t n = declkey::infixAt(recv, i)) {
+            out.append(recv, i, n);
+            i += n - 1;
+            continue;
+        }
+        const char ch = recv[i];
         const bool word = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
         if (word) out += ch;
         else if (ch == '?') out += "_opt"; // `List<i32?>` stays apart from `List<i32>`
@@ -562,6 +605,9 @@ struct CompilationUnit {
     // P37 D Tier 2: attribute types some Meta query materializes (filled by sema, read by lowering —
     // an attached-but-unqueried attribute record emits ZERO output).
     std::vector<std::string> metaMaterialized;
+    // P43 D16 (slice 14): set by sema (`check`): every call carries its resolution, so lowering reads what a call names
+    // from the call itself (a top-level function stamps `overloadName`) instead of matching its name over the unit.
+    bool checked = false;
 };
 
 // P42 R8: a growing vector must MOVE its elements (see Own): every node type moves without throwing. A new node

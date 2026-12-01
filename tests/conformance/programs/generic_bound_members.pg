@@ -1,0 +1,79 @@
+// P43 #94 (D10): a bounded type parameter exposes its bounds' members inside a generic body: fields, computed
+// properties, methods, extensions and indexers. `entry.name.toUpper()` with `entry: T` used to reach C# and TS
+// unlowered (the read was untyped, so the std binding never applied). The value stays a `T`; each use resolves
+// through the bound that declares it, the class bound first, and a `T` converts to its bound. (Arithmetic operators
+// through a bound: generic_bound_operators.pg, which PHP refuses.)
+import "std.io"
+import "std.strings"
+import { List } from "std.collections"
+
+abstract class Named {
+  var name: string = ""
+  let size: i32 => this.name.len()
+  fn greet(prefix: string): string => prefix + ", " + this.name
+}
+
+interface IScore {
+  fn score(): i32
+}
+
+class Player : Named, IScore {
+  let points: i32
+  constructor(name: string, points: i32) {
+    super()
+    this.name = name
+    this.points = points
+  }
+  fn score(): i32 => this.points
+}
+
+extension fn Named.tagged(): string => "<" + this.name + ">"
+
+class Ledger {
+  let base: i32
+  constructor(base: i32) {
+    this.base = base
+  }
+  operator fn get(i: i32): i32 => this.base * i
+}
+
+fn shout<T: Named>(entry: T): string => entry.name.toUpper()
+fn sizeOf<T: Named>(entry: T): i32 => entry.size
+fn greet<T: Named>(entry: T): string => entry.greet("hi")
+fn bracketed<T: Named>(entry: T): string => entry.tagged()
+fn best<T: IScore & Named>(a: T, b: T): T => if a.score() >= b.score() { a } else { b }
+fn asNamed<T: Named>(entry: T): Named => entry
+fn tripled<T: Ledger>(l: T): i32 => l[3]
+
+class Roster<T: Named> {
+  private let items: List<T> = List<T>()
+  fn add(x: T) {
+    this.items.add(x)
+  }
+  fn joined(): string {
+    var out = ""
+    for x in this.items {
+      if out != "" {
+        out = out + "+"
+      }
+      out = out + x.name
+    }
+    return out
+  }
+}
+
+fn main() {
+  let p = Player("ada", 7)
+  let q = Player("bob", 9)
+  print(shout(p))
+  print(sizeOf(p))
+  print(greet(q))
+  print(bracketed(p))
+  print(best(p, q).name)
+  print(asNamed(p).name)
+  print(tripled(Ledger(5)))
+  let r = Roster<Player>()
+  r.add(p)
+  r.add(q)
+  print(r.joined())
+}

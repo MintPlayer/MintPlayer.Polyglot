@@ -1,0 +1,22 @@
+// P43 #99 (D5): a member is always reached through its owner, so a member named after a runtime global of some
+// target (TS `String`, `Math`, `Number`, `Array`; Python `Exception`) shadows nothing and is accepted. A name that
+// binds in a scope (a local, a parameter, a function, a type) is still refused.
+import "std.io"
+
+enum GroupCodeValueType { None = 0, String = 1, Point3D = 2 }
+
+fn isString(t: GroupCodeValueType): bool => t == GroupCodeValueType.String
+
+record Vec(Math: i32, Exception: i32)
+
+class Box {
+  var Number: i32 = 7
+  fn Array(): i32 => this.Number * 2
+}
+
+fn main() {
+  print(isString(GroupCodeValueType.String))
+  let v = Vec(1, 2)
+  print(v.Math + v.Exception)
+  print(Box().Array())
+}

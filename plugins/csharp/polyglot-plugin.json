@@ -8,12 +8,6 @@
       "pattern": "^([A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*)?$",
       "scope": "closure"
     },
-    "class": {
-      "default": "PolyglotProgram",
-      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
-      "scope": "closure",
-      "reserve": true
-    },
     "access": {
       "default": "",
       "pattern": "^(public|internal)?$",
@@ -128,6 +122,7 @@
       "style": "whereClauses",
       "boundsIntro": " : ",
       "boundsSep": ", ",
+      "classMarker": "class",
       "erase": [
         "INumber"
       ]
@@ -148,7 +143,18 @@
     "constArrayOpen": "new[] {",
     "constArrayClose": "}",
     "linksWithoutImports": true,
-    "forbidsShadowedLocals": true,
+    "localScoping": "noShadow",
+    "namespaceGranularity": "directory",
+    "moduleLayout": {
+      "classSuffix": "Module",
+      "separator": ".",
+      "qualifiedPrefix": "global::",
+      "rootOption": "namespace",
+      "preludeClass": "PolyglotStd",
+      "namespaceMembers": ["record", "class", "interface", "enum", "union", "unionCase"],
+      "namespacesHideTypes": true,
+      "identifierCharacters": "unicodeCategories"
+    },
     "nativeCompoundAssign": true,
     "nativeCoalesceAssign": true,
     "assignmentOrder": "targetFirst",
@@ -281,7 +287,7 @@
         "with": "__"
       },
       "reserved": [
-        "PolyglotExtensions",
+        "PolyglotStd",
         "__PgRt",
         "Main",
         "lhs",
@@ -370,9 +376,7 @@
         "else": {
           "fn": "wrap",
           "args": [
-            {
-              "get": "node.type"
-            },
+            { "case": { "when": [ [ { "eq": [ "node.typeNullable", "true" ] }, "" ] ], "else": { "get": "node.type" } } },
             {
               "tmpl": [
                 {
@@ -414,7 +418,7 @@
               ],
               [
                 { "has": "node.linkCallee" },
-                { "tmpl": [ { "get": "option.class" }, ".", { "fn": "mangleName", "args": [ { "fn": "ident", "args": [ { "get": "node.linkCallee" } ] } ] } ] }
+                { "tmpl": [ { "get": "node.moduleClass" }, ".", { "fn": "mangleName", "args": [ { "fn": "ident", "args": [ { "get": "node.linkCallee" } ] } ] } ] }
               ],
               [
                 {
@@ -425,7 +429,7 @@
                 },
                 {
                   "tmpl": [
-                    { "get": "option.class" },
+                    { "get": "node.moduleClass" },
                     ".",
                     {
                       "fn": "ident",
@@ -562,20 +566,53 @@
       }
     },
     "Cond": {
-      "tmpl": [
-        "(",
+      "fn": "wrap",
+      "args": [
         {
-          "emit": "node.cond"
+          "case": {
+            "when": [
+              [
+                {
+                  "or": [
+                    {
+                      "eq": [
+                        "node.type",
+                        "i53"
+                      ]
+                    },
+                    {
+                      "eq": [
+                        "node.typeNullable",
+                        "true"
+                      ]
+                    }
+                  ]
+                },
+                ""
+              ]
+            ],
+            "else": {
+              "get": "node.type"
+            }
+          }
         },
-        " ? ",
         {
-          "emit": "node.then"
-        },
-        " : ",
-        {
-          "emit": "node.els"
-        },
-        ")"
+          "tmpl": [
+            "(",
+            {
+              "emit": "node.cond"
+            },
+            " ? ",
+            {
+              "emit": "node.then"
+            },
+            " : ",
+            {
+              "emit": "node.els"
+            },
+            ")"
+          ]
+        }
       ]
     },
     "Tuple": {
@@ -702,12 +739,15 @@
       ]
     },
     "Var": {
-      "fn": "ident",
-      "args": [
-        {
-          "get": "node.name"
-        }
-      ]
+      "case": {
+        "when": [
+          [
+            { "has": "node.moduleClass" },
+            { "tmpl": [ { "get": "node.moduleClass" }, ".", { "fn": "ident", "args": [ { "get": "node.name" } ] } ] }
+          ]
+        ],
+        "else": { "fn": "ident", "args": [ { "get": "node.name" } ] }
+      }
     },
     "Extern": {
       "get": "node.code"
@@ -962,41 +1002,61 @@
       }
     },
     "MethodCall": {
-      "tmpl": [
-        {
-          "case": {
-            "when": [
-              [
-                {
-                  "has": "node.staticType"
-                },
-                {
-                  "get": "node.staticType"
-                }
-              ]
-            ],
-            "else": {
-              "emitChild": "node.object",
-              "side": "recv"
-            }
-          }
-        },
-        ".",
-        {
-          "fn": "ident",
-          "args": [
+      "case": {
+        "when": [
+          [
+            { "and": [ { "eq": ["node.isExtension", "true"] }, { "has": "node.moduleClass" } ] },
             {
-              "get": "node.method"
+              "tmpl": [
+                { "get": "node.moduleClass" },
+                ".",
+                { "fn": "mangleName", "args": [ { "fn": "ident", "args": [ { "get": "node.memberName" } ] } ] },
+                "(",
+                { "emit": "node.object" },
+                { "case": { "when": [ [ { "eq": ["node.args.count", "0"] }, "" ] ], "else": { "tmpl": [ ", ", { "map": "node.args", "sep": ", " } ] } } },
+                ")"
+              ]
             }
           ]
-        },
-        "(",
-        {
-          "map": "node.args",
-          "sep": ", "
-        },
-        ")"
-      ]
+        ],
+        "else": {
+          "tmpl": [
+            {
+              "case": {
+                "when": [
+                  [
+                    {
+                      "has": "node.staticType"
+                    },
+                    {
+                      "get": "node.staticType"
+                    }
+                  ]
+                ],
+                "else": {
+                  "emitChild": "node.object",
+                  "side": "recv"
+                }
+              }
+            },
+            ".",
+            {
+              "fn": "ident",
+              "args": [
+                {
+                  "get": "node.method"
+                }
+              ]
+            },
+            "(",
+            {
+              "map": "node.args",
+              "sep": ", "
+            },
+            ")"
+          ]
+        }
+      }
     },
     "SuperCall": {
       "tmpl": [
@@ -1092,47 +1152,80 @@
           ]
         ],
         "else": {
-          "tmpl": [
-            {
-              "emitChild": "node.scrutinee",
-              "side": "recv"
-            },
-            " switch { ",
-            {
-              "map": "node.arms",
-              "sep": ", ",
-              "item": {
-                "tmpl": [
-                  {
-                    "call": "csMatchPat"
-                  },
-                  {
-                    "call": "csMatchGuard"
-                  },
-                  " => ",
-                  {
-                    "emit": "item.body"
-                  }
-                ]
-              }
-            },
+          "fn": "wrap",
+          "args": [
             {
               "case": {
                 "when": [
                   [
                     {
-                      "eq": [
-                        "node.hasCatchAll",
-                        "true"
+                      "or": [
+                        {
+                          "eq": [
+                            "node.type",
+                            "i53"
+                          ]
+                        },
+                        {
+                          "eq": [
+                            "node.typeNullable",
+                            "true"
+                          ]
+                        }
                       ]
                     },
                     ""
                   ]
                 ],
-                "else": ", _ => throw new global::System.Exception(\"non-exhaustive match\")"
+                "else": {
+                  "get": "node.type"
+                }
               }
             },
-            " }"
+            {
+              "tmpl": [
+                {
+                  "emitChild": "node.scrutinee",
+                  "side": "recv"
+                },
+                " switch { ",
+                {
+                  "map": "node.arms",
+                  "sep": ", ",
+                  "item": {
+                    "tmpl": [
+                      {
+                        "call": "csMatchPat"
+                      },
+                      {
+                        "call": "csMatchGuard"
+                      },
+                      " => ",
+                      {
+                        "emit": "item.body"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "case": {
+                    "when": [
+                      [
+                        {
+                          "eq": [
+                            "node.hasCatchAll",
+                            "true"
+                          ]
+                        },
+                        ""
+                      ]
+                    ],
+                    "else": ", _ => throw new global::System.Exception(\"non-exhaustive match\")"
+                  }
+                },
+                " }"
+              ]
+            }
           ]
         }
       }
@@ -3033,8 +3126,8 @@
           "case": {
             "when": [
               [
-                { "not": { "eq": ["option.namespace", ""] } },
-                { "line": { "tmpl": ["namespace ", { "get": "option.namespace" }, ";"] } }
+                { "not": { "eq": ["module.namespace", ""] } },
+                { "line": { "tmpl": ["namespace ", { "get": "module.namespace" }, ";"] } }
               ]
             ]
           }
@@ -3055,25 +3148,6 @@
                   "line": {
                     "get": "module.attrImportsBlock"
                   }
-                }
-              ]
-            ]
-          }
-        },
-        {
-          "case": {
-            "when": [
-              [
-                {
-                  "not": {
-                    "eq": [
-                      "module.globals.count",
-                      "0"
-                    ]
-                  }
-                },
-                {
-                  "line": { "tmpl": ["using static ", { "get": "option.class" }, ";"] }
                 }
               ]
             ]
@@ -3113,39 +3187,6 @@
           "case": {
             "when": [
               [
-                {
-                  "not": {
-                    "eq": [
-                      "module.extensions.count",
-                      "0"
-                    ]
-                  }
-                },
-                {
-                  "block": {
-                    "head": {
-                      "tmpl": [
-                        { "call": "csAccess" },
-                        "static partial ",
-                        "class PolyglotExtensions"
-                      ]
-                    },
-                    "body": [
-                      {
-                        "mapMembers": "module.extensions",
-                        "rule": "ExtensionDecl"
-                      }
-                    ]
-                  }
-                }
-              ]
-            ]
-          }
-        },
-        {
-          "case": {
-            "when": [
-              [
                 { "and": [{
                   "or": [
                     {
@@ -3179,17 +3220,9 @@
                           "0"
                         ]
                       }
-                    },
-                    {
-                      "not": {
-                        "eq": [
-                          "module.extensions.count",
-                          "0"
-                        ]
-                      }
                     }
                   ]
-                }, { "or": [{ "not": { "eq": ["module.globals.count", "0"] } }, { "not": { "eq": ["module.functions.count", "0"] } }] }] },
+                }, { "or": [{ "not": { "eq": ["module.globals.count", "0"] } }, { "not": { "eq": ["module.functions.count", "0"] } }, { "not": { "eq": ["module.extensions.count", "0"] } }] }] },
                 {
                   "line": ""
                 }
@@ -3201,7 +3234,7 @@
           "case": {
             "when": [
               [
-                { "or": [{ "not": { "eq": ["module.globals.count", "0"] } }, { "not": { "eq": ["module.functions.count", "0"] } }] },
+                { "or": [{ "not": { "eq": ["module.userGlobals.count", "0"] } }, { "not": { "eq": ["module.userFunctions.count", "0"] } }, { "not": { "eq": ["module.userExtensions.count", "0"] } }] },
                 {
           "block": {
             "head": {
@@ -3209,58 +3242,21 @@
                 { "call": "csAccess" },
                 "static partial ",
                 "class ",
-                { "get": "option.class" }
+                { "get": "module.class" }
               ]
             },
             "body": [
               {
                 "mapDecl": "module.globals",
-                "each": {
-                  "line": {
-                    "tmpl": [
-                      "internal static readonly ",
-                      {
-                        "type": "item.type"
-                      },
-                      " ",
-                      {
-                        "fn": "ident",
-                        "args": [
-                          {
-                            "get": "item.name"
-                          }
-                        ]
-                      },
-                      {
-                        "case": {
-                          "when": [
-                            [
-                              {
-                                "eq": [
-                                  "item.hasInit",
-                                  "true"
-                                ]
-                              },
-                              {
-                                "tmpl": [
-                                  " = ",
-                                  {
-                                    "emit": "item.init"
-                                  }
-                                ]
-                              }
-                            ]
-                          ]
-                        }
-                      },
-                      ";"
-                    ]
-                  }
-                }
+                "each": { "case": { "when": [ [ { "eq": ["item.isPrelude", "false"] }, { "call": "csGlobalDecl" } ] ] } }
+              },
+              {
+                "mapMembers": "module.extensions",
+                "rule": "csUserExtension"
               },
               {
                 "mapMembers": "module.functions",
-                "rule": "FunctionDecl"
+                "rule": "csUserFunction"
               },
               {
                 "case": {
@@ -3319,8 +3315,89 @@
               ]
             ]
           }
+        },
+        {
+          "case": {
+            "when": [
+              [
+                { "and": [
+                  { "or": [{ "not": { "eq": ["module.userGlobals.count", "0"] } }, { "not": { "eq": ["module.userFunctions.count", "0"] } }, { "not": { "eq": ["module.userExtensions.count", "0"] } }] },
+                  { "or": [{ "not": { "eq": ["module.preludeGlobals.count", "0"] } }, { "not": { "eq": ["module.preludeFunctions.count", "0"] } }, { "not": { "eq": ["module.preludeExtensions.count", "0"] } }] }
+                ] },
+                { "line": "" }
+              ]
+            ]
+          }
+        },
+        {
+          "case": {
+            "when": [
+              [
+                { "or": [{ "not": { "eq": ["module.preludeGlobals.count", "0"] } }, { "not": { "eq": ["module.preludeFunctions.count", "0"] } }, { "not": { "eq": ["module.preludeExtensions.count", "0"] } }] },
+                {
+                  "block": {
+                    "head": { "tmpl": [ { "call": "csAccess" }, "static partial class PolyglotStd" ] },
+                    "body": [
+                      {
+                        "mapDecl": "module.globals",
+                        "each": { "case": { "when": [ [ { "eq": ["item.isPrelude", "true"] }, { "call": "csGlobalDecl" } ] ] } }
+                      },
+                      { "mapMembers": "module.extensions", "rule": "csPreludeExtension" },
+                      { "mapMembers": "module.functions", "rule": "csPreludeFunction" }
+                    ]
+                  }
+                }
+              ]
+            ]
+          }
         }
       ]
+    },
+    "csUserFunction": { "case": { "when": [ [ { "eq": ["decl.isPrelude", "false"] }, { "call": "FunctionDecl" } ] ] } },
+    "csPreludeFunction": { "case": { "when": [ [ { "eq": ["decl.isPrelude", "true"] }, { "call": "FunctionDecl" } ] ] } },
+    "csUserExtension": { "case": { "when": [ [ { "eq": ["decl.isPrelude", "false"] }, { "call": "ExtensionDecl" } ] ] } },
+    "csPreludeExtension": { "case": { "when": [ [ { "eq": ["decl.isPrelude", "true"] }, { "call": "ExtensionDecl" } ] ] } },
+    "csGlobalDecl": {
+                  "line": {
+                    "tmpl": [
+                      "internal static readonly ",
+                      {
+                        "type": "item.type"
+                      },
+                      " ",
+                      {
+                        "fn": "ident",
+                        "args": [
+                          {
+                            "get": "item.name"
+                          }
+                        ]
+                      },
+                      {
+                        "case": {
+                          "when": [
+                            [
+                              {
+                                "eq": [
+                                  "item.hasInit",
+                                  "true"
+                                ]
+                              },
+                              {
+                                "tmpl": [
+                                  " = ",
+                                  {
+                                    "emit": "item.init"
+                                  }
+                                ]
+                              }
+                            ]
+                          ]
+                        }
+                      },
+                      ";"
+                    ]
+                  }
     },
     "csAccess": {
       "case": {
@@ -3435,14 +3512,7 @@
           "type": "decl.returnType"
         },
         " ",
-        {
-          "fn": "ident",
-          "args": [
-            {
-              "get": "decl.name"
-            }
-          ]
-        },
+        { "fn": "mangle", "args": [ { "fn": "ident", "args": [ { "get": "decl.memberName" } ] } ] },
         {
           "fn": "generics"
         },

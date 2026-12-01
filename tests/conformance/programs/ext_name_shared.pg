@@ -4,7 +4,9 @@ import "std.io"
 // sharing its name with a module value (`let twice`), a function, a type or another extension (`string.twice`) was a
 // second declaration of one name — TS "Identifier 'twice' has already been declared", a PHP redeclare fatal, a
 // Python rebinding that silently called the wrong one. Such an extension is emitted as `twice$i32` there (each `$`
-// spelled `__` on Python and PHP); C# keeps its extension method `twice`. A lone extension keeps its plain name.
+// spelled `__` on Python and PHP). On C# (P43 D18) the extensions are methods of the module class beside the value
+// `twice`, a field: a field and a method may not share a name (CS0102), so they are `twice__i32` / `twice__string`
+// there too — extensions differing only in their receiver would overload. A lone extension keeps its plain name.
 extension fn i32.twice(): i32 => this * 2
 extension fn string.twice(): string => this + this
 extension fn i32.half(): i32 => this / 2

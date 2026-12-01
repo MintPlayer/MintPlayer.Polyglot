@@ -4,7 +4,8 @@
 #   nochange  the same build again over the existing output
 #   touch     one module (the middle one) gains a line, then the build runs again
 # It prints one table row per build and FAILS (exit 1) when a gate is crossed, for every top count measured:
-#   - a cold build at the largest size takes more than -LimitSeconds (60 s, D17; every cold build must pass), or
+#   - a cold build at the largest size takes more than -LimitSeconds (60 s, D17; every cold build must pass) — with
+#     more than one top, -ManyTopsLimitSeconds (30 s, P43 slice 14: the tops compile together, compileMany), or
 #   - best(largest) / best(smallest), scaled to the work, exceeds -MaxRatio (2.3, D17; the sizes double, so a linear
 #     build reads ~2). "best" is the fastest build measured at that size, over every phase and round: every phase
 #     is a full build (the CLI keeps nothing across processes), and the minimum steadies the ratio against runner
@@ -38,6 +39,7 @@ param(
     [string[]]$ManyTopsPhases = @('cold'),
     [int]$ManyTopsRounds = 2,
     [double]$LimitSeconds = 60,
+    [double]$ManyTopsLimitSeconds = 30,
     [double]$MaxRatio = 2.3,
     [string]$Work,
     [string]$NuGet,
@@ -76,7 +78,8 @@ function Invoke-Timed([string]$proj, [string]$log) {
             & dotnet build --nologo -v q *> $log
         } else {
             $inputs = @(Get-ChildItem -Path src -Filter *.pg | Sort-Object Name | ForEach-Object { "src/$($_.Name)" })
-            & $Cli build @inputs --out out --root . --only $Target *> $log
+            # P43 S1: --timings appends the per-phase totals to the log; the cold builds print them below.
+            & $Cli build @inputs --out out --root . --only $Target --timings *> $log
         }
         $rc = $LASTEXITCODE
     } finally {
@@ -170,6 +173,11 @@ foreach ($t in $Tops) {
                     Seconds = [math]::Round($r.Seconds, 2); Rc = $r.Rc; Files = $files; Lines = $sizeWork[$n].Lines
                     ClosureLines = $sizeWork[$n].ClosureLines; GenSeconds = [math]::Round($sizeWork[$n].Gen, 1)
                 })
+                if ($phase -eq 'cold' -and -not $NuGet) {
+                    # P43 S1: where a cold build's time goes, phase by phase.
+                    Write-Host "$Target N=$n tops=$t round $round cold:"
+                    Select-String -Path $log -Pattern 'polyglot: timings:' | ForEach-Object { Write-Host "    $($_.Line)" }
+                }
                 if ($r.Rc -ne 0) {
                     $failed = $true
                     Write-Host "[FAIL] $Target N=$n tops=$t round $round $phase exited $($r.Rc); the log's tail:"
@@ -194,11 +202,13 @@ foreach ($t in $Tops) {
     if (-not $atLarge) { continue } # its failure is reported above
     $nCold = @($cold | Where-Object { $_.N -eq $large }).Count
     $slowest = if ($nCold -gt 1) { " (the slowest of $nCold)" } else { "" }
-    if ($atLarge.Seconds -gt $LimitSeconds) {
+    # P43 slice 14 (D14(c)): many tops compile together (compileMany), so their row has its own, tighter bound.
+    $limit = if ($t -gt 1) { $ManyTopsLimitSeconds } else { $LimitSeconds }
+    if ($atLarge.Seconds -gt $limit) {
         $failed = $true
-        Write-Host "[FAIL] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s$slowest (limit $LimitSeconds s)"
+        Write-Host "[FAIL] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s$slowest (limit $limit s)"
     } else {
-        Write-Host "[PASS] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s$slowest (limit $LimitSeconds s)"
+        Write-Host "[PASS] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s$slowest (limit $limit s)"
     }
     if ($atSmall -and $large -gt $small) {
         # The ratio reads the FASTEST build of each size, over every phase and round: every phase is a full build

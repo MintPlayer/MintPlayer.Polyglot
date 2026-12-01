@@ -149,7 +149,12 @@ public:
     // Review r7: declaration kinds with no runtime binding — imported as `typeNames` / dropped (BackendSpec).
     virtual std::vector<std::string> typeOnlyImports() const { return {}; }
     virtual std::vector<std::string> unboundImports() const { return {}; }
-    virtual bool forbidsShadowedLocals() const { return false; }
+    virtual LocalScoping localScoping() const { return LocalScoping::Lexical; }
+    virtual NamespaceGranularity namespaceGranularity() const { return NamespaceGranularity::Closure; } // P43 D15
+    virtual const ModuleLayout& moduleLayout() const { static const ModuleLayout none; return none; } // P43 D18
+    // P43 D13: how a crossDirImports target spells a relative specifier, and the package-marker stem (BackendSpec).
+    virtual const RelativeImports& relativeImports() const { static const RelativeImports esm; return esm; }
+    virtual std::string packageMarker() const { return {}; }
     virtual bool expressionOnlyLambdas() const { return false; }
     // A native compound assignment on a built-in scalar slot is faithful to the Binary rule (see
     // BackendSpec::nativeCompoundAssign); otherwise lowering expands it with single evaluation.

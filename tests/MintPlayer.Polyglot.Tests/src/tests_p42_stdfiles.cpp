@@ -132,8 +132,8 @@ void run_p42_stdfiles() {
     {
         MapModuleResolver res({{"./a", modA}});
         EmitResult py = compile(entry, findTarget("python"), &res, LibConfig{}, "main.pg");
-        check(py.ok && has(py.code, "from __polyglot_std_strings import _pg_string__charAt") &&
-                  has(moduleCode(py, "a"), "from __polyglot_std_strings import _pg_string__charAt") &&
+        check(py.ok && has(py.code, "from .__polyglot_std_strings import _pg_string__charAt") &&
+                  has(moduleCode(py, "a"), "from .__polyglot_std_strings import _pg_string__charAt") &&
                   has(moduleCode(py, "__polyglot_std_strings"), "def _pg_string__charAt"),
               "P42 D21: Python files import the guard from the std module file");
         EmitResult php = compile(entry, findTarget("php"), &res, LibConfig{}, "main.pg");
@@ -143,8 +143,9 @@ void run_p42_stdfiles() {
               "P42 D21: PHP files require the std module file");
         // Copies in two output directories can both be loaded into one PHP process: a guard keeps the second
         // definition from being a fatal redeclaration.
-        check(has(phpStd, "function_exists(") && !has(php.code, "function _pg_string__charAt"),
-              "P42 D21: PHP guards the std module's functions with function_exists");
+        check(has(phpStd, "class_exists(__NAMESPACE__.'\\\\StdStringsModule', false)") &&
+                  !has(php.code, "function _pg_string__charAt"),
+              "P42 D21 / P43 D18: PHP guards the std module's class with class_exists");
     }
 
     // ---- C# is not a per-file-prelude target: std stays in the entry, no std module file ----
@@ -183,19 +184,26 @@ void run_p42_stdfiles() {
         check(!r.ok && named, "P42 D21: a user module named __polyglot_std_* is refused");
     }
 
-    // ---- Routed output (crossDirImports): the std file follows the entry's directory ----
+    // ---- Routed output (crossDirImports): the std file is in the host's shared directory (P43 D11) ----
     {
         MapModuleResolver res({{"lib", modA}});
         LibConfig up;
         up.moduleOutputDir = [](const std::string& origin) {
+            if (origin.rfind("std.", 0) == 0) return std::string("C:/o"); // the host's answer for a std origin
             return origin.empty() ? std::string("C:/o/app") : std::string("C:/o/shared");
         };
         EmitResult r = compile("import \"std.strings\"\nimport { firstOf } from \"lib\"\n"
                                "fn pair(s: string): string => s.charAt(1) + firstOf(s)\n",
                                findTarget("typescript"), &res, up, "main.pg");
-        check(r.ok && has(r.code, "from \"./__polyglot_std_strings\"") &&
-                  has(moduleCode(r, "lib"), "from \"../app/__polyglot_std_strings\""),
-              "P42 D21: a routed-apart module imports the std file from the entry's directory");
+        check(r.ok && has(r.code, "from \"../__polyglot_std_strings\"") &&
+                  has(moduleCode(r, "lib"), "from \"../__polyglot_std_strings\""),
+              "P43 D11: every routed file imports the std file from the shared directory");
+        EmitResult py = compile("import \"std.strings\"\nimport { firstOf } from \"lib\"\n"
+                                "fn pair(s: string): string => s.charAt(1) + firstOf(s)\n",
+                                findTarget("python"), &res, up, "main.pg");
+        check(py.ok && has(py.code, "from ..__polyglot_std_strings import") && has(py.code, "from ..shared.lib import firstOf") &&
+                  has(moduleCode(py, "lib"), "from ..__polyglot_std_strings import"),
+              "P43 D13: Python climbs package-relative to the shared directory's std file");
     }
 
     // ==== Name collisions among the generated files ====

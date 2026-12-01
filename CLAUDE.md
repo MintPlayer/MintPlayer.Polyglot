@@ -193,13 +193,18 @@ merged (PR #75, approved by the Spark session after 10 review rounds; `docs/prd/
 **P41** (issues #76 + #68 + the 5-minute CI wall) is merged (`50ab7a3`).
 
 **P42** (issue #83, library-scale port support for a DWG/DXF library: bytes, encodings, `Meta.members`, `super`,
-constructors, sequences, `i53`, 800-module builds; `docs/prd/issue-83-dwg-library/`) is built on PR #84
-(slices 1–10, 2026-11-30), reviewed slice by slice by the Mercator session; it merges once that session agrees and CI is green.
+constructors, sequences, `i53`, 800-module builds; `docs/prd/issue-83-dwg-library/`) is merged (`f88e529`, PR #84).
 The `scale / typescript` and `scale / csharp` legs now block every PR.
 
-**Next step:** issue #86 (incremental analysis: the LSP loop, and reusing checked modules across the roots of
-one build, which the 50-top scale shape needs to reach P42's 30 s acceptance), issue #74, P23 verification, or
-the P22 tail.
+**P43** (issues #85, #86, #89–#99 in one PR: literal typing, C# names, bounded generics, union cases across modules,
+merged imports, a shared std directory, Python packages, cross-root reuse and the LSP loop, plus module-scoped
+names and a directory = namespace / file = class layout on C# and PHP; `docs/prd/issue-85-99-batch/`) is on branch
+`issue-85-99-batch` (PR #100), D1–D18 locked 2026-11-30. Slices 1–15 are built; slice 14 compiles a build's roots
+together (`compileMany`: one link, check and lowering, every module emitted once), which rests on **D16's rule R1** —
+a module's emitted text depends only on the module, what it imports, the target and the config, never on who
+imports it. Keep it when touching lowering or emission. Python output is now a package (run with `python -m`).
+
+**Next step:** P43 merge (maintainer), issue #74, P23 verification, or the P22 tail.
 
 To verify a build: `pwsh scripts/build-and-test.ps1` (build → unit tests → differential C#/TS/Python
 conformance), or the **`/build-and-test`** skill.

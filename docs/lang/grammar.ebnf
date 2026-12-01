@@ -204,7 +204,8 @@ value_decl = visibility , "let" , IDENT , [ ":" , type ] , "=" , expression , ";
 
 generic_params = "<" , generic_param , { "," , generic_param } , ">" ;
 generic_param  = IDENT , [ ":" , type_bound ] ;
-type_bound     = type , { "&" , type } ;        (* multiple bounds: T: A & B *)
+type_bound     = bound_item , { "&" , bound_item } ;  (* multiple bounds: T: A & B *)
+bound_item     = "class" | type ;                  (* P43 D9: the `class` marker — every argument is a reference type *)
 
 
 (* ---- 4. Types ------------------------------------------------------------ *)
@@ -369,11 +370,16 @@ pattern =
     | "-" , ( INT_LIT | FLOAT_LIT )                (* negative number (P42)  *)
     | IDENT                                        (* binding (or enum case) *)
     | named_type , "(" , [ pattern_list ] , ")"    (* union-case / ctor       *)
+    | IDENT , "." , member_name ,
+      [ "(" , [ pattern_list ] , ")" ]             (* qualified case (P43 #95): Shape.Circle(r), Shape.Dot, Color.Red *)
     | tuple_pattern
     | IDENT , ":" , type ;                         (* typed binding (x: T)   *)
 
 pattern_list  = pattern , { "," , pattern } ;
 tuple_pattern = "(" , pattern , { "," , pattern } , ")" ;
+(* P43 D6: where nothing but a name can stand — after "." and as a member, field or enum-case name — a keyword is a
+   name (`file.open()`, `enum Mode { In, Out, in }`). A name that binds in a scope stays an IDENT. *)
+member_name   = IDENT | KEYWORD ;
 
 
 (* ---- 8. Literals & lexical tokens ---------------------------------------- *)

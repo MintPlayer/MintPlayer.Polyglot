@@ -15,8 +15,7 @@
          PolyglotTargets     subset of the pgconfig `targets` for THIS build ("csharp", "csharp;typescript";
                              empty = all) - the CLI `only` flag                                   (P40 B6)
          PolyglotNamespace   csharp.namespace  } C# target options, CLI `target-option` flags;
-         PolyglotClass       csharp.class      } they win over the project's pgconfig.json   (P40 B1)
-         PolyglotAccess      csharp.access     }
+         PolyglotAccess      csharp.access     } they win over the project's pgconfig.json   (P40 B1)
          PolyglotEntryPoint  csharp.entryPoint } false = no `Main` for an entry file (the app owns its entry point)
          PolyglotAdopt       true = take over unmarked existing outputs ONCE (the 0.10.x upgrade; ignored, with a
                              warning, once the outputs record exists; the build warns while it is set)
@@ -38,7 +37,7 @@
              closure — imported ones outside the project included — and file: plugin manifests).
            * the INPUTS CACHE: the .pg set plus every option that changes the emitted bytes, rewritten only
              when different. It replaces the old stamp-NAME tag (P38): flipping PolyglotOriginInfo,
-             PolyglotTargets, PolyglotLib, PolyglotNamespace, PolyglotClass, PolyglotAccess, PolyglotEntryPoint or PolyglotRoot — or adding/removing a .pg — changes
+             PolyglotTargets, PolyglotLib, PolyglotNamespace, PolyglotAccess, PolyglotEntryPoint or PolyglotRoot — or adding/removing a .pg — changes
              the file, so the target re-runs. Inputs/Outputs alone can never see a REMOVED item. -->
     <_PolyglotRecord>$(IntermediateOutputPath)polyglot.outputs.json</_PolyglotRecord>
     <_PolyglotDepfile>$(IntermediateOutputPath)polyglot.deps</_PolyglotDepfile>
@@ -139,7 +138,6 @@
       <_PolyglotCacheLine Include="targets=$(PolyglotTargets)" />
       <_PolyglotCacheLine Include="lib=$(PolyglotLib)" />
       <_PolyglotCacheLine Include="namespace=$(PolyglotNamespace)" />
-      <_PolyglotCacheLine Include="class=$(PolyglotClass)" />
       <_PolyglotCacheLine Include="access=$(PolyglotAccess)" />
       <_PolyglotCacheLine Include="entryPoint=$(PolyglotEntryPoint)" />
       <_PolyglotCacheLine Include="origin=$(PolyglotOriginInfo)" />
@@ -178,7 +176,7 @@
        Why: with a per-file `Outputs="@(PolyglotFile->'…%(Filename).cs')"` map, MSBuild's up-to-date check
        runs this target with @(PolyglotFile) FILTERED to just the stale file(s) — so the Exec below calls the
        CLI with a SUBSET. The CLI keys standalone-vs-project emit on input COUNT (one input → a non-`partial`
-       PolyglotProgram + inline prelude; many → the shared __polyglot_prelude.cs + `partial` wrapper), so a
+       file with an inline prelude; many → the shared __polyglot_prelude.cs), so a
        one-file incremental rebuild regenerates that unit STANDALONE and it collides with its siblings + the
        retained prelude → CS0101/CS0260/CS8863 (a miscompile). A single stamp Output makes the target
        un-batchable and all-or-nothing: any stale input re-runs the CLI over the FULL set, so it always sees
@@ -205,15 +203,15 @@
       <_PolyglotLibArg></_PolyglotLibArg>
       <_PolyglotLibArg Condition="'$(PolyglotLib)' != ''"> --lib &quot;$(PolyglotLib)&quot;</_PolyglotLibArg>
       <!-- P40 B1: C# target options, passed as `target-option csharp.<name>=<value>` (they win over the
-           pgconfig "targetOptions.csharp" block). PolyglotNamespace puts the generated code in a file-scoped
-           namespace; PolyglotClass renames the PolyglotProgram wrapper; PolyglotAccess=public emits `public`
+           pgconfig "targetOptions.csharp" block). PolyglotNamespace is the ROOT namespace: a module's
+           namespace is it plus the module's folder below the pgconfig (P43 D18), and its functions and values
+           live in a static class named after the file (`color.pg` -> ColorModule); PolyglotAccess=public emits `public`
            on the generated types (usable across assemblies with no hand-written facade). Unset = the
-           plugin defaults (no namespace, PolyglotProgram, C#'s modifier-less internal). PolyglotEntryPoint=false
+           plugin defaults (no root namespace, C#'s modifier-less internal). PolyglotEntryPoint=false
            drops the `static void Main()` an entry file (one with `fn main`) otherwise gets: an app with its own
            Main (CS0017) or top-level statements (CS7022) owns the entry point and calls `main()` itself. -->
       <_PolyglotTargetOptionArgs></_PolyglotTargetOptionArgs>
       <_PolyglotTargetOptionArgs Condition="'$(PolyglotNamespace)' != ''">$(_PolyglotTargetOptionArgs) --target-option &quot;csharp.namespace=$(PolyglotNamespace)&quot;</_PolyglotTargetOptionArgs>
-      <_PolyglotTargetOptionArgs Condition="'$(PolyglotClass)' != ''">$(_PolyglotTargetOptionArgs) --target-option &quot;csharp.class=$(PolyglotClass)&quot;</_PolyglotTargetOptionArgs>
       <_PolyglotTargetOptionArgs Condition="'$(PolyglotAccess)' != ''">$(_PolyglotTargetOptionArgs) --target-option &quot;csharp.access=$(PolyglotAccess)&quot;</_PolyglotTargetOptionArgs>
       <_PolyglotTargetOptionArgs Condition="'$(PolyglotEntryPoint)' != ''">$(_PolyglotTargetOptionArgs) --target-option &quot;csharp.entryPoint=$(PolyglotEntryPoint)&quot;</_PolyglotTargetOptionArgs>
       <!-- PolyglotOriginInfo=true records where each emitted line came from (P38 / issue #69), so a

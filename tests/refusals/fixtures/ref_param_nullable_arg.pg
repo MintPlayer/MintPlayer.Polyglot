@@ -1,0 +1,19 @@
+// REFUSED (P43 D9): a reference type parameter's `T?` is a native nullable, so a nullable argument would make it
+// hold both an absent value and a stored null (`Registry<Layer?>.get` returning null means which?).
+import "std.io"
+
+abstract class Named {
+  var name: string = ""
+}
+
+class Layer : Named {
+}
+
+class Registry<T: Named> {
+  var last: T? = null
+}
+
+fn main() {
+  let r = Registry<Layer?>()
+  print(r.last == null)
+}

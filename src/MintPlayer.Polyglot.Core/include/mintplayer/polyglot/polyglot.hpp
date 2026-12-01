@@ -150,6 +150,9 @@ struct EmitResult {
     // sharing one prelude file between roots compares these: roots that disagree on a closure-scoped option
     // cannot share it (the prelude's types live in that namespace).
     std::map<std::string, std::string> targetOptions;
+    // P43 D14(c) (compileMany): this root imports no other module, so its own compile is the single-file one — the
+    // host compiles it alone with `compile` (nothing else of the result is set).
+    bool compileAlone = false;
 };
 
 // Answers "import specifier (+ importer) -> module source text" so the Core can load cross-file `.pg`
@@ -195,7 +198,7 @@ struct LibConfig {
         targetOptions;
     // §4.5 / issue #14: this compile is one unit of a multi-file C# PROJECT build (the CLI sets it when given
     // 2+ inputs). When set, the C# backend hoists the shared runtime prelude (Option/Some/None + the
-    // PolyglotProgram wrapper) into a single reserved `__polyglot_prelude` file instead of inlining it, so N
+    // PolyglotStd class) into a single reserved `__polyglot_prelude` file instead of inlining it, so N
     // independent link roots don't each emit it (which collides as CS0101/CS8863 in one assembly). Off = the
     // single-file behavior (prelude inlined) — byte-identical. C#-only; TS/Python/PHP inline it per file safely.
     // P40 §0: the prelude is pruned to what is reached, so roots no longer agree on its content — the host
@@ -219,6 +222,10 @@ struct LibConfig {
     // closure emit each module once instead of N times. Asked once per user module of a partitioned emit, with
     // its canonical source path and emitted basename. Unset = every file is emitted.
     std::function<bool(const std::string& origin, const std::string& basename)> moduleProduced;
+    // P43 D18: the directory a module's namespace is relative to on a target with a module layout (C#, PHP): the
+    // pgconfig's directory, canonical and forward-slashed like the module origins. Empty = the entry file's directory.
+    // A module outside it is a build error on such a target.
+    std::string sourceRoot;
 };
 
 // Compile Polyglot source text to a single target. Runs lex -> parse -> (link imported + lib modules) ->
@@ -244,6 +251,23 @@ EmitResult checkForTargets(const std::string& source, const std::vector<BackendH
 // file, pruned to exactly what some root reaches. `ok` with an EMPTY `code` means no root reaches any prelude
 // declaration — the host then writes no prelude file (and removes a stale one).
 EmitResult compileSharedPrelude(const BackendHandle& target, const PreludeReach& unionReach, const LibConfig& lib = {});
+
+// P43 D14(c) (issue #86, slice 14) — several link roots of ONE project compiled together: one link, one check, one
+// lowering, and every module file emitted once (each module's text depends only on the module and what it imports,
+// PLAN slice 14 rule R1). One result per root, in order, shaped exactly like `compile(root.source, …, root.path)`:
+// `code` is the root's own file, `modules` its closure's other files (a module an earlier root of this call — or
+// the host, `lib.moduleProduced` — already produced comes back `produced`, with no code), and `diagnostics` the
+// warnings positioned in its closure. Every callback of `lib` is asked with canonical paths only, never "".
+// Empty = the roots could not share one compile (an error anywhere, roots that disagree on a closure-scoped
+// option, a module layout with no source root and roots in different folders): the host compiles each root alone,
+// which also reports the exact diagnostics. Attribute records are materialized for the queries of ALL the roots
+// (a build-level fact: the shared module holds the record whichever root's query needs it).
+struct RootSource {
+    std::string path;   // the root's canonical path (its SourceMap entry and every callback's origin)
+    std::string source;
+};
+std::vector<EmitResult> compileMany(const std::vector<RootSource>& roots, const BackendHandle& target,
+                                    ModuleResolver* resolver, const LibConfig& lib);
 
 // Re-print source as canonical Polyglot (lex -> parse -> pretty-print). On success `code` holds the
 // formatted source. This is the parser-fidelity surface (P3): running it twice is idempotent.
@@ -274,5 +298,27 @@ AnalysisResult analyze(const std::string& source, ModuleResolver* resolver = nul
 // language server serves these as read-only virtual documents so go-to-definition can open a std symbol's
 // declaration. Empty when `name` isn't a known embedded module.
 std::string embeddedModuleSource(const std::string& name);
+
+// P43 S1 (`build --timings`): wall-clock totals per compile phase, summed over every compile() of the process. Off by
+// default (a disabled timer costs one relaxed atomic load). A host enables it before building and reads the totals
+// after; the phases are the front end's link, sema and scope check, the target passes, lowering, and the emit.
+struct PhaseTiming {
+    std::string phase;
+    double seconds = 0;
+    std::size_t count = 0; // how many times the phase ran
+};
+void enablePhaseTimings(bool on);
+std::vector<PhaseTiming> phaseTimings(); // in first-run order
+// A scoped timer a host can use for its own phases (the CLI's file writes); a no-op while timings are off.
+class PhaseTimer {
+public:
+    explicit PhaseTimer(const char* phase);
+    ~PhaseTimer();
+    PhaseTimer(const PhaseTimer&) = delete;
+    PhaseTimer& operator=(const PhaseTimer&) = delete;
+private:
+    const char* phase_;
+    long long startNs_ = -1; // -1 = timings were off when the timer started
+};
 
 } // namespace mintplayer::polyglot

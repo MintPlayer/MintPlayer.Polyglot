@@ -1,4 +1,5 @@
 #include "mintplayer/polyglot/sema.hpp"
+#include "mintplayer/polyglot/declkey.hpp"
 #include "mintplayer/polyglot/flow.hpp"
 
 #include <algorithm>
@@ -8,10 +9,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <map>
 #include <set>
+#include <utility>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -313,7 +317,6 @@ struct FnSig {
     SourcePos pos;                    // the declaration (its file id = its module: D16 overload visibility)
     std::string mangled;               // the declaration's per-module mangled name (FunctionDecl::mangledName)
     std::string linkName;              // the declaration's link name (FunctionDecl::linkName)
-    std::string uniqueName;            // the declaration's unique name (FunctionDecl::uniqueName)
     bool prelude = false;              // a std/prelude declaration (not part of the user's one-scope link)
 };
 
@@ -392,7 +395,9 @@ static std::string mangleTypeSpelling(const TypeRef& t) {
     } else {
         const std::string& n = t.name.empty() ? std::string("x") : t.name;
         for (char c : n) s += c == '_' ? std::string("$u") : std::string(1, c);
-        if (s.size() >= 6 && s.compare(s.size() - 6, 6, "OrNull") == 0) s += "$n";
+        // P43 D15: a declaration key rides along (the output strips it), so ask the printed spelling.
+        const std::string shown = declkey::strip(s);
+        if (shown.size() >= 6 && shown.compare(shown.size() - 6, 6, "OrNull") == 0) s += "$n";
         if (!t.args.empty()) s += "$of$" + list(t.args) + "$end";
     }
     if (t.nullable) s += "OrNull"; // review r5 #13: `f(string)` and `f(string?)` get distinct names
@@ -495,6 +500,7 @@ public:
         collectTypeNames(unit);
         liftExtensionGenerics(unit);
         normalizeOptionalGenerics(unit); // `T?` (generic T) -> Option<T>, before tables read the types
+        orderBounds(unit);               // P43 D10: the class bound leads every bound list
         buildTables(unit);
         resolveAllTypes(unit);
         checkImplements(unit); // issue #29: implements-conformance, override rule, interface-body shape
@@ -607,7 +613,7 @@ public:
             pushScope();
             for (const auto& p : d.params) declare(p.name, p.type, false, p.pos);
             checkCallSiteDefaults(d.params, "extension '" + extensionKey(d) + "'");
-            bodyKey_ = "ext:" + extensionKey(d); // review r5 #4: followed from an initializer's call
+            bodyKey_ = "ext:" + extensionId(d); // review r5 #4: followed from an initializer's call (its identity, D15)
             if (d.exprBody) { checkExpr(*d.exprBody); noteReturnedLambdas(*d.exprBody); checkConvert(d.exprBody, d.returnType, "extension body"); }
             else checkBlock(d.body);
             bodyKey_.clear();
@@ -666,42 +672,63 @@ private:
         return true;
     }
 
-    // C# links every module's free functions into one class and resolves overloads natively. That agrees with
-    // sema only when sema's choice is the ONLY applicable same-named declaration at every call: C# prefers an
-    // exactly inferred generic over a conversion (`show<T>(Disk)` beats `show(Shape)`), and sees overloads of
-    // modules the caller never imported. A name with such a call gets signature link names on all of its
-    // declarations (`show__Shape`, `show__T`); every other name keeps its plain name — a library's C# API no
-    // longer changes because an unrelated module declares the same name with a different signature.
-    void assignLinkNames(CompilationUnit& u) {
-        std::set<std::string> clash;
-        for (const auto& cs : callSites_) {
-            auto f = fns_.find(cs.name);
-            if (f == fns_.end() || clash.count(cs.name)) continue;
-            int applicable = 0;
-            for (const auto& sig : f->second)
-                if (!sig.prelude && mayApply(sig, cs.args)) ++applicable;
-            if (applicable > 1) clash.insert(cs.name);
+    // Could one argument list make both `a` and `b` applicable (mayApply)? Each position is checked on its own, as
+    // mayApply does, with the witness argument taken from either parameter — the more specific one is the one that
+    // fits both, if any does — at the smallest arity both accept.
+    bool overloadsOverlap(const FnSig& a, const FnSig& b) const {
+        const std::size_t arity = std::max(a.required, b.required);
+        if (arity > a.params.size() || arity > b.params.size()) return false;
+        for (std::size_t i = 0; i < arity; ++i) {
+            bool fits = false;
+            for (const TypeRef* w : {&a.params[i], &b.params[i]}) {
+                std::vector<TypeRef> one(i, TypeRef{}); // open (category 0) at every other position
+                one.push_back(*w);
+                FnSig ta = a, tb = b;
+                ta.required = tb.required = i + 1;
+                if (mayApply(ta, one) && mayApply(tb, one)) { fits = true; break; }
+            }
+            if (!fits) return false;
         }
+        return true;
+    }
+
+    // C# puts a module's free functions into the module's class (P43 D18) and resolves overloads natively. A call
+    // names that class, so C# sees exactly the declaring module's overloads — which agrees with sema only when
+    // sema's choice is the ONLY applicable same-named declaration of that module: C# prefers an exactly inferred
+    // generic over a conversion (`show<T>(Disk)` beats `show(Shape)`). A name two of whose declarations in one module
+    // could both apply to one call gets signature link names on all of that module's declarations of it
+    // (`show__Shape`, `show__T`); every other name keeps its plain name.
+    // P43 D16 (slice 14): decided from the declaring module's own declarations alone, never from the calls — a call
+    // in an IMPORTING module used to decide it, so a library's C# API changed with whichever root emitted it.
+    void assignLinkNames(CompilationUnit& u) {
+        std::set<std::pair<std::string, int>> clash; // (name, declaring file)
+        for (const auto& [name, set] : fns_)
+            for (std::size_t i = 0; i < set.size(); ++i) {
+                if (set[i].prelude) continue;
+                for (std::size_t j = i + 1; j < set.size(); ++j)
+                    if (!set[j].prelude && set[j].pos.fileId == set[i].pos.fileId && overloadsOverlap(set[i], set[j]))
+                        clash.insert({name, set[i].pos.fileId});
+            }
         // P40 review r5 #13: declarations alone can clash too — two that C# sees as ONE signature (CS0111) whether or
         // not anything calls them: type parameters differing only in name (`same<T>(T)` / `same<U>(U)`) and reference
         // types differing only in nullability (`describe(string)` / `describe(string?)`). A lone declaration, or two
         // with different C# signatures, keeps its plain name (round 4's e4/e4m).
         {
-            std::unordered_map<std::string, std::set<std::string>> sigsByName;
+            std::map<std::pair<std::string, int>, std::set<std::string>> sigsByName; // per (name, declaring file)
             for (const auto& fn : u.functions) {
                 if (fn.originModule == "<prelude>" || !fn.actualTarget.empty() || fn.isExpect) continue;
                 std::vector<std::string> gen;
                 for (const auto& g : fn.generics) gen.push_back(g.name);
                 std::string key = std::to_string(gen.size()) + "(";
                 for (const auto& p : fn.params) key += erasedCsType(p.type, gen) + ",";
-                if (!sigsByName[fn.name].insert(key).second) clash.insert(fn.name);
+                if (!sigsByName[{fn.name, fn.pos.fileId}].insert(key).second) clash.insert({fn.name, fn.pos.fileId});
             }
         }
         std::unordered_map<std::string, std::string> byPos; // declaration position -> its link name
         auto key = [](const SourcePos& p) { return std::to_string(p.fileId) + ":" + std::to_string(p.line) + ":" + std::to_string(p.col); };
         for (auto& fn : u.functions) {
             std::vector<TypeRef> ps; for (const auto& p : fn.params) ps.push_back(p.type);
-            fn.linkName = clash.count(fn.name) ? mangleFn(fn.name, ps, true) : fn.name;
+            fn.linkName = clash.count({fn.name, fn.pos.fileId}) ? mangleFn(fn.name, ps, true) : fn.name;
             byPos[key(fn.pos)] = fn.linkName;
         }
         for (auto& [name, set] : fns_)
@@ -1080,19 +1107,43 @@ private:
     // P42 D22: enum -> each case's value, in declaration order (C#'s rule: an implicit value is the previous + 1,
     // starting at 0 — the same computation lowering does). `E.isDefined(n)` desugars over these.
     std::unordered_map<std::string, std::vector<long long>> enumValues_;
-    std::unordered_map<std::string, FnSig> extensions_;        // extensionKey (ast.hpp) -> extension sig
+    std::unordered_map<std::string, FnSig> extensions_;        // extensionId (ast.hpp) -> extension sig
+    // P43 D15 (slice 14): extensionKey -> the identities of every extension declared under it, in declaration order.
+    std::unordered_map<std::string, std::vector<std::string>> extensionIds_;
+    // The extension of `key` the module `fromFile` sees (D16): its own, or one it imports. -1 = no module filter.
+    std::unordered_map<std::string, FnSig>::const_iterator visibleExtension(const std::string& key, int fromFile) const {
+        auto ids = extensionIds_.find(key);
+        if (ids == extensionIds_.end()) return extensions_.end();
+        for (const auto& id : ids->second) {
+            auto it = extensions_.find(id);
+            if (it == extensions_.end()) continue;
+            const int declFile = it->second.pos.fileId;
+            if (fromFile < 0 || !modules_ || !modules_->visible || declFile == fromFile ||
+                modules_->visible(fromFile, declFile, key.substr(key.rfind('.') + 1)))
+                return it;
+        }
+        return extensions_.end();
+    }
     // P42 slice 6: the extension a call on `recv` resolves to — the specialization for the receiver's exact type
     // arguments (`List<i32>.sum`) first, then the generic one (`List.sum`). end() when neither exists.
-    std::unordered_map<std::string, FnSig>::const_iterator findExtension(const TypeRef& recv, const std::string& method) const {
+    // P43 D15: of the module `fromFile`'s view; the iterator's key is the chosen declaration's identity.
+    std::unordered_map<std::string, FnSig>::const_iterator findExtension(const TypeRef& recv, const std::string& method,
+                                                                        int fromFile) const {
         if (recv.kind != TypeRef::Kind::Named || recv.name.empty()) return extensions_.end();
         if (!recv.args.empty()) {
             TypeRef r = recv;
             r.nullable = false;
-            if (auto it = extensions_.find(typeSpelling(r) + "." + method); it != extensions_.end()) return it;
+            if (auto it = visibleExtension(typeSpelling(r) + "." + method, fromFile); it != extensions_.end()) return it;
         }
-        return extensions_.find(recv.name + "." + method);
+        return visibleExtension(recv.name + "." + method, fromFile);
     }
     std::unordered_set<std::string> genericsInScope_;
+    // P43 D9/D10: each type parameter in scope with its bound list, innermost last — a method's own `T` shadows its
+    // class's `T` and the class's comes back when the method ends (genericsInScope_ holds the same names).
+    std::unordered_map<std::string, std::vector<GenericParam>> genericBounds_;
+    // P43 D9: the declared types that are reference types on every target — records, user classes, unions. A type
+    // parameter bounded by one of them (or carrying the `class` marker) only ever holds a reference.
+    std::unordered_set<std::string> refTypeNames_;
     std::unordered_set<std::string> declaredTypeParams_; // every type-param name any declaration introduces
     std::deque<std::unordered_map<std::string, Local>> scopes_; // deque: a Local* (narrowing saves) survives a push
     TypeRef currentReturn_ = namedType("unit");
@@ -1110,10 +1161,6 @@ private:
     CompilationUnit* unit_ = nullptr; // for P37 D: Meta materialization is recorded onto the unit
     std::unordered_map<std::string, const ExternAttrDecl*> externAttrs_; // Tier 1 declarations by name
     std::unordered_set<std::string> attributeNames_;                    // Tier 2 `attribute` record names
-    // Per-enclosing-block names bound by `if … is T name` (P37 B3): the emitted binding outlives the
-    // branch on every target (it's hoisted before the `if`), so redeclaring the name later in the same
-    // block would collide in the OUTPUT even though the language scope ended — refused here instead.
-    std::vector<std::unordered_set<std::string>> blockIsBindings_;
     // P40 D14: narrowing state. One saved-state frame per statement list (an early-exit narrowing lasts to
     // the end of its list); `closureAssigned_` = names a lambda assigns somewhere in the current top-level
     // body (a mutable local a closure can reassign is never narrowed — the closure may run at any point).
@@ -1139,8 +1186,8 @@ private:
         if (!model_) return -1;
         SymbolDef d;
         d.kind = kind;
-        d.name = name;
-        d.nameSpan = {namePos, static_cast<int>(name.size())};
+        d.name = declkey::strip(name); // P43 D15: the model shows source names; `type`/`owner` keep the keys (identity)
+        d.nameSpan = {namePos, static_cast<int>(d.name.size())};
         d.type = type;
         d.external = external;
         d.owner = owner;
@@ -1150,7 +1197,7 @@ private:
     }
     void recordRef(SourcePos pos, const std::string& name, int defId) {
         if (!model_ || !recordModel_ || defId < 0) return;
-        model_->refs.push_back({{pos, static_cast<int>(name.size())}, defId});
+        model_->refs.push_back({{pos, static_cast<int>(declkey::strip(name).size())}, defId});
     }
 
     // Register a file-local nominal type + its members as definitions (so a construction / member access
@@ -1438,23 +1485,153 @@ private:
     // fn parse … }`) is a MEMBER CARRIER, not a shadow — the scalar type stays authoritative, so the name
     // is not registered as a declared type; only its binding members matter (lower reads them by name).
     void declareType(const std::string& name, SourcePos pos, bool externOnBuiltin = false) {
-        if (isBuiltinType(name)) {
+        if (isBuiltinType(declkey::strip(name))) {
             if (!externOnBuiltin) diags_.error(pos, "'" + name + "' shadows a builtin type");
             return;
         }
-        // P42: the merged closure shares one namespace (SPEC §11), std modules a std module imports included
-        // (`std.io` links `std.binary` for `readBytes`), so say why a name the user never imported is taken.
+        // P43 D15: a user declaration's name is its key, so a duplicate here is two declarations in ONE module (two
+        // modules' same-named types are different keys); std modules still share one namespace among themselves.
         if (!typeNames_.insert(name).second)
-            diags_.error(pos, "duplicate type '" + name + "' — the modules of one closure share one namespace, "
-                              "including the std modules another std module links (std.io links std.binary); "
-                              "rename one (SPEC §11)");
+            diags_.error(pos, "duplicate type '" + name + "'" + (declkey::isKey(name) ? " in this module" : ""));
     }
     void collectTypeNames(const CompilationUnit& u) {
-        for (const auto& d : u.records)    { declareType(d.name, d.pos); recordNames_.insert(d.name); }
-        for (const auto& d : u.classes)    { declareType(d.name, d.pos, d.isExtern); if (d.isExtern) externClassNames_.insert(d.name); }
+        for (const auto& d : u.records)    { declareType(d.name, d.pos); recordNames_.insert(d.name); refTypeNames_.insert(d.name); }
+        for (const auto& d : u.classes) {
+            declareType(d.name, d.pos, d.isExtern);
+            if (d.isExtern) externClassNames_.insert(d.name);
+            else refTypeNames_.insert(d.name);
+        }
         for (const auto& d : u.interfaces) declareType(d.name, d.pos);
         for (const auto& d : u.enums)      { declareType(d.name, d.pos); enumNames_.insert(d.name); }
-        for (const auto& d : u.unions)     declareType(d.name, d.pos);
+        for (const auto& d : u.unions)     { declareType(d.name, d.pos); refTypeNames_.insert(d.name); }
+    }
+
+    // P43 D9: is every argument of this type parameter a reference type? It is when the bound list carries the
+    // `class` marker or a bound is a record, a user class or a union. Then its `T?` is a native nullable, faithful
+    // on every target (C# `where T : Named` / `where T : class` make `T?` a nullable reference) — not an Option.
+    // An interface-only bound is not enough: C# lets a struct implement it, and `(T)null` is then CS0037.
+    bool referenceParam(const GenericParam& g) const {
+        if (g.classMarker) return true;
+        for (const auto& b : g.bounds)
+            if (b.kind == TypeRef::Kind::Named && refTypeNames_.count(b.name)) return true;
+        return false;
+    }
+    bool isReferenceTypeParam(const std::string& n) const {
+        auto it = genericBounds_.find(n);
+        return it != genericBounds_.end() && !it->second.empty() && referenceParam(it->second.back());
+    }
+    // The type parameters in scope whose `T?` is an Option — every one that is not a reference type parameter.
+    std::unordered_set<std::string> optionGenerics() const {
+        std::unordered_set<std::string> s;
+        for (const auto& n : genericsInScope_) if (!isReferenceTypeParam(n)) s.insert(n);
+        return s;
+    }
+    std::unordered_set<std::string> optionGenerics(const std::vector<GenericParam>& gs) const {
+        std::unordered_set<std::string> s;
+        for (const auto& g : gs) if (!referenceParam(g)) s.insert(g.name);
+        return s;
+    }
+
+    // ---- P43 D10 (#94): members, operators and indexers through a bounded type parameter ----
+    // The type member/operator lookup on `x` used: its bound when it is a bounded type parameter (Expr::viaBound).
+    static const TypeRef& effType(const Expr& x) { return x.viaBound.name.empty() ? x.type : x.viaBound; }
+    // The declaration of the type parameter `t` names (innermost), or nullptr when `t` is not one in scope.
+    const GenericParam* typeParamSpec(const TypeRef& t) const {
+        if (t.kind != TypeRef::Kind::Named || !t.args.empty() || t.name.empty() || !genericsInScope_.count(t.name))
+            return nullptr;
+        auto it = genericBounds_.find(t.name);
+        return it != genericBounds_.end() && !it->second.empty() ? &it->second.back() : nullptr;
+    }
+    // The class, record or union bound of type parameter `t` — whose operators and indexers `t` offers (C# resolves
+    // a constrained `T`'s operators on its effective base class too) — or nullptr.
+    const TypeRef* classBoundOf(const TypeRef& t) const {
+        const GenericParam* g = typeParamSpec(t);
+        if (!g) return nullptr;
+        for (const auto& b : g->bounds)
+            if (b.kind == TypeRef::Kind::Named && refTypeNames_.count(b.name)) return &b;
+        return nullptr;
+    }
+    // Routes `x`, typed as type parameter `t`, through its class bound for an operator or an indexer: stamps
+    // `x.viaBound` (for lowering) and returns the bound, nullable like `t`; `t` itself when it has none.
+    TypeRef throughClassBound(Expr& x, const TypeRef& t) {
+        const TypeRef* cb = classBoundOf(t);
+        if (!cb) return t;
+        TypeRef via = *cb;
+        via.nullable = t.nullable;
+        x.viaBound = via;
+        return via;
+    }
+    // P43 D10: `t[i]` on a type parameter uses its bounds' indexer (`operator fn get`, an instance member, so an
+    // interface bound may supply it). Rebinds `recv` to that bound; false (reported) when no bound declares one —
+    // an unbounded `T` was indexed natively before (C# CS0021). Not a type parameter: true, nothing changes.
+    bool indexViaBound(Expr& e, TypeRef& recv) {
+        bool isTypeParam = false;
+        TypeRef via;
+        if (memberViaBound(recv, "get", e.pos, BoundUse::Indexer, via, isTypeParam)) {
+            e.lhs->viaBound = via;
+            recv = via;
+            return true;
+        }
+        return !isTypeParam;
+    }
+    // Which bound of the type parameter `recv` declares `member` (for a call, an extension on a bound counts too)?
+    // C#'s member lookup on a constrained `T`: a class, record or union bound is searched first and wins outright
+    // (`T: A & IB` takes A's member — C# removes interface members when a class constraint declares one); two
+    // interface bounds that reach DIFFERENT declarations of it are ambiguous even with equal signatures (C# CS0121 for
+    // a method, CS0229 for a property), while one declaration reached through both (`IB : IA`) is not. On success, `via` is that bound
+    // (nullable like `recv`) and the result is true. Not a type parameter: false, `isTypeParam` false, nothing
+    // reported. A type parameter whose bounds do not declare it (an unbounded `T` included), or an ambiguity: the
+    // error is reported and the result is false with `isTypeParam` true.
+    enum class BoundUse { Member, Call, Indexer }; // what is looked up: a member read, a call (extensions count), `t[i]`
+    bool memberViaBound(const TypeRef& recv, const std::string& member, SourcePos pos, BoundUse use, TypeRef& via,
+                        bool& isTypeParam) {
+        const GenericParam* g = typeParamSpec(recv);
+        isTypeParam = g != nullptr;
+        if (!g) return false;
+        std::vector<const TypeRef*> order;
+        for (const auto& b : g->bounds)
+            if (b.kind == TypeRef::Kind::Named && !interfaceNames_.count(b.name)) order.push_back(&b);
+        for (const auto& b : g->bounds)
+            if (b.kind == TypeRef::Kind::Named && interfaceNames_.count(b.name)) order.push_back(&b);
+        const TypeRef* found = nullptr;
+        std::string foundDecl; // the declaration reached: its owner type, or the extension's key
+        for (const TypeRef* b : order) {
+            std::string decl;
+            if (MemberHit h = findMemberOn(*b, member); h.m) decl = h.owner + "." + member;
+            else if (auto x = findExtension(*b, member, pos.fileId); use == BoundUse::Call && x != extensions_.end())
+                decl = "ext:" + x->first;
+            else continue;
+            if (!found) {
+                found = b;
+                foundDecl = decl;
+                if (!interfaceNames_.count(b->name)) break; // a class/record/union bound wins outright
+                continue;
+            }
+            if (decl != foundDecl) {
+                diags_.error(pos, "'" + member + "' is declared by both '" + showTy(*found) + "' and '" + showTy(*b) +
+                                      "', bounds of '" + recv.name + "' — the use is ambiguous (C# CS0121); bound '" +
+                                      recv.name + "' by one of them, or by an interface that extends both");
+                return false;
+            }
+        }
+        if (!found) {
+            // an indexer is the operator member `get`; name it the way the user wrote it
+            const std::string noun = use == BoundUse::Indexer ? std::string("indexer ('operator fn get')")
+                                                                   : "member '" + member + "'";
+            if (g->bounds.empty())
+                diags_.error(pos, "'" + recv.name + "' is a type parameter with no bound, so it has no " + noun +
+                                      "; bound it ('" + recv.name + ": SomeType') to use that type's members");
+            else {
+                std::string list;
+                for (const auto& b : g->bounds) list += (list.empty() ? "" : ", ") + showTy(b);
+                diags_.error(pos, "no bound of '" + recv.name + "' (" + list + ") declares " +
+                                      (noun[0] == 'i' ? "an " : "a ") + noun);
+            }
+            return false;
+        }
+        via = *found;
+        via.nullable = recv.nullable;
+        return true;
     }
 
     // An extension's type variables are written on the receiver — SPEC §6.3 `extension fn List<T>.m(): T?`.
@@ -1483,7 +1660,8 @@ private:
     }
 
     // `T?` where `T` is a type parameter in scope has no faithful native nullable (PRD §3.C): rewrite it to
-    // the core `Option<T>` union. Concrete `T?` (`string?`, `i32?`, `List<T>?`) keeps the native nullable.
+    // the core `Option<T>` union. Concrete `T?` (`string?`, `i32?`, `List<T>?`) keeps the native nullable, and so
+    // (P43 D9) does a reference type parameter's `T?` — `gens` holds only the Option ones (optionGenerics).
     // Runs before buildTables so every table + downstream pass sees the normalized type.
     static void normalizeOptional(TypeRef& t, const std::unordered_set<std::string>& gens) {
         for (auto& a : t.args) normalizeOptional(a, gens);
@@ -1493,15 +1671,37 @@ private:
             t.name = "Option"; t.nullable = false; t.args = { std::move(inner) };
         }
     }
-    static void normalizeMembers(std::vector<Member>& ms, std::unordered_set<std::string> classGens) {
+    void normalizeMembers(std::vector<Member>& ms, const std::unordered_set<std::string>& classGens) const {
         for (auto& m : ms) {
-            auto g = classGens; for (const auto& mg : m.generics) g.insert(mg.name);
+            auto g = classGens;
+            for (const auto& mg : m.generics) { // a method's own `T` shadows the class's, reference-ness included
+                g.erase(mg.name);
+                if (!referenceParam(mg)) g.insert(mg.name);
+            }
             if (m.kind == MemberKind::Field || m.kind == MemberKind::Const || m.kind == MemberKind::Property) normalizeOptional(m.type, g);
             else { for (auto& p : m.params) normalizeOptional(p.type, g); normalizeOptional(m.returnType, g); }
         }
     }
+    // P43 D10: `&` between bounds is commutative, but C# wants the class constraint before any interface (CS0406). The
+    // class, record or union bound moves to the front of every bound list, so each target sees one canonical order
+    // (a second such bound is refused in resolveBounds).
+    void orderBounds(CompilationUnit& u) {
+        auto order = [this](std::vector<GenericParam>& gs) {
+            for (auto& g : gs)
+                std::stable_partition(g.bounds.begin(), g.bounds.end(), [this](const TypeRef& b) {
+                    return b.kind == TypeRef::Kind::Named && refTypeNames_.count(b.name) != 0;
+                });
+        };
+        auto members = [&](std::vector<Member>& ms) { for (auto& m : ms) order(m.generics); };
+        for (auto& fn : u.functions)  order(fn.generics);
+        for (auto& d : u.records)     { order(d.generics); members(d.members); }
+        for (auto& d : u.classes)     { order(d.generics); members(d.members); }
+        for (auto& d : u.interfaces)  { order(d.generics); members(d.members); }
+        for (auto& d : u.unions)      order(d.generics);
+        for (auto& d : u.extensions)  order(d.generics);
+    }
     void normalizeOptionalGenerics(CompilationUnit& u) {
-        auto setOf = [](const std::vector<GenericParam>& gs) { std::unordered_set<std::string> s; for (const auto& g : gs) s.insert(g.name); return s; };
+        auto setOf = [this](const std::vector<GenericParam>& gs) { return optionGenerics(gs); };
         for (auto& fn : u.functions)  { auto g = setOf(fn.generics); for (auto& p : fn.params) normalizeOptional(p.type, g); normalizeOptional(fn.returnType, g); }
         for (auto& d : u.records)     { auto g = setOf(d.generics); for (auto& f : d.fields) normalizeOptional(f.type, g); normalizeMembers(d.members, g); }
         // An `extern class` keeps its class-level `T?` as written: its members are bindings that return a NATIVE
@@ -1638,7 +1838,11 @@ private:
             sig.prelude = fn.originModule == "<prelude>";
             auto& set = fns_[fn.name];
             for (const auto& existing : set)
-                if (sameParamList(existing.params, sig.params)) {
+                // P43 D15: across modules, two same-signature functions conflict only where one module sees both
+                // (each module's overload set is what it sees); a one-namespace target refuses the rest itself.
+                if (sameParamList(existing.params, sig.params) &&
+                    (existing.pos.fileId == fn.pos.fileId || !modules_ || !modules_->seenTogether ||
+                     modules_->seenTogether(existing.pos.fileId, fn.pos.fileId, fn.name))) {
                     // P40 review A8: name BOTH declarations — across modules the error's own position names
                     // only one file, and the other declaration was left to be guessed.
                     std::string other = "line " + std::to_string(existing.pos.line);
@@ -1654,23 +1858,18 @@ private:
         }
         // Assign per-target names: an overloaded function mangles its params. P40 review r3 (part 2): the overload
         // set is the one the DECLARING module sees (its own + imported declarations, D16) — a library's exported
-        // name must not change because an unrelated module declares the same name. The unique name (PHP, one
-        // function namespace, no overloading) is the mangled one whenever the program declares the name twice.
-        // The link name (C#, one shared class WITH native overloading) starts as the plain name and is mangled
-        // only on a real clash, decided once every call is resolved (assignLinkNames, review r4 #12/#13).
-        std::unordered_map<std::string, std::set<std::string>> userOrigins; // name -> user modules declaring it
-        for (const auto& fn : u.functions)
-            if (fn.actualTarget.empty() && fn.originModule != "<prelude>") userOrigins[fn.name].insert(fn.originModule);
+        // name must not change because an unrelated module declares the same name. The link name (C#, a module
+        // class WITH native overloading) starts as the plain name and is mangled only on a real clash, decided once
+        // every call is resolved (assignLinkNames, review r4 #12/#13). P43 D18: every module-scoped target puts a
+        // module's functions in that module's class, so no name has to be unique across the program.
         auto samePos = [](const SourcePos& a, const SourcePos& b) {
             return a.line == b.line && a.col == b.col && a.fileId == b.fileId;
         };
         for (auto& fn : u.functions) {
             std::vector<TypeRef> ps; for (const auto& p : fn.params) ps.push_back(p.type);
-            const bool crossModule = userOrigins[fn.name].size() > 1;
             fn.linkName = fn.name;
             if (!fn.actualTarget.empty()) { // an actual reuses its expect's names
                 fn.mangledName = fn.name;
-                fn.uniqueName = crossModule ? mangleFn(fn.name, ps, true) : fn.name;
                 continue;
             }
             auto& set = fns_[fn.name];
@@ -1680,9 +1879,8 @@ private:
                     modules_->visible(fn.pos.fileId, sig.pos.fileId, fn.name))
                     ++visible;
             fn.mangledName = mangleFn(fn.name, ps, visible > 1);
-            fn.uniqueName = crossModule ? mangleFn(fn.name, ps, true) : fn.mangledName;
             for (auto& sig : set)
-                if (samePos(sig.pos, fn.pos)) { sig.mangled = fn.mangledName; sig.linkName = fn.linkName; sig.uniqueName = fn.uniqueName; }
+                if (samePos(sig.pos, fn.pos)) { sig.mangled = fn.mangledName; sig.linkName = fn.linkName; }
         }
         for (const auto& v : u.values) {
             if (values_.count(v.name)) diags_.error(v.pos, "duplicate top-level '" + v.name + "'");
@@ -1705,11 +1903,25 @@ private:
         for (const auto& d : u.unions) { typeDeclPos_[d.name] = d.pos; for (const auto& c : d.cases) typeDeclPos_[c.name] = d.pos; }
         for (const auto& e : u.extensions) {
             std::string key = extensionKey(e); // P42 slice 6: `List<i32>.sum` beside `List.sum` (ast.hpp)
-            if (extensions_.count(key)) diags_.error(e.pos, "duplicate extension '" + key + "'");
             // P42 S3a: an extension named like a member of its receiver (a field, property, method or bound extern
             // member, inherited ones included) could never run: sema resolved the call to the extension and
             // lowering to the member, so `xs.count(f)` emitted `xs.length` and dropped `f` on all four targets.
             // Refused here, at the declaration, so the two passes cannot disagree.
+            // P43 D15 (slice 14): two modules may each declare one key; it is a duplicate where one module sees both.
+            const std::string id = extensionId(e);
+            if (extensions_.count(id)) diags_.error(e.pos, "duplicate extension '" + key + "'");
+            else
+                for (const auto& other : extensionIds_[key]) {
+                    const int otherFile = extensions_.at(other).pos.fileId;
+                    if (otherFile == e.pos.fileId || !modules_ || !modules_->seenTogether ||
+                        modules_->seenTogether(otherFile, e.pos.fileId, e.name)) {
+                        std::string where;
+                        if (otherFile != e.pos.fileId && modules_ && modules_->describe)
+                            where = " (also declared in module '" + modules_->describe(otherFile) + "')";
+                        diags_.error(e.pos, "duplicate extension '" + key + "'" + where);
+                        break;
+                    }
+                }
             if (std::string owner = memberOwner(e.receiver.name, e.name); !owner.empty())
                 diags_.error(e.pos, "extension '" + key + "' collides with the member '" + e.name + "' of '" +
                                         (owner == e.receiver.name ? showTy(e.receiver) : owner) +
@@ -1721,7 +1933,8 @@ private:
             sig.required = requiredCount(e.params); // P40 slice 7: trailing defaults are filled at the call
             sig.receiver = e.receiver;
             for (const auto& g : e.generics) sig.generics.push_back(g.name); // for inference from receiver/args
-            extensions_[key] = std::move(sig); // keyed by receiver type + method
+            sig.pos = e.pos; // its module (visibleExtension)
+            if (extensions_.emplace(id, std::move(sig)).second) extensionIds_[key].push_back(id);
         }
     }
 
@@ -1808,12 +2021,27 @@ private:
         if (hit.m) for (const auto& g : hit.m->generics) gen.erase(g);
         TypeRef r = substGeneric(declared, gen, hit.binds);
         if (hit.ownerExtern && isResult) {
-            std::string leaked = nullableTypeParamIn(r, gen, genericsInScope_);
-            if (!leaked.empty())
-                diags_.error(pos, "'" + hit.owner + "." + (hit.m ? hit.m->name : std::string()) + "' yields '" +
-                                      leaked + "?' while '" + leaked + "' is still a type parameter — a binding "
-                                      "returns a native null, which has no faithful form for an unresolved type "
-                                      "parameter (PRD §3.C); use it where the type argument is concrete");
+            // P43 D9: a reference type parameter of the scope (`T: Named`, `T: class & IEntry`) has a faithful
+            // native `T?` — only the others leak.
+            // The extern's own parameters still open after substitution — not one bound to a scope's `T` of the
+            // same name (`Map<string, V>` inside a `class Table<V: Named>`).
+            std::unordered_set<std::string> open;
+            for (const auto& g : gen) if (!hit.binds.count(g)) open.insert(g);
+            const std::string leaked = nullableTypeParamIn(r, open, optionGenerics());
+            if (!leaked.empty()) {
+                const std::string what = "'" + hit.owner + "." + (hit.m ? hit.m->name : std::string()) +
+                                         "' yields '" + leaked + "?' while '" + leaked + "' ";
+                if (!open.count(leaked) && genericsInScope_.count(leaked))
+                    diags_.error(pos, what + "may be a value type — a binding returns a native null, which is "
+                                             "faithful only when every argument of '" + leaked + "' is a reference "
+                                             "type (PRD §3.C); bound it by a class or record ('" + leaked +
+                                             ": Named'), or add the 'class' marker ('" + leaked + ": class' or '" +
+                                             leaked + ": class & IEntry')");
+                else
+                    diags_.error(pos, what + "is still a type parameter — a binding returns a native null, which has "
+                                             "no faithful form for an unresolved type parameter (PRD §3.C); use it "
+                                             "where the type argument is concrete");
+            }
         }
         return r;
     }
@@ -2120,8 +2348,20 @@ private:
     }
 
     // ---- type resolution (P4-1) ----
-    void pushGenerics(const std::vector<GenericParam>& gs) { for (const auto& g : gs) genericsInScope_.insert(g.name); }
-    void popGenerics(const std::vector<GenericParam>& gs) { for (const auto& g : gs) genericsInScope_.erase(g.name); }
+    void pushGenerics(const std::vector<GenericParam>& gs) {
+        for (const auto& g : gs) { genericsInScope_.insert(g.name); genericBounds_[g.name].push_back(g); }
+    }
+    void popGenerics(const std::vector<GenericParam>& gs) {
+        for (const auto& g : gs) {
+            auto it = genericBounds_.find(g.name);
+            if (it != genericBounds_.end() && !it->second.empty()) it->second.pop_back();
+            // P43: an enclosing declaration's `T` of the same name is in scope again (it used to be dropped).
+            if (it == genericBounds_.end() || it->second.empty()) {
+                if (it != genericBounds_.end()) genericBounds_.erase(it);
+                genericsInScope_.erase(g.name);
+            }
+        }
+    }
     void resolveTypeRef(const TypeRef& t, SourcePos pos) {
         switch (t.kind) {
             case TypeRef::Kind::Named:
@@ -2143,7 +2383,36 @@ private:
         }
     }
     void resolveParams(const std::vector<Param>& ps, SourcePos fb) { for (const auto& p : ps) if (!p.type.absent()) resolveTypeRef(p.type, p.pos.line ? p.pos : fb); }
-    void resolveBounds(const std::vector<GenericParam>& gs, SourcePos pos) { for (const auto& g : gs) for (const auto& b : g.bounds) resolveTypeRef(b, pos); }
+    void resolveBounds(const std::vector<GenericParam>& gs, SourcePos pos) {
+        for (const auto& g : gs) {
+            for (const auto& b : g.bounds) resolveTypeRef(b, pos);
+            { // P43 D10: one class, record or union bound at most — the rest are interfaces (C# CS0406)
+                std::vector<std::string> refs;
+                for (const auto& b : g.bounds)
+                    if (b.kind == TypeRef::Kind::Named && refTypeNames_.count(b.name)) refs.push_back(b.name);
+                if (refs.size() > 1)
+                    diags_.error(pos, "'" + g.name + "' has two class bounds, '" + refs[0] + "' and '" + refs[1] +
+                                          "': a type parameter takes at most one class, record or union bound (C# "
+                                          "CS0406); the others must be interfaces");
+            }
+            if (!g.classMarker) continue;
+            // P43 D9: the `class` marker beside a bound that already decides reference-ness is refused rather than
+            // emitted — C# rejects `where T : class, Named` (CS0450) and `class` with `notnull` (CS0449), and a
+            // numeric type is never a reference.
+            for (const auto& b : g.bounds) {
+                if (b.kind != TypeRef::Kind::Named) continue;
+                if (refTypeNames_.count(b.name))
+                    diags_.error(pos, "the 'class' marker on '" + g.name + "' is redundant: its bound '" + b.name +
+                                          "' is already a reference type; remove 'class'");
+                else if (b.name == "INumber")
+                    diags_.error(pos, "'" + g.name + "' cannot be both 'class' and 'INumber': every numeric type is "
+                                          "a value type");
+                else if (b.name == "IMapKey")
+                    diags_.error(pos, "'" + g.name + "' cannot be both 'class' and 'IMapKey': a Map key is a string "
+                                          "or an integer scalar, and C# cannot combine 'class' with 'notnull' (CS0449)");
+            }
+        }
+    }
     void resolveMembers(const std::vector<Member>& ms) {
         for (const auto& m : ms) {
             pushGenerics(m.generics); resolveBounds(m.generics, m.pos);
@@ -2502,9 +2771,7 @@ private:
         }
         ++bodyDepth_;
         pushScope();
-        blockIsBindings_.emplace_back();
         checkStmts(body);
-        blockIsBindings_.pop_back();
         popScope();
         --bodyDepth_;
         if (bodyDepth_ == 0) closureAssigned_ = std::move(savedClosureAssigned);
@@ -2777,8 +3044,19 @@ private:
             }
         }
         // P42 slice 6 (PR #84 review): `s += x` with `s: T` is the binary `s + x`, refused on a type parameter.
-        if (s.op != "=" && s.op != "??=" && refuseTypeParamOperator(slot, "'" + s.op + "'", s.op.substr(0, s.op.size() - 1), s.pos))
-            return;
+        // P43 D10: also when T's class bound declares the operator — its result is the bound's type, which a `T` slot
+        // cannot hold (C# CS0266).
+        if (s.op != "=" && s.op != "??=") {
+            const std::string bin = s.op.substr(0, s.op.size() - 1);
+            if (const TypeRef* cb = classBoundOf(slot); cb && findMemberOn(*cb, operatorMethod(bin)).m) {
+                diags_.error(s.pos, "'" + s.op + "' on the type parameter '" + slot.name + "' is refused: '" + cb->name +
+                                        "." + operatorMethod(bin) + "' returns a '" + showTy(*cb) + "', which a '" +
+                                        slot.name + "' slot cannot hold (C# CS0266); compute it into a new local "
+                                        "instead ('let r = a " + bin + " b')");
+                return;
+            }
+            if (refuseTypeParamOperator(slot, "'" + s.op + "'", bin, s.pos)) return;
+        }
         // P42 R7: and a compound bit operator on an i53 slot is its refused bit operator.
         if ((s.op == "&=" || s.op == "|=" || s.op == "^=" || s.op == "<<=" || s.op == ">>=") &&
             refuseCheckedBitOp(slot, s.op, s.pos))
@@ -2856,7 +3134,7 @@ private:
         // spells as an array (C# `new int[]{…}`) instead of a List.
         if (target.kind == TypeRef::Kind::Named && (target.name == "List" || target.name == "Array") &&
             !target.args.empty() && slot->kind == ExprKind::ListLit) {
-            for (auto& el : slot->args) checkConvert(el, target.args[0], ctx);
+            for (auto& el : slot->args) { unwrapArmJoin(el); checkConvert(el, target.args[0], ctx); } // P43 D1
             slot->type = target;
             return;
         }
@@ -2871,15 +3149,21 @@ private:
         // P40 review r5 item 18: a `match` / `if` value flows into the slot ARM BY ARM — each arm is converted
         // (widened, null-checked, type-checked) on its own, as a `return` in each branch would be. Judging only
         // the joined type let a mismatched or nullable arm through (`match k { 1 => "one", _ => 2 }` into i32).
+        // P43 D1: the slot judges the ORIGINAL arms — a widening the slot-less arm join inserted is unwrapped first —
+        // and the value then has the slot's type, so a target that casts a conditional on its type (C#'s narrow ints,
+        // D2) sees `i16`, not the `i32` of its literal arms.
         if (slot->kind == ExprKind::Match) {
             bool any = false;
             for (auto& arm : slot->arms)
-                if (!arm.bodyIsBlock && arm.body) { checkConvert(arm.body, target, ctx); any = true; }
-            if (any) return;
+                if (!arm.bodyIsBlock && arm.body) { unwrapArmJoin(arm.body); checkConvert(arm.body, target, ctx); any = true; }
+            if (any) { restampConverted(*slot, target); return; }
         }
         if (slot->kind == ExprKind::IfExpr && slot->rhs && slot->extra) {
+            unwrapArmJoin(slot->rhs);
+            unwrapArmJoin(slot->extra);
             checkConvert(slot->rhs, target, ctx);
             checkConvert(slot->extra, target, ctx);
+            restampConverted(*slot, target);
             return;
         }
         instantiateBareCases(slot, target); // a contextually-typed bare union case (`None`) takes `target`
@@ -2900,41 +3184,7 @@ private:
                 return;
             }
         }
-        // G3 (wave 2): an UNSUFFIXED integer literal flowing into an i64/u64 slot is retyped to the slot's
-        // width — the literal IS a 64-bit value, so targets with a distinct 64-bit literal spelling emit it
-        // exactly (TS `9007199254740993n`, C# `…L`). The widening-CAST path would instead emit a runtime
-        // conversion of an already-parsed narrower value (TS `BigInt(9007199254740993)` rounds through an
-        // f64 before BigInt ever sees it — a silent §3.C violation). Negative literals arrive as unary
-        // minus over an IntLit; retype through the minus. A suffixed literal (`5i32`) keeps its width.
-        if (target.kind == TypeRef::Kind::Named && (target.name == "i64" || target.name == "u64")) {
-            Expr* lit = nullptr;
-            if (slot->kind == ExprKind::IntLit) lit = slot.get();
-            else if (slot->kind == ExprKind::Unary && slot->text == "-" && slot->lhs &&
-                     slot->lhs->kind == ExprKind::IntLit && target.name == "i64")
-                lit = slot->lhs.get();
-            if (lit && lit->text.find_first_of("iu") == std::string::npos &&
-                (literalFits64(lit->text, target.name == "u64") ||
-                 (lit != slot.get() && literalMagnitude(lit->text) == 9223372036854775808ull))) { // r4: -2^63
-                lit->type = target;
-                slot->type = target;
-                return;
-            }
-        }
-        // P42 R7: likewise into an i53 slot, when the literal is inside ±(2^53−1): it is that i53 value (C# `…L`),
-        // not an i32 widened at run time, and a literal past 2^31 is no i32 at all. One outside is intLiteralFits's.
-        if (target.kind == TypeRef::Kind::Named && !target.nullable && isCheckedIntName(target.name)) {
-            Expr* lit = slot->kind == ExprKind::IntLit ? slot.get()
-                        : slot->kind == ExprKind::Unary && slot->text == "-" && slot->lhs &&
-                                  slot->lhs->kind == ExprKind::IntLit
-                            ? slot->lhs.get()
-                            : nullptr;
-            if (lit && lit->text.find_first_of("iu") == std::string::npos &&
-                literalMagnitude(lit->text) <= intMaxPos(target.name)) {
-                lit->type = target;
-                slot->type = target;
-                return;
-            }
-        }
+        if (retypeIntLiteral(slot, target)) return;
         if (!intLiteralFits(*slot, target, ctx)) return;
         TypeRef from = slot->type;
         // P40 review r4 item 14: a value that may be null flowing into a slot that may not — `fn f(x: i32?): i32
@@ -3045,13 +3295,157 @@ private:
                                   : "";
             diags_.error(slot->pos, "cannot convert '" + from.name + "' to '" + target.name + "' (" + ctx + ")" + why);
         }
+        // P43 D10: a value of a type parameter converts to a concrete type only when one of its bounds is that type
+        // or derives from it (`T: Named` into a `Named` slot). Anything else was accepted silently and failed on the
+        // targets (C# CS0029, TS2322). Only a concrete target is judged — a callee's own still-open parameter is not.
+        if (const GenericParam* g = typeParamSpec(from);
+            g && target.kind == TypeRef::Kind::Named && !target.name.empty() && target.name != from.name &&
+            !genericsInScope_.count(target.name) && target.name != "Iterable" && target.name != "Option" &&
+            target.name != "unit" && (knownType(target) || isBuiltinType(target.name))) {
+            bool ok = false;
+            for (const auto& b : g->bounds)
+                if (b.kind == TypeRef::Kind::Named && (b.name == target.name || inheritsFrom(b.name, target.name)))
+                    ok = true;
+            if (!ok)
+                diags_.error(slot->pos, "cannot convert '" + from.name + "' to '" + showTy(target) + "' (" + ctx +
+                                            "): " + (g->bounds.empty()
+                                                         ? "the type parameter '" + from.name + "' has no bound"
+                                                         : "no bound of '" + from.name + "' is '" + target.name +
+                                                               "' or derives from it"));
+        }
     }
 
     // P40 review r4 (part 2): an unsuffixed integer literal (optionally negated) is typed i32, so one outside the
     // range of the ≤32-bit integer slot it flows into (`let v: i32 = 2147483648`, `x: i32 = 2147483648`) was
     // accepted — C# then typed it `uint` (CS0266) while TS/Python/PHP held the out-of-range value. Refused here.
+    // ---- P43 D1: contextual literal typing ----------------------------------------------------------------------------
+
+    // The unsuffixed integer literal `e` is, possibly under one unary minus (`neg`); nullptr when `e` is none.
+    static Expr* unsuffixedIntLit(Expr& e, bool& neg) {
+        neg = false;
+        Expr* lit = &e;
+        if (lit->kind == ExprKind::Unary && lit->text == "-" && lit->lhs && lit->lhs->kind == ExprKind::IntLit) {
+            neg = true;
+            lit = lit->lhs.get();
+        }
+        if (lit->kind != ExprKind::IntLit || lit->text.find_first_of("iu") != std::string::npos) return nullptr;
+        return lit;
+    }
+    // Does that literal's value (negated when `neg`) lie in the integer type `n`?
+    static bool unsuffixedFits(const Expr& lit, bool neg, const std::string& n) {
+        if (n == "i64" || n == "u64") // r4: -2^63 is an i64 although 2^63 is not
+            return neg ? n == "i64" && (literalFits64(lit.text, false) ||
+                                        literalMagnitude(lit.text) == 9223372036854775808ull)
+                       : literalFits64(lit.text, n == "u64");
+        if (!isSignedInt(n) && !isUnsignedInt(n)) return false;
+        const unsigned long long mag = literalMagnitude(lit.text);
+        return neg ? mag <= intMaxNeg(n) : mag <= intMaxPos(n);
+    }
+
+    // An unsuffixed integer literal (optionally negated) takes the integer type of the slot it flows into when its
+    // value fits: it IS a value of that type, so each target spells it as one (TS `0n` for an i64, C# `1L`), never a
+    // run-time conversion of an i32 (TS `BigInt(9007199254740993)` rounds through an f64 first — G3). `let x: i16 = 5`
+    // needs no suffix. A nullable slot types the literal with its base. A literal that does not fit is left alone
+    // (intLiteralFits reports it); a suffixed literal keeps its own type. Generalizes G3 (i64/u64) and P42 R7 (i53).
+    bool retypeIntLiteral(ExprPtr& slot, const TypeRef& target) {
+        if (!slot || target.kind != TypeRef::Kind::Named || !target.args.empty()) return false;
+        if (!isSignedInt(target.name) && !isUnsignedInt(target.name)) return false;
+        bool neg = false;
+        Expr* lit = unsuffixedIntLit(*slot, neg);
+        if (!lit || !unsuffixedFits(*lit, neg, target.name)) return false;
+        TypeRef base = target;
+        base.nullable = false;
+        lit->type = base;
+        slot->type = base;
+        return true;
+    }
+
+    // The least numeric type both `a` and `b` widen to without loss (isLosslessWiden), if any: `i16`+`i32` → `i32`,
+    // `i32`+`u32` → `i64`, `i32`+`f32` → `f64`; `i64`+`u64` and `i64`+`f64` have none. Every pair with a common type
+    // has one among the pair itself and these four (u16/u32/u64 are reached only by a direct widening).
+    static std::optional<TypeRef> joinNumeric(const TypeRef& a, const TypeRef& b) {
+        if (a.name == b.name || isLosslessWiden(b, a)) return a;
+        if (isLosslessWiden(a, b)) return b;
+        for (const char* c : {"i16", "i32", "i64", "f64"}) {
+            TypeRef t = tNamed(c);
+            if (isLosslessWiden(a, t) && isLosslessWiden(b, t)) return t;
+        }
+        return std::nullopt;
+    }
+
+    // A widening cast the arm join inserted is removed again, so a slot converts the arm as written.
+    static void unwrapArmJoin(ExprPtr& arm) {
+        while (arm && arm->kind == ExprKind::Cast && arm->armJoin && arm->lhs) arm = std::move(arm->lhs);
+    }
+
+    // After a slot converted each arm of an `if`/`match`, the value has the slot's numeric type — nullable only when
+    // an arm may still be null (a `null` arm into an `i16?` slot), so C# casts `(c ? 1 : 0)` to `short` (D2) but
+    // leaves `(c ? 1 : null)` to its target typing.
+    static void restampConverted(Expr& e, const TypeRef& target) {
+        TypeRef base = target;
+        base.nullable = false;
+        if (!isNumericTypeName(base)) return;
+        bool nullable = false;
+        auto armNullable = [&](const ExprPtr& a) { if (a && a->type.nullable) nullable = true; };
+        if (e.kind == ExprKind::IfExpr) { armNullable(e.rhs); armNullable(e.extra); }
+        else for (const auto& arm : e.arms) if (!arm.bodyIsBlock) armNullable(arm.body);
+        base.nullable = nullable && target.nullable;
+        e.type = base;
+    }
+
+    // P43 D1: the numeric arms of an `if`, a `match`, a native `??` and a slot-less list literal agree on one type.
+    // Typed arms join to their least lossless common type (joinNumeric); with none it is an error. An unsuffixed
+    // literal arm takes the joined type when it fits it, and otherwise joins as the `i32` it is. A non-null typed arm
+    // narrower than the join is widened by an `armJoin` cast, which a slot the value flows into unwraps again. A
+    // nullable typed arm is not widened (no target casts a maybe-null number alike: TS `BigInt(null)` throws), and an
+    // arm that is not numeric leaves the whole join to the existing rules. Returns the join (non-null), or nothing when
+    // no numeric join applies — only literal arms, which keep `i32` until a slot types them, or a non-numeric arm.
+    std::optional<TypeRef> unifyArms(const std::vector<ExprPtr*>& arms, const std::string& what) {
+        std::vector<ExprPtr*> lits, typed;
+        for (ExprPtr* a : arms) {
+            if (!a || !*a || (*a)->kind == ExprKind::NullLit) continue;
+            bool neg = false;
+            if (unsuffixedIntLit(**a, neg)) { lits.push_back(a); continue; }
+            TypeRef base = (*a)->type;
+            base.nullable = false;
+            if (!isNumericTypeName(base)) return std::nullopt;
+            typed.push_back(a);
+        }
+        if (typed.empty()) return std::nullopt;
+        TypeRef j = typed.front()->get()->type;
+        j.nullable = false;
+        auto widen = [&](const TypeRef& with, const Expr& at) {
+            if (auto n = joinNumeric(j, with)) { j = *n; return true; }
+            diags_.error(at.pos, "the " + what + " have types '" + j.name + "' and '" + with.name + "', and no type holds "
+                                 "both without loss; cast one of them explicitly (e.g. '(" + j.name + ")')");
+            return false;
+        };
+        for (std::size_t i = 1; i < typed.size(); ++i) {
+            TypeRef base = (*typed[i])->type;
+            base.nullable = false;
+            if (!widen(base, **typed[i])) return std::nullopt;
+        }
+        for (ExprPtr* a : lits) {
+            bool neg = false;
+            const Expr* lit = unsuffixedIntLit(**a, neg);
+            const bool fits = isFloatName(j.name) ? isLosslessWiden(tNamed("i32"), j) : unsuffixedFits(*lit, neg, j.name);
+            if (!fits && !widen(tNamed("i32"), **a)) return std::nullopt;
+        }
+        for (ExprPtr* a : lits)
+            if (!retypeIntLiteral(*a, j) && isLosslessWiden((*a)->type, j)) { coerce(*a, j); (*a)->armJoin = true; }
+        for (ExprPtr* a : typed) {
+            TypeRef base = (*a)->type;
+            base.nullable = false;
+            if (base.name == j.name || (*a)->type.nullable) continue;
+            coerce(*a, j);
+            (*a)->armJoin = true;
+        }
+        return j;
+    }
+
     bool intLiteralFits(const Expr& slot, const TypeRef& target, const std::string& ctx) {
-        if (target.kind != TypeRef::Kind::Named || target.nullable) return true;
+        // P43: a nullable slot holds its base type's range too (`let x: u8? = 300` was accepted; C# CS0266).
+        if (target.kind != TypeRef::Kind::Named) return true;
         const bool sgn = isSignedInt(target.name), uns = isUnsignedInt(target.name);
         const int w = numWidth(target.name);
         // (P42 R7: an i53 slot too — its literal adoption, in checkConvert, takes only a literal that fits.)
@@ -3236,7 +3630,7 @@ private:
                     }
                     break;
                 }
-                if (s.hasDeclType) { normalizeOptional(s.declType, genericsInScope_); resolveTypeRef(s.declType, s.pos); checkConvert(s.value, s.declType, "initializer of '" + s.name + "'"); }
+                if (s.hasDeclType) { normalizeOptional(s.declType, optionGenerics()); resolveTypeRef(s.declType, s.pos); checkConvert(s.value, s.declType, "initializer of '" + s.name + "'"); }
                 else if (s.value && !intLiteralFits(*s.value, init, "initializer of '" + s.name + "'")) {}
                 else if (s.value && uninferableInit(*s.value, init)) // no annotation + un-inferable init: no target can reconstruct the type (issue #27)
                     diags_.error(s.pos, "cannot infer the type of '" + s.name + "' from its initializer; " + annotationHint(s.name, *s.value, init));
@@ -3247,9 +3641,6 @@ private:
                     s.hasDeclType = true;
                     s.declType = init;
                 }
-                if (!blockIsBindings_.empty() && blockIsBindings_.back().count(s.name))
-                    diags_.error(s.namePos, "'" + s.name + "' was bound by an `is` test earlier in this block; "
-                                            "pick another name (the emitted binding outlives the branch)");
                 {
                     std::vector<std::string> keys = s.value ? lambdaKeysOf(*s.value) : std::vector<std::string>{};
                     declare(s.name, s.hasDeclType ? s.declType : init, s.isMutable, s.namePos);
@@ -3329,7 +3720,7 @@ private:
                         if (m && m->kind == MemberKind::Property)
                             noteDirectCall("set:" + owner + "." + s.target->text, owner + "." + s.target->text, s.pos);
                     };
-                    if (s.target->kind == ExprKind::Index && s.target->lhs) noteOperatorRun(s.target->lhs->type, "set", s.pos);
+                    if (s.target->kind == ExprKind::Index && s.target->lhs) noteOperatorRun(effType(*s.target->lhs), "set", s.pos);
                     if (s.op != "=" && s.op != "??=") noteOperatorRun(tt, operatorMethod(s.op.substr(0, s.op.size() - 1)), s.pos);
                     if (s.target->kind == ExprKind::Member && s.target->lhs) { // `Type.f = …` / `recv.f = …`
                         const Expr& r = *s.target->lhs;
@@ -3361,8 +3752,8 @@ private:
                                            !s.target->type.name.empty() && knownType(s.target->type) &&
                                            !isBuiltinType(s.target->type.name);
                     const bool userIndexer = s.target->kind == ExprKind::Index && s.target->lhs &&
-                                             s.target->lhs->type.kind == TypeRef::Kind::Named &&
-                                             findMember(s.target->lhs->type.name, "get") != nullptr;
+                                             effType(*s.target->lhs).kind == TypeRef::Kind::Named &&
+                                             findMember(effType(*s.target->lhs).name, "get") != nullptr;
                     // P40: a compound op on a built-in slot converts its value into the slot like a local's
                     // does (it used to skip conversion here, so `this.big += 1` on an i64 field added a JS
                     // number to a BigInt, and `this.n += 1.5` on an i32 field reached the targets). On a user
@@ -3416,14 +3807,12 @@ private:
                 nullFacts(*s.value, false, whenFalse);
                 pushScope();
                 requireBool(checkIfCond(*s.value), s.pos, "'if' condition");
-                blockIsBindings_.emplace_back(); // then-body is its own block for later-redecl purposes
                 {
                     std::vector<NarrowSave> saves;
                     narrow(whenTrue, saves);
                     checkStmts(s.thenBody);
                     restoreNarrow(saves);
                 }
-                blockIsBindings_.pop_back();
                 popScope();
                 if (s.hasElse) {
                     std::vector<NarrowSave> saves;
@@ -3431,7 +3820,6 @@ private:
                     checkBlock(s.elseBody);
                     restoreNarrow(saves);
                 }
-                if (!blockIsBindings_.empty()) collectIsBindingNames(*s.value, blockIsBindings_.back());
                 if (!narrowFrames_.empty()) { // early exit: lasts to the end of the enclosing statement list
                     if (endsInExit(s.thenBody)) narrow(whenFalse, narrowFrames_.back());
                     if (s.hasElse && endsInExit(s.elseBody)) narrow(whenTrue, narrowFrames_.back());
@@ -3481,7 +3869,7 @@ private:
             }
             case StmtKind::Use:
                 if (s.value) checkExpr(*s.value);
-                if (s.hasDeclType) { normalizeOptional(s.declType, genericsInScope_); resolveTypeRef(s.declType, s.pos); }
+                if (s.hasDeclType) { normalizeOptional(s.declType, optionGenerics()); resolveTypeRef(s.declType, s.pos); }
                 pushScope();
                 declare(s.name, s.hasDeclType ? s.declType : tUnknown(), false, s.namePos);
                 checkStmts(s.thenBody);
@@ -4371,15 +4759,6 @@ private:
         }
         return checkExpr(e);
     }
-    // The `is`-binding names on an if-condition's `&&` spine (for the enclosing block's redecl guard).
-    void collectIsBindingNames(const Expr& e, std::unordered_set<std::string>& out) const {
-        if (e.kind == ExprKind::Binary && e.text == "&&") {
-            if (e.lhs) collectIsBindingNames(*e.lhs, out);
-            if (e.rhs) collectIsBindingNames(*e.rhs, out);
-        } else if (e.kind == ExprKind::Is && !e.text.empty()) {
-            out.insert(e.text);
-        }
-    }
 
     // P37 B: `x is T [name]` / `x as T` — runtime tests over class/record hierarchies (M1: `as` yields
     // null on failure, never throws). Interfaces pass here and gate per-target in the capability pass
@@ -4391,7 +4770,7 @@ private:
         TypeRef operand = checkExpr(*e.lhs);
         const char* op = isTest ? "is" : "as";
         TypeRef& target = e.castType;
-        normalizeOptional(target, genericsInScope_);
+        normalizeOptional(target, optionGenerics());
         const std::string& n = target.name;
         auto fail = [&](const std::string& msg) {
             diags_.error(e.pos, msg);
@@ -4497,7 +4876,8 @@ private:
     // as many as it declares (issue #42; a bare `recv[]` degrading to `0` passes the count). A known type with NO
     // indexer is refused (PR #84 review): `m[k]` on a `Map` used to pass with an unknown element type and emit a
     // native `m[k]` — on TS a property of the Map object — and a scalar or `string` subscript would read bytes on
-    // PHP and code points on Python. Lenient only where the type is unknown (already reported) or a type parameter.
+    // PHP and code points on Python. Lenient only where the type is unknown (already reported); a type parameter was
+    // resolved to the bound that declares its indexer first (P43 D10, indexViaBound).
     void checkIndexTarget(const Expr& e, const TypeRef& recv) {
         if (recv.kind != TypeRef::Kind::Named || recv.name.empty()) return;
         if (recv.name == "List" || recv.name == "Array" || recv.name == "Iterable") {
@@ -4603,7 +4983,7 @@ private:
                 return tUnknown();
             case ExprKind::Call:      return nullSafeCallResult(e, checkCall(e));
             case ExprKind::Member:    return checkMember(e);
-            case ExprKind::Index:     { TypeRef recv = checkExpr(*e.lhs); for (auto& a : e.args) checkExpr(*a); checkIndexTarget(e, recv); convertIndexArgs(e, recv); noteOperatorRun(recv, "get", e.pos); return elementType(recv); }
+            case ExprKind::Index:     { TypeRef recv = checkExpr(*e.lhs); for (auto& a : e.args) checkExpr(*a); if (!indexViaBound(e, recv)) return tUnknown(); checkIndexTarget(e, recv); convertIndexArgs(e, recv); noteOperatorRun(recv, "get", e.pos); return elementType(recv); }
             case ExprKind::NullAssert:{
                 TypeRef t = checkExpr(*e.lhs);
                 if (t.kind == TypeRef::Kind::Named && t.name == "Option") // `opt!` (P40 D12): the element type
@@ -4614,6 +4994,14 @@ private:
             case ExprKind::ListLit:   { // `[a, b, …]` -> List<T>, T inferred from the first element
                 TypeRef elem = tUnknown();
                 for (auto& a : e.args) { TypeRef t = checkExpr(*a); if (elem.name.empty() && t.kind == TypeRef::Kind::Named) elem = t; }
+                // P43 D1: numeric elements agree on one type — `[1, big]` with an `i64` big is a `List<i64>` whose
+                // `1` is an i64 literal, not a `List<i32>` holding a bigint. A slot types the elements on its own.
+                std::vector<ExprPtr*> elems;
+                for (auto& a : e.args) elems.push_back(&a);
+                if (auto j = unifyArms(elems, "elements of this list literal")) {
+                    elem = *j;
+                    for (const auto& a : e.args) if (a->type.nullable) elem.nullable = true;
+                }
                 TypeRef list; list.kind = TypeRef::Kind::Named; list.name = "List"; list.args.push_back(elem);
                 return list;
             }
@@ -4643,6 +5031,13 @@ private:
                 narrow(whenFalse, saves);
                 TypeRef f = checkExpr(*e.extra);
                 restoreNarrow(saves);
+                // P43 D1 (#89): numeric arms agree on one type — `if c { 256 } else { color }` with an `i16` color is
+                // an `i16`, `if c { a16 } else { b32 }` an `i32`.
+                if (auto j = unifyArms({&e.rhs, &e.extra}, "arms of this 'if'")) {
+                    TypeRef r = *j;
+                    r.nullable = e.rhs->type.nullable || e.extra->type.nullable;
+                    return r;
+                }
                 // P40 A4 (S7 hole): a `null` branch makes the expression nullable — `if c { 1 } else { null }`
                 // is `i32?`, not `i32` (the type comes from the non-null branch).
                 if (t.kind == TypeRef::Kind::Named && t.name.empty() && t.nullable) { t = f; t.nullable = true; }
@@ -4694,7 +5089,20 @@ private:
     }
 
     TypeRef checkName(Expr& e) {
-        if (const Local* l = lookup(e.text)) {
+        // P43 D15: the name pass (compiler.cpp ModuleNamer) decided, with its own scopes, whether this name is a local
+        // or a module declaration. Disagreeing with sema's scopes would read the wrong binding, so it is loud.
+        // P43 #95: `Shape.Circle`, which the name pass made a Name — a case reached through its union, never a local.
+        const bool qualifiedCase = !e.caseQualifier.empty();
+        if (!qualifiedCase && declkey::isKey(e.text)) {
+            if (lookup(declkey::strip(e.text)))
+                diags_.error(e.pos, "internal error: the name pass resolved '" + e.text +
+                                        "' to a module declaration, but a local of that name is in scope here");
+        } else if (!qualifiedCase && !lookup(e.text) && modules_ && modules_->keyOf) {
+            if (const std::string k = modules_->keyOf(e.pos.fileId, e.text, false); !k.empty())
+                diags_.error(e.pos, "internal error: the name pass left '" + e.text + "' unresolved, but this module "
+                                        "sees the module declaration '" + k + "'");
+        }
+        if (const Local* l = qualifiedCase ? nullptr : lookup(e.text)) {
             recordRef(e.pos, e.text, l->defId);
             lookupMut(e.text)->reads++; // P40 review r3: CS0219 tracking
             e.callStable = !l->isMutable || !closureAssigned_.count(e.text); // r5 item 23
@@ -4715,7 +5123,10 @@ private:
         auto v = values_.find(e.text);
         if (v != values_.end()) {
             if (auto it = valueDefId_.find(e.text); it != valueDefId_.end()) recordRef(e.pos, e.text, it->second);
-            if (auto dp = valueDeclPos_.find(e.text); dp != valueDeclPos_.end()) checkInitOrder(dp->second, e.text, e.pos);
+            if (auto dp = valueDeclPos_.find(e.text); dp != valueDeclPos_.end()) {
+                checkInitOrder(dp->second, e.text, e.pos);
+                e.declFile = dp->second.fileId; // P43 D18: read through its module's class
+            }
             e.liveModuleRead = lambdaDepth_ > 0; // r5 (part 2): read when the lambda runs, not when it is made
             return v->second;
         }
@@ -4733,8 +5144,12 @@ private:
         // P42 D22: a type name is not a value. It used to pass as Unknown and reach the targets verbatim — `(Color)4`
         // parsed as the statement `(Color)` plus a stray `4`, and emitted a bare `Color;` everywhere. (Static access
         // `Type.member` and construction `Type(…)` resolve the name before reaching here.)
-        if (typeNames_.count(e.text)) {
-            if (auto ec = enumAllCases_.find(e.text); ec != enumAllCases_.end())
+        // P43 D15: a type in value position keeps its source name (statics and functions come first), so find its key.
+        std::string typeName = e.text;
+        if (!typeNames_.count(typeName) && modules_ && modules_->keyOf)
+            if (std::string k = modules_->keyOf(e.pos.fileId, e.text, true); !k.empty()) typeName = std::move(k);
+        if (typeNames_.count(typeName)) {
+            if (auto ec = enumAllCases_.find(typeName); ec != enumAllCases_.end())
                 diags_.error(e.pos, "'" + e.text + "' is an enum type, not a value — name a case ('" + e.text + "." +
                                         (ec->second.empty() ? std::string("Case") : ec->second.front()) +
                                         "') or cast an integer ('(" + e.text + ")n')");
@@ -4772,7 +5187,7 @@ private:
         e.fnRef = true;
         e.overloadName = sig.mangled.empty() ? e.text : sig.mangled;
         e.linkName = sig.linkName;     // provisional, like a call's: assignLinkNames rewrites it (review r5 #14)
-        e.uniqueName = sig.uniqueName; // review r5 #14: PHP names the function by its unique name
+        e.declFile = sig.pos.fileId;   // P43 D18: named through its module's class
         fnRefSites_.push_back({&e, sig.pos});
         TypeRef ft; ft.kind = TypeRef::Kind::Function;
         ft.args = sig.params;
@@ -5107,8 +5522,10 @@ private:
         c->narrowedNonNull = x.narrowedNonNull;
         c->callStable = x.callStable;
         c->liveModuleRead = x.liveModuleRead;
+        c->declFile = x.declFile; // P43 D18: a re-read module value goes through the same class
         c->castType = x.castType;
         c->staticOwner = x.staticOwner;
+        c->viaBound = x.viaBound; // P43 D10: a re-read receiver routes through the same bound
         if (x.lhs) c->lhs = cloneRereadable(*x.lhs);
         if (x.rhs) c->rhs = cloneRereadable(*x.rhs);
         return c;
@@ -5136,13 +5553,15 @@ private:
         }
         // P37 C (#62): a user type must DECLARE `neg`/`bnot` for unary `-`/`~` — the old path silently
         // accepted `-v` on any user type and TS then emitted a native minus (NaN garbage).
-        if (ot.kind == TypeRef::Kind::Named && !ot.name.empty() && knownType(ot) &&
-            !isBuiltinType(ot.name) && ot.name != "unit") {
+        // P43 D10: a bounded type parameter's are its class bound's (the operand stays typed `T`).
+        const TypeRef uop = throughClassBound(*e.lhs, ot);
+        if (uop.kind == TypeRef::Kind::Named && !uop.name.empty() && knownType(uop) &&
+            !isBuiltinType(uop.name) && uop.name != "unit") {
             const char* meth = e.text == "-" ? "neg" : e.text == "~" ? "bnot" : nullptr;
             if (meth) {
-                noteOperatorRun(ot, meth, e.pos); // review r6 #4
-                if (MemberHit h = findMemberOn(ot, meth); h.m) return memberTypeOf(h, h.m->type, e.pos); // P40 s7: substituted
-                diags_.error(e.pos, "type '" + ot.name + "' declares no 'operator fn " + meth +
+                noteOperatorRun(uop, meth, e.pos); // review r6 #4
+                if (MemberHit h = findMemberOn(uop, meth); h.m) return memberTypeOf(h, h.m->type, e.pos); // P40 s7: substituted
+                diags_.error(e.pos, "type '" + uop.name + "' declares no 'operator fn " + meth +
                                         "' for unary '" + e.text + "'");
                 return tUnknown();
             }
@@ -5168,7 +5587,7 @@ private:
     // it and the operator reached the targets as written: C# has no `+`, `-` or `~` on an unconstrained `T` (CS0019,
     // CS0023; INumber is erased), and TS/Python/PHP printed it without the per-type §3.C wrap (`| 0` for i32,
     // `BigInt.asIntN(64, …)` for i64), which one generic body cannot choose. Reports and returns true when `t` is one.
-    // (A bounded `T` whose bound declares the operator resolves before this check.)
+    // (P43 D10: a `T` whose class bound declares the operator resolves through it before this check.)
     bool refuseTypeParamOperator(const TypeRef& t, const std::string& what, const std::string& op, const SourcePos& pos) {
         if (t.kind != TypeRef::Kind::Named || !t.args.empty() || !genericsInScope_.count(t.name)) return false;
         diags_.error(pos, what + " on the type parameter '" + t.name + "' has no form that is faithful on every target "
@@ -5255,6 +5674,15 @@ private:
                                     "here, so the fallback is never used — remove the '??'");
             TypeRef res = lt; res.nullable = false; // native nullable: the left's type, made non-nullable
             if (res.name.empty() && res.kind == TypeRef::Kind::Named) res = rt;
+            // P43 #97 (D1): a fallback to a number converts to the left side's type, as the Option branch above does —
+            // `handle ?? 0` on an `i64?` is `0n` on TS (it was a number, and BigInt.asIntN threw), `small ?? -1` on an
+            // `i16?` is an i16, and a wider fallback (`small ?? big32`) needs a cast instead of typing as `i16`. The
+            // slot is nullable when the fallback is, so `a ?? b ?? 0` chains through a nullable `b`.
+            if (isNumericTypeName(res)) {
+                TypeRef slotTy = res;
+                slotTy.nullable = rt.nullable;
+                checkConvert(e.rhs, slotTy, "'??' fallback");
+            }
             // …unless the fallback may itself be null: `a ?? b ?? 0` chains through a nullable `b` (P40 review r3)
             if (rt.nullable) res.nullable = true;
             return res;
@@ -5290,12 +5718,15 @@ private:
         // admits bitwise/shift overloads, #63 — the scalar shift/bitwise checks below would otherwise
         // reject a user operand). `x == null` still emits as a null TEST, never a user-eq call: the
         // rhsIsNullLit guard in lowering owns that routing (M3); here the types agree either way (bool).
-        if (lt.kind == TypeRef::Kind::Named && !lt.name.empty() && knownType(lt) &&
-            !isBuiltinType(lt.name) && lt.name != "unit") {
+        // P43 D10 (#94): a bounded type parameter's operators are its class bound's (C# resolves a constrained `T`'s
+        // operators on its effective base class); the operand stays typed `T`, lowering routes through the bound.
+        const TypeRef lop = throughClassBound(*e.lhs, lt);
+        if (lop.kind == TypeRef::Kind::Named && !lop.name.empty() && knownType(lop) &&
+            !isBuiltinType(lop.name) && lop.name != "unit") {
             const std::string meth = operatorMethod(op);
-            noteOperatorRun(lt, op == "!=" ? "eq" : meth, e.pos); // review r6 #4: the operator body runs here
+            noteOperatorRun(lop, op == "!=" ? "eq" : meth, e.pos); // review r6 #4: the operator body runs here
             if (!meth.empty())
-                if (MemberHit h = findMemberOn(lt, meth); h.m) return memberTypeOf(h, h.m->type, e.pos); // P40 s7: substituted
+                if (MemberHit h = findMemberOn(lop, meth); h.m) return memberTypeOf(h, h.m->type, e.pos); // P40 s7: substituted
         }
         TypeRef common;
         if (op == "==" || op == "!=") {
@@ -5370,7 +5801,13 @@ private:
                       std::unordered_map<std::string, TypeRef>& binds) {
         if (p.kind == TypeRef::Kind::Named && p.args.empty() && gen.count(p.name)) {
             // Bind T to the argument type (first binding wins); ignore an unknown arg so we don't bind T=unknown.
-            if (!binds.count(p.name) && !(a.kind == TypeRef::Kind::Named && a.name.empty())) binds[p.name] = a;
+            // P43 D9: a native `T?` parameter (a reference T's) binds T to the argument's non-null form — `Named?`
+            // and `Named` both give `T = Named`, as the Option form does below.
+            if (!binds.count(p.name) && !(a.kind == TypeRef::Kind::Named && a.name.empty())) {
+                TypeRef b = a;
+                if (p.nullable) b.nullable = false;
+                binds[p.name] = std::move(b);
+            }
             return;
         }
         // A `T?` parameter (normalized to `Option<T>`) given a non-Option argument: a native `string?` or a
@@ -5597,6 +6034,30 @@ private:
                    "would key by identity where C# may use an overridden Equals";
         return "only 'string' and the integer scalars can key a Map";
     }
+    // P43 D9: why `arg` cannot instantiate the reference type parameter `g` ("" = it can, or `g` is not one). A
+    // nullable argument would make `T?` hold both an absent value and a stored null (and C# warns, CS8634/CS8631); a
+    // value type (a numeric scalar, bool, char, an enum, a tuple — C# ValueTuple) is not a reference. A type
+    // parameter forwarded to a `class`-marked one must carry the marker (or a reference bound) itself (C# CS0452).
+    // An argument for a class-BOUND `g` is judged by satisfiesBound; a forwarded one stays lenient there, as before.
+    std::string referenceArgRefusal(const TypeRef& arg, const GenericParam& g) const {
+        if (!referenceParam(g)) return "";
+        if (arg.kind == TypeRef::Kind::Named && arg.name.empty()) return ""; // unknown: not judged
+        if (arg.nullable)
+            return "a nullable argument is refused, since '" + g.name + "' is a reference type parameter: '" + g.name +
+                   "?' would then hold both an absent value and a stored null; pass the non-nullable type";
+        if (!g.classMarker) return "";
+        if (arg.kind == TypeRef::Kind::Tuple)
+            return "a tuple is a value type (C# ValueTuple), but '" + g.name + ": class' takes reference types only";
+        if (arg.kind != TypeRef::Kind::Named) return ""; // a function type is a delegate — a reference
+        if (genericsInScope_.count(arg.name))
+            return isReferenceTypeParam(arg.name)
+                       ? ""
+                       : "the type parameter '" + arg.name + "' may be a value type, but '" + g.name + ": class' takes "
+                         "reference types only; add the 'class' marker to its bounds ('" + arg.name + ": class')";
+        if (isNumericTypeName(arg) || arg.name == "bool" || arg.name == "char" || enumNames_.count(arg.name))
+            return "'" + arg.name + "' is a value type, but '" + g.name + ": class' takes reference types only";
+        return "";
+    }
     static std::string describeBound(const TypeRef& b) {
         return b.name == "INumber" || b.name == "IMapKey" ? b.name : sigTypeName(b);
     }
@@ -5638,7 +6099,10 @@ private:
                             const std::vector<TypeRef>& params, const std::vector<TypeRef>& args,
                             const std::string& what, SourcePos pos) {
         bool any = false;
-        for (const auto& g : specs) for (const auto& b : g.bounds) if (b.name != "INumber") any = true;
+        for (const auto& g : specs) {
+            for (const auto& b : g.bounds) if (b.name != "INumber") any = true;
+            if (g.classMarker) any = true; // P43 D9
+        }
         if (!any) return;
         std::unordered_set<std::string> gen(generics.begin(), generics.end());
         std::unordered_map<std::string, TypeRef> binds;
@@ -5650,6 +6114,8 @@ private:
                 if (b.name != "INumber" && !satisfiesBound(it->second, b))
                     diags_.error(pos, what + ": type argument '" + showTy(it->second) + "' does not satisfy the bound '" +
                                           g.name + ": " + describeBound(b) + "'" + boundReason(it->second, b));
+            if (const std::string why = referenceArgRefusal(it->second, g); !why.empty())
+                diags_.error(pos, what + ": type argument '" + showTy(it->second) + "' for '" + g.name + "': " + why);
         }
     }
     // A generic TYPE's arguments against its params' bounds (`class Box<T: INumber>` refuses `Box<string>`),
@@ -5658,12 +6124,16 @@ private:
         auto it = types_.find(typeName);
         if (it == types_.end() || args.empty()) return;
         const auto& gs = it->second.generics;
-        for (std::size_t i = 0; i < gs.size() && i < args.size(); ++i)
+        for (std::size_t i = 0; i < gs.size() && i < args.size(); ++i) {
             for (const auto& b : gs[i].bounds)
                 if (!satisfiesBound(args[i], b))
                     diags_.error(pos, "type argument '" + showTy(args[i]) + "' of '" + typeName +
                                           "' does not satisfy the bound '" + gs[i].name + ": " + describeBound(b) +
                                           "'" + boundReason(args[i], b));
+            if (const std::string why = referenceArgRefusal(args[i], gs[i]); !why.empty())
+                diags_.error(pos, "type argument '" + showTy(args[i]) + "' of '" + typeName + "' for '" + gs[i].name +
+                                      "': " + why);
+        }
         checkNullableExternArgs(typeName, args, pos);
     }
 
@@ -5846,6 +6316,16 @@ private:
 
         TypeRef recv = checkExpr(*e.lhs);
         requireNonNullReceiver(recv, e.text, e.flag, e.pos); // P40 A4 (S7 hole)
+        { // P43 D10 (#94): a bounded type parameter offers its bounds' members; the receiver stays typed `T`
+            bool isTypeParam = false;
+            TypeRef via;
+            if (memberViaBound(recv, e.text, e.pos, BoundUse::Member, via, isTypeParam)) {
+                e.lhs->viaBound = via;
+                recv = via;
+            } else if (isTypeParam) {
+                return tUnknown();
+            }
+        }
         TypeRef result = tUnknown();
         if (knownType(recv)) {
             if (MemberHit hit = findMemberOn(recv, e.text); hit.m) {
@@ -6001,15 +6481,27 @@ private:
             TypeRef recv = checkExpr(*e.lhs->lhs);
             { // P40 A4 (S7 hole): a maybe-null receiver — unless an extension declares a nullable receiver
                 bool extTakesNull = false;
-                if (auto ext = findExtension(recv, method); ext != extensions_.end())
+                if (auto ext = findExtension(recv, method, e.pos.fileId); ext != extensions_.end())
                     extTakesNull = ext->second.receiver.nullable;
                 if (!extTakesNull) requireNonNullReceiver(recv, method, e.lhs->flag, e.lhs->pos);
+            }
+            // P43 D10 (#94): a method (or an extension) of a bounded type parameter's bound; the receiver stays `T`.
+            // An extension declared on the type parameter itself (`fn <T> T.m()`) is found directly, as before.
+            if (findExtension(recv, method, e.pos.fileId) == extensions_.end()) {
+                bool isTypeParam = false;
+                TypeRef via;
+                if (memberViaBound(recv, method, e.lhs->pos, BoundUse::Call, via, isTypeParam)) {
+                    e.lhs->lhs->viaBound = via;
+                    recv = via;
+                } else if (isTypeParam) {
+                    return tUnknown();
+                }
             }
             // An extension method augments any receiver type (scalar or nominal); check it first so a
             // `type 'T' has no method` error doesn't fire for a method an extension actually supplies.
             if (recv.kind == TypeRef::Kind::Named) {
-                if (auto it = findExtension(recv, method); it != extensions_.end()) {
-                    const std::string& key = it->first;
+                if (auto it = findExtension(recv, method, e.pos.fileId); it != extensions_.end()) {
+                    const std::string& key = it->first; // P43 D15: the chosen declaration's identity (extensionId)
                     e.lhs->extKey = key; // P42 slice 6: lowering and the scope pass read the resolved key
                     noteDirectCall("ext:" + key, key, e.pos); // review r5 #4
                     callBodyKey_[&e] = "ext:" + key; // review r7: the lambdas it returns
@@ -6221,8 +6713,16 @@ private:
             e.lhs->type = ft;
             noteFunctionValueRun(*e.lhs, name, e.pos); // review r6 #4: the call runs the lambda the local holds
             // P40 review r6: a local that shadows a top-level function of the same name is called through its
-            // VALUE — lowering otherwise took the name for the free function (C# `PolyglotProgram.f()`).
-            if (fns_.count(name)) e.calleeIsField = true;
+            // VALUE — lowering otherwise took the name for the free function (C# `MainModule.f()`).
+            // P43 D16 (slice 14): a function this module SEES — another module's `fn f` that it does not import never
+            // changes how its own code is emitted.
+            if (auto fs = fns_.find(name); fs != fns_.end())
+                for (const auto& sig : fs->second)
+                    if (!modules_ || !modules_->visible || sig.pos.fileId == e.pos.fileId ||
+                        modules_->visible(e.pos.fileId, sig.pos.fileId, name)) {
+                        e.calleeIsField = true;
+                        break;
+                    }
             return callFunctionValue(ft, argTypes, e, "'" + name + "'");
         }
         if (auto t = types_.find(name); t != types_.end()) { // construction
@@ -6244,7 +6744,7 @@ private:
                     if (e.typeArgs.size() != gs.size())
                         diags_.error(e.pos, "'" + name + "' takes " + std::to_string(gs.size()) +
                                                 " type argument(s), got " + std::to_string(e.typeArgs.size()));
-                    for (auto& ta : e.typeArgs) { normalizeOptional(ta, genericsInScope_); resolveTypeRef(ta, e.pos); }
+                    for (auto& ta : e.typeArgs) { normalizeOptional(ta, optionGenerics()); resolveTypeRef(ta, e.pos); }
                     for (std::size_t i = 0; i < gs.size() && i < e.typeArgs.size(); ++i) binds[gs[i].name] = e.typeArgs[i];
                     checkTypeArgBounds(name, e.typeArgs, e.pos);
                 } else if (t->second.hasCtor) {
@@ -6305,7 +6805,7 @@ private:
                     diags_.error(e.pos, "'" + name + "' takes " + std::to_string(chosen->generics.size()) +
                                             " type argument(s), got " + std::to_string(e.typeArgs.size()));
                 } else {
-                    for (auto& ta : e.typeArgs) { normalizeOptional(ta, genericsInScope_); resolveTypeRef(ta, e.pos); }
+                    for (auto& ta : e.typeArgs) { normalizeOptional(ta, optionGenerics()); resolveTypeRef(ta, e.pos); }
                     for (std::size_t i = 0; i < chosen->generics.size(); ++i) binds[chosen->generics[i]] = e.typeArgs[i];
                     explicitArgs = true;
                 }
@@ -6332,8 +6832,8 @@ private:
             checkNumericBounds(chosen->numericParams, chosen->generics, chosen->params, argTypes, "'" + name + "'", e.pos);
             checkGenericBounds(chosen->boundSpecs, chosen->generics, chosen->params, argTypes, "'" + name + "'", e.pos);
             e.overloadName = chosen->mangled.empty() ? name : chosen->mangled; // the declaring module's name for it
-            e.uniqueName = chosen->uniqueName;
             e.linkName = chosen->linkName; // provisional: assignLinkNames rewrites it once every call is resolved
+            e.declFile = chosen->pos.fileId; // P43 D18: called through its module's class
             callSites_.push_back({&e, name, argTypes, chosen->pos});
             noteDirectCall(fnBodyKey(chosen->pos), name, e.pos); // review r4 (part 2): the through-call gap
             callBodyKey_[&e] = fnBodyKey(chosen->pos);           // review r7: the lambdas it returns
@@ -6451,10 +6951,44 @@ private:
         std::unordered_set<std::string> covered;
         std::unordered_map<long long, std::string> coveredBy; // an enum value -> the first arm's case name
         TypeRef result = tUnknown();
+        std::vector<ExprPtr*> armBodies; // P43 D1: the value arms, joined after the loop
 
         for (auto& arm : e.arms) {
+            // P43 #95 (D7): a qualified arm (`Shape.Circle(r)`, `Color.Red`) names a case of the matched type; an
+            // unqualified constructor arm names a case of the matched union. A case of another union used to slip
+            // through and test the tag (a silent mismatch once cases are module-scoped and may share names).
+            Pattern& pat = arm.pattern;
+            if (!pat.qualifier.empty()) {
+                if (st.kind != TypeRef::Kind::Named || st.name != pat.qualifier)
+                    diags_.error(pat.qualifierPos, "this arm names a case of '" + pat.qualifier +
+                                                       "', but the matched value is a '" + typeSpelling(st) + "'");
+                else if (enumCases) {
+                    if (!pat.noParens || !pat.sub.empty())
+                        diags_.error(pat.pos, "the enum case '" + pat.qualifier + "." + pat.name + "' takes no arguments");
+                    else if (!isCaseOf(*enumCases, pat.name))
+                        diags_.error(pat.pos, "enum '" + pat.qualifier + "' has no case '" + pat.name + "'");
+                    pat.kind = PatKind::Binding; // the enum case, as its bare arm name is matched
+                    pat.sub.clear();
+                } else if (unionCases) {
+                    if (!isCaseOf(*unionCases, pat.name))
+                        diags_.error(pat.pos, "union '" + pat.qualifier + "' has no case '" + pat.name + "'");
+                } else {
+                    diags_.error(pat.qualifierPos, "a qualified case arm needs a non-null union or enum value to match");
+                }
+            } else if (pat.kind == PatKind::Ctor && unionCases && !isCaseOf(*unionCases, pat.name)) {
+                diags_.error(pat.pos, "'" + pat.name + "' is not a case of '" + typeSpelling(st) + "'");
+            }
             pushScope();
             declarePattern(arm.pattern, st);
+            // P43 D15: a bare arm name that is a case of the scrutinee's union (`None =>`) is that case. Which union is
+            // the scrutinee's only sema knows, so the name pass leaves the binding bare; here it takes the case's
+            // declaration key — after the arm's local is declared, so the arm reads exactly what it did before.
+            if (unionCases && arm.pattern.kind == PatKind::Binding && !arm.pattern.hasType)
+                for (const auto& c : *unionCases)
+                    if (c != arm.pattern.name && declkey::isKey(c) && declkey::strip(c) == arm.pattern.name) {
+                        arm.pattern.name = c;
+                        break;
+                    }
             if (arm.guard) requireBool(checkExpr(*arm.guard), arm.pattern.pos, "'match' guard");
             if (arm.bodyIsBlock) {
                 // §3.B: a match arm must be an EXPRESSION. Python/PHP lower `match` to an expression form
@@ -6468,6 +7002,7 @@ private:
             }
             else if (arm.body) result = joinArmType(result, checkExpr(*arm.body));
             popScope();
+            armBodies.push_back(arm.bodyIsBlock ? nullptr : &arm.body);
 
             // Only unguarded arms contribute to exhaustiveness (a guard may fail at run time).
             if (arm.guard) continue;
@@ -6502,6 +7037,12 @@ private:
             for (const auto& c : *enumCases)
                 if (coveredBy.count(enumCaseValue(st.name, c))) covered.insert(c);
         if (!catchAll) reportNonExhaustive(e.pos, st, unionCases, enumCases, covered, coveredTrue, coveredFalse);
+        // P43 D1: numeric arms agree on one type (a slot-less `match k { 1 => 1, _ => big }` is an i64 whose `1` is one).
+        if (auto j = unifyArms(armBodies, "arms of this 'match'")) {
+            const bool nullable = result.nullable;
+            result = *j;
+            result.nullable = nullable;
+        }
         return result;
     }
     long long enumCaseValue(const std::string& en, const std::string& c) const {
@@ -6535,6 +7076,7 @@ void check(CompilationUnit& unit, DiagnosticBag& diags, SemanticModel* model, co
            const ModuleVisibility* modules) {
     Checker checker(diags, model, req, modules);
     checker.run(unit);
+    unit.checked = true;
 }
 
 } // namespace mintplayer::polyglot

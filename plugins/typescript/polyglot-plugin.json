@@ -58,6 +58,9 @@
     "trueLit": "true",
     "falseLit": "false",
     "nullLit": "null",
+    "localScoping": "lexical",
+    "namespaceGranularity": "file",
+    "relativeImports": { "style": "esm" },
     "identifiers": {
       "reserved": [
         "_m",

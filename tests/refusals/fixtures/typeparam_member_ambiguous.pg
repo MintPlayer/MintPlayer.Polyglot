@@ -1,0 +1,17 @@
+// REFUSED (P43 D10): two interface bounds that each declare `tag` make `x.tag()` ambiguous — C# rejects it even when
+// the signatures agree (CS0121), so the program is refused rather than resolved by bound order.
+import "std.io"
+
+interface IA {
+  fn tag(): string
+}
+
+interface IB {
+  fn tag(): string
+}
+
+fn label<T: IA & IB>(x: T): string => x.tag()
+
+fn main() {
+  print(0)
+}

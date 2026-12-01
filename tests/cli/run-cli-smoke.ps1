@@ -1361,6 +1361,21 @@ try {
             if (-not ((Test-Path $x) -and (Test-Path $y) -and (Get-FileHash $x -Algorithm SHA256).Hash -eq (Get-FileHash $y -Algorithm SHA256).Hash)) { $same = $false; Write-Host "        lib.$ext differs (two roots vs alone)" }
         }
         Check ($ra.Rc -eq 0 -and $same) "P41 #76: lib.<ext> from the two-root build equals lib compiled alone, on all four targets"
+        # P43 slice 14 (D14(c)): the two roots compile TOGETHER (compileMany: one link, check and lowering), and each
+        # root's files are byte for byte what building that root alone gives.
+        foreach ($root in @("a", "b")) {
+            $src = if ($root -eq "a") { $aPg } else { $bPg }
+            $one = New-Proj (Join-Path $work "p43-root-alone-$root") $cfg4 @{ "lib.pg" = $libPg; "$root.pg" = $src }
+            $ro = Pg $one @("build")
+            $same = $ro.Rc -eq 0
+            foreach ($ext in @("ts", "cs", "php", "py")) {
+                foreach ($f in @($root, "lib")) {
+                    $x = Join-Path $d "gen/$f.$ext"; $y = Join-Path $one "gen/$f.$ext"
+                    if (-not ((Test-Path $x) -and (Test-Path $y) -and (Get-FileHash $x -Algorithm SHA256).Hash -eq (Get-FileHash $y -Algorithm SHA256).Hash)) { $same = $false; Write-Host "        $f.$ext differs (built together vs $root alone)" }
+                }
+            }
+            Check $same "P43 slice 14: $root.<ext> and lib.<ext> built together equal $root built alone, on all four targets (exit $($ro.Rc))"
+        }
         # --check: quiet on the committed result (the conflict no longer masks it), drift reported as 3.
         $r = Pg $d @("build", "--check")
         Check ($r.Rc -eq 0 -and $r.Out -notmatch 'conflicting output') "P41 #76: build --check on the committed two-root result is quiet (exit $($r.Rc))"
@@ -1430,11 +1445,11 @@ try {
         } catch { }
         return , $paths
     }
-    # T9.4: two include rules route two roots to two output directories, TypeScript + Python. A non-core std module
-    # is written beside each entry that reaches it (Python and PHP cannot import across directories; TS keeps the
-    # same layout): std.encoding lands in both directories, the cp1252 page and std.io only beside the root that
-    # imports them. (std.binary gets no file: std.encoding uses only `Bytes`, an extern type on both targets.) The
-    # outputs record lists every std file (8: 2 in web/, 6 in tools/), and `build --check` is then clean.
+    # T9.4: two include rules route two roots to two output directories, TypeScript + Python. P43 D11: a target that
+    # imports across directories writes ONE copy of each std module a build reaches, in its shared directory — the
+    # common folder of its rules' templates, `out/` here (std.binary gets no file: std.encoding uses only `Bytes`, an
+    # extern type on both targets). P43 D13: Python's shared directory is a package, so every folder from it down
+    # holds an `__init__.py`. The outputs record lists every std file (6) and marker (3), and `build --check` is clean.
     & {
         $d = New-Proj (Join-Path $work "p42-t94") '{"targets":["typescript","python"],"include":[{"pattern":"web/*.pg","output":"out/web/%(Filename)"},{"pattern":"tools/*.pg","output":"out/tools/%(Filename)"}]}' @{
             "web/app.pg"   = "import { Encoding } from `"std.encoding`"`n`nfn label(e: Encoding): string => `"cp`${e.codePage}`"`n"
@@ -1443,23 +1458,24 @@ try {
         $r = Pg $d @("build")
         $missing = @()
         foreach ($ext in @("ts", "py")) {
-            foreach ($dir in @("web", "tools")) {
-                if (-not (Test-Path (Join-Path $d "out/$dir/__polyglot_std_encoding.$ext"))) { $missing += "out/$dir/__polyglot_std_encoding.$ext" }
-            }
-            foreach ($stem in @("__polyglot_std_encoding_cp1252", "__polyglot_std_io")) {
-                if (-not (Test-Path (Join-Path $d "out/tools/$stem.$ext"))) { $missing += "out/tools/$stem.$ext" }
+            foreach ($stem in @("__polyglot_std_encoding", "__polyglot_std_encoding_cp1252", "__polyglot_std_io")) {
+                if (-not (Test-Path (Join-Path $d "out/$stem.$ext"))) { $missing += "out/$stem.$ext" }
             }
         }
-        $strays = @(Get-ChildItem -LiteralPath (Join-Path $d "out/web") -File -Filter "__polyglot_std_encoding_cp*" -ErrorAction SilentlyContinue | ForEach-Object Name)
+        foreach ($sub in @("", "/web", "/tools")) {
+            if (-not (Test-Path (Join-Path $d "out$sub/__init__.py"))) { $missing += "out$sub/__init__.py" }
+        }
+        $strays = @(Get-ChildItem -LiteralPath (Join-Path $d "out/web"), (Join-Path $d "out/tools") -File -Filter "__polyglot_std_*" -ErrorAction SilentlyContinue | ForEach-Object Name)
         Check ($r.Rc -eq 0 -and $missing.Count -eq 0 -and $strays.Count -eq 0) `
-            "P42 T9.4: two output directories (ts + py) each get std.encoding beside the entry, the cp1252 page and std.io only tools/ (exit $($r.Rc)$(if ($missing.Count) { '; missing: ' + ($missing -join ', ') })$(if ($strays.Count) { '; stray in web/: ' + ($strays -join ', ') }))"
+            "P42 T9.4 / P43 D11+D13: std files once in the shared out/ (TS and Python), an __init__.py in each Python folder (exit $($r.Rc)$(if ($missing.Count) { '; missing: ' + ($missing -join ', ') })$(if ($strays.Count) { '; stray std file below out/: ' + ($strays -join ', ') }))"
         if ($r.Rc -ne 0) { Write-Host $r.Out }
         $recorded = Get-RecordedOutputs $d
-        $stdOnDisk = @(Get-ChildItem -LiteralPath (Join-Path $d "out") -Recurse -File -Filter "__polyglot_std_*" -ErrorAction SilentlyContinue |
+        $stdOnDisk = @(Get-ChildItem -LiteralPath (Join-Path $d "out") -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like "__polyglot_std_*" -or $_.Name -eq "__init__.py" } |
             ForEach-Object { [IO.Path]::GetRelativePath($d, $_.FullName) -replace '\\', '/' })
         $unrecorded = @($stdOnDisk | Where-Object { $p = $_; -not ($recorded | Where-Object { $_ -eq $p -or $_.EndsWith("/$p") }) })
-        Check ($stdOnDisk.Count -eq 8 -and $unrecorded.Count -eq 0) `
-            "P42 T9.4: the outputs record lists every std file ($($stdOnDisk.Count) on disk$(if ($unrecorded.Count) { '; unrecorded: ' + ($unrecorded -join ', ') }))"
+        Check ($stdOnDisk.Count -eq 9 -and $unrecorded.Count -eq 0) `
+            "P42 T9.4: the outputs record lists every std file and package marker ($($stdOnDisk.Count) on disk, want 9$(if ($unrecorded.Count) { '; unrecorded: ' + ($unrecorded -join ', ') }))"
         $c = Pg $d @("build", "--check")
         Check ($c.Rc -eq 0) "P42 T9.4: build --check after the build is clean (exit $($c.Rc))"
         if ($c.Rc -ne 0) { Write-Host $c.Out }

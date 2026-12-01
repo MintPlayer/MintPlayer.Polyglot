@@ -1,6 +1,9 @@
 #include "mintplayer/polyglot/capability.hpp"
+#include "mintplayer/polyglot/declkey.hpp"
 #include "mintplayer/polyglot/ir.hpp" // kPreludeOrigin
 
+#include <algorithm>
+#include <map>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -352,7 +355,18 @@ namespace {
 // are never visited, by construction: this walks declaration sites, P19 §7's hard invariant).
 class NameCollector {
 public:
-    std::vector<std::pair<std::string, SourcePos>> names;
+    // P43 #99 (D5): what a declared name is. A Binding names something in a scope (a function, a value, a type, a
+    // parameter, a local) and can shadow a runtime global. A Member is always reached through its owner (`E.String`,
+    // `obj.Math`, a record field, a union case's field) and cannot. A union case name binds only on a target that
+    // emits the case as its own declaration (C#'s top-level record); one that lists `unionCase` in `unboundImports`
+    // builds cases inline (TS, Python), where the name binds nothing.
+    enum class Kind { Binding, Member, UnionCase };
+    struct Declared {
+        std::string name;
+        SourcePos pos;
+        Kind kind;
+    };
+    std::vector<Declared> names;
     // P40 B3: user (non-prelude) declarations and references spelled with a std-reserved prefix (`__pg`, the
     // std primitives; `_pg_`, the emitted std guards) — a language rule, independent of the target.
     std::vector<std::pair<std::string, SourcePos>> stdReserved;
@@ -373,28 +387,30 @@ public:
         for (const auto& e : u.enums) {
             prelude_ = ir::isPreludeOrigin(e.originModule);
             add(e.name, e.pos);
-            for (const auto& c : e.cases) add(c.name, e.pos);
+            // P43 #99: each case at its own position (a long enum's diagnostic pointed at the enum).
+            for (const auto& c : e.cases) add(c.name, c.pos.line ? c.pos : e.pos, Kind::Member);
         }
         for (const auto& un : u.unions) {
             prelude_ = ir::isPreludeOrigin(un.originModule);
             add(un.name, un.pos);
             for (const auto& c : un.cases) {
-                add(c.name, un.pos);
-                for (const auto& p : c.params) add(p.name, un.pos);
+                const SourcePos at = c.pos.line ? c.pos : un.pos;
+                add(c.name, at, Kind::UnionCase);
+                for (const auto& p : c.params) add(p.name, p.pos.line ? p.pos : at, Kind::Member);
             }
         }
         for (const auto& r : u.records) {
             prelude_ = ir::isPreludeOrigin(r.originModule);
             add(r.name, r.pos);
-            if (!prelude_) classNames.push_back({r.name, r.namePos.line ? r.namePos : r.pos});
-            for (const auto& f : r.fields) add(f.name, r.pos);
+            if (!prelude_) classNames.push_back({declkey::strip(r.name), r.namePos.line ? r.namePos : r.pos});
+            for (const auto& f : r.fields) add(f.name, f.pos.line ? f.pos : r.pos, Kind::Member);
             members(r.members);
         }
         for (const auto& d : u.classes) {
             prelude_ = ir::isPreludeOrigin(d.originModule);
             if (d.isExtern) continue; // native-backed carrier — its names live on the target side
             add(d.name, d.pos);
-            if (!prelude_) classNames.push_back({d.name, d.namePos.line ? d.namePos : d.pos});
+            if (!prelude_) classNames.push_back({declkey::strip(d.name), d.namePos.line ? d.namePos : d.pos});
             members(d.members);
         }
         for (const auto& d : u.interfaces) {
@@ -415,13 +431,16 @@ public:
 private:
     bool prelude_ = false;
     static bool stdPrefixed(const std::string& n) { return n.rfind("__pg", 0) == 0 || n.rfind("_pg_", 0) == 0; }
-    void add(const std::string& n, SourcePos pos) {
-        if (n.empty()) return;
-        names.push_back({n, pos});
+    // P43 D15: a module-level name is its declaration key (declkey.hpp); every check here is about the SOURCE name.
+    void add(const std::string& keyed, SourcePos pos, Kind kind = Kind::Binding) {
+        if (keyed.empty()) return;
+        const std::string n = declkey::strip(keyed);
+        names.push_back({n, pos, kind});
         if (!prelude_ && stdPrefixed(n)) stdReserved.push_back({n, pos});
         else if (!prelude_ && n.find("__") != std::string::npos) compilerReserved.push_back({n, pos});
     }
-    void ref(const std::string& n, SourcePos pos) {
+    void ref(const std::string& keyed, SourcePos pos) {
+        const std::string n = declkey::strip(keyed);
         if (!prelude_ && stdPrefixed(n)) stdReserved.push_back({n, pos});
     }
     void params(const std::vector<Param>& ps) {
@@ -429,7 +448,7 @@ private:
     }
     void members(const std::vector<Member>& ms) {
         for (const auto& m : ms) {
-            if (m.kind != MemberKind::Constructor) add(m.name, m.namePos);
+            if (m.kind != MemberKind::Constructor) add(m.name, m.namePos, Kind::Member);
             params(m.params);
             for (const auto& s : m.body) stmt(s.get());
             expr(m.exprBody.get());
@@ -474,6 +493,73 @@ private:
     }
 };
 
+// P43 D15: on a target whose generated names share ONE namespace per program (manifest `namespaceGranularity:
+// "closure"` — C# and PHP until the directory = namespace layout), two declarations Polyglot keeps apart by module
+// would collide in the output: two user types (or union cases, or module values) of one name, a user one beside a std
+// one the program links, or two user functions of one signature. Refused before anything is emitted.
+void checkClosureNames(const CompilationUnit& u, const Backend& backend, DiagnosticBag& diags) {
+    struct Seen {
+        std::string module;
+        SourcePos pos;
+        bool user;
+    };
+    auto moduleLabel = [](const std::string& origin) {
+        if (origin.empty()) return std::string("the entry module");
+        if (ir::isPreludeOrigin(origin) || ir::isStdOrigin(origin)) return std::string("the std library");
+        return "module '" + origin + "'";
+    };
+    std::map<std::string, std::vector<Seen>> types, values; // source name -> its declarations
+    auto note = [](std::map<std::string, std::vector<Seen>>& table, const std::string& name, const std::string& origin,
+                   SourcePos pos) {
+        if (!name.empty()) table[declkey::strip(name)].push_back({origin, pos, declkey::isKey(name)});
+    };
+    for (const auto& d : u.records) note(types, d.name, d.originModule, d.namePos.line ? d.namePos : d.pos);
+    for (const auto& d : u.classes)
+        if (!d.isExtern) note(types, d.name, d.originModule, d.namePos.line ? d.namePos : d.pos);
+    for (const auto& d : u.interfaces) note(types, d.name, d.originModule, d.namePos.line ? d.namePos : d.pos);
+    for (const auto& d : u.enums) note(types, d.name, d.originModule, d.namePos.line ? d.namePos : d.pos);
+    for (const auto& d : u.unions) {
+        note(types, d.name, d.originModule, d.namePos.line ? d.namePos : d.pos);
+        for (const auto& c : d.cases) note(types, c.name, d.originModule, c.pos.line ? c.pos : d.pos);
+    }
+    for (const auto& d : u.values) note(values, d.name, d.originModule, d.namePos.line ? d.namePos : d.pos);
+    auto refuse = [&](const std::map<std::string, std::vector<Seen>>& table, const char* what, const char* shared) {
+        for (const auto& [name, seen] : table) {
+            if (seen.size() < 2) continue;
+            for (std::size_t i = 0; i < seen.size(); ++i) {
+                if (!seen[i].user) continue;
+                const Seen& other = seen[i == 0 ? 1 : 0];
+                diags.error(seen[i].pos, std::string(what) + " '" + name + "' is declared in " + moduleLabel(seen[i].module) +
+                                             " and in " + moduleLabel(other.module) + ": on target '" + backend.name() +
+                                             "' " + shared + ", so the two would collide; rename one");
+                break; // one diagnostic per name
+            }
+        }
+    };
+    refuse(types, "type", "every module's types share one namespace");
+    refuse(values, "module value", "every module's functions and values share one class");
+    std::map<std::string, std::vector<const FunctionDecl*>> fns;
+    for (const auto& f : u.functions)
+        if (f.actualTarget.empty() && !ir::isPreludeOrigin(f.originModule) && !ir::isStdOrigin(f.originModule))
+            fns[f.name].push_back(&f);
+    auto signature = [](const FunctionDecl& f) {
+        std::string s;
+        for (const auto& p : f.params) s += typeSpelling(p.type) + ",";
+        return s;
+    };
+    for (const auto& [name, set] : fns)
+        for (std::size_t i = 1; i < set.size(); ++i)
+            for (std::size_t j = 0; j < i; ++j)
+                if (set[i]->originModule != set[j]->originModule && signature(*set[i]) == signature(*set[j])) {
+                    diags.error(set[i]->namePos.line ? set[i]->namePos : set[i]->pos,
+                                "function '" + name + "' with these parameter types is declared in " +
+                                    moduleLabel(set[i]->originModule) + " and in " + moduleLabel(set[j]->originModule) +
+                                    ": on target '" + backend.name() + "' every module's functions share one class, so "
+                                    "the two would collide; rename one");
+                    j = i; // one diagnostic per declaration
+                }
+}
+
 // A reserved entry matches exactly, or as a prefix family when it ends in `*` (the lowering temps `__w*`).
 bool matchesReserved(const std::string& entry, const std::string& name) {
     if (!entry.empty() && entry.back() == '*') return name.rfind(entry.substr(0, entry.size() - 1), 0) == 0;
@@ -501,15 +587,20 @@ void checkReservedNames(const CompilationUnit& unit, const Backend& backend,
         if (auto it = backend.refusedClassNames().find(name); it != backend.refusedClassNames().end())
             diags.error(pos, "class name '" + name + "' is refused on target '" + backend.name() + "' — " + it->second +
                                  "; rename it or drop that target");
-    for (const auto& [name, pos] : nc.names) {
+    const std::vector<std::string> unbound = backend.unboundImports();
+    const bool casesBind = std::find(unbound.begin(), unbound.end(), "unionCase") == unbound.end();
+    for (const auto& [name, pos, kind] : nc.names) {
         for (const auto& r : backend.reservedIdentifiers())
             if (matchesReserved(r, name))
                 diags.error(pos, "identifier '" + name + "' is reserved by target '" + backend.name() +
                                      "' (its generated code uses it); rename it or drop that target");
-        for (const auto& g : backend.globalIdentifiers())
-            if (g == name)
-                diags.error(pos, "identifier '" + name + "' shadows a runtime global of target '" +
-                                     backend.name() + "'; rename it or drop that target");
+        // P43 #99 (D5): only a name that binds in a scope can shadow a runtime global.
+        const bool binds = kind == NameCollector::Kind::Binding || (kind == NameCollector::Kind::UnionCase && casesBind);
+        if (binds)
+            for (const auto& g : backend.globalIdentifiers())
+                if (g == name)
+                    diags.error(pos, "identifier '" + name + "' shadows a runtime global of target '" +
+                                         backend.name() + "'; rename it or drop that target");
         for (const auto& [tgt, fname] : forbidden)
             if ((tgt == "*" || tgt == backend.name()) && fname == name)
                 diags.error(pos, "identifier '" + name + "' is forbidden by pgconfig for target '" +
@@ -517,10 +608,16 @@ void checkReservedNames(const CompilationUnit& unit, const Backend& backend,
         if (optionReserved)
             for (const auto& [opt, value] : *optionReserved)
                 if (value == name)
-                    diags.error(pos, "identifier '" + name + "' is reserved by target '" + backend.name() +
-                                         "' (its option '" + opt + "' names generated code '" + value +
-                                         "'); rename it or set " + backend.name() + "." + opt + " to another name");
+                    // P43 D18: an entry without an option is a class the target generates for modules
+                    diags.error(pos, opt.empty()
+                                         ? "identifier '" + name + "' is the class target '" + backend.name() +
+                                               "' generates for a module's functions and values; rename it"
+                                         : "identifier '" + name + "' is reserved by target '" + backend.name() +
+                                               "' (its option '" + opt + "' names generated code '" + value +
+                                               "'); rename it or set " + backend.name() + "." + opt + " to another name");
     }
+    // (A `directory` target's namespaces are checked by the compiler, which knows each module's directory.)
+    if (backend.namespaceGranularity() == NamespaceGranularity::Closure) checkClosureNames(unit, backend, diags);
 }
 
 } // namespace mintplayer::polyglot

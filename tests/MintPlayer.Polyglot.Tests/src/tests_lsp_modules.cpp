@@ -314,11 +314,15 @@ void run_lsp_modules() {
     rejects("extension fn i32.dup(): i32 => 1\nextension fn i32.dup(): i32 => 2\nfn main() {}\n",
             "P12: duplicate extension is rejected");
     {
-        // A type defined in both the entry and an imported module collides (no silent merge).
+        // A type defined in the entry AND imported from another module collides (no silent merge). P43 D15: the error
+        // is that the entry sees two declarations of `R` — two modules that each declare `R` are fine by themselves.
         MapModuleResolver r({{"m", "record R(x: i32)\n"}});
         EmitResult res = compile("import { R } from \"m\"\nrecord R(y: i32)\nfn main() {}\n", findTarget("csharp"), &r);
         bool dup = false;
-        for (const auto& d : res.diagnostics) if (has(d.message, "duplicate type")) dup = true;
+        for (const auto& d : res.diagnostics)
+            if (has(d.message, "'R' is declared in this module, and it is imported from") &&
+                has(d.message, "a module may see only one declaration of a name"))
+                dup = true;
         check(!res.ok && dup, "P12: a cross-module type collision is rejected");
     }
 
@@ -374,7 +378,7 @@ void run_lsp_modules() {
             "fn main() { print(MyMath.twice(5))\n  print(MyMath.K) }\n";
         // twice(5) inlines to (5 * 2); the static const K inlines to 42 (passed to the print free function).
         EmitResult cs = compileStd(prog, findTarget("csharp"));
-        check(cs.ok && has(cs.code, "(5 * 2)") && has(cs.code, "PolyglotProgram.print(42)") && !has(cs.code, "class MyMath"),
+        check(cs.ok && has(cs.code, "(5 * 2)") && has(cs.code, "PolyglotStd.print(42)") && !has(cs.code, "class MyMath"),
               "P13: static method + static const bindings fire on an extern class (C#)");
         EmitResult ts = compileStd(prog, findTarget("typescript"));
         check(ts.ok && has(ts.code, "(5 * 2)") && !has(ts.code, "class MyMath"),

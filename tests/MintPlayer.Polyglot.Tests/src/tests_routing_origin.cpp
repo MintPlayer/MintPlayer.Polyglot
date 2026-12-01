@@ -252,11 +252,15 @@ void run_routing_origin() {
 
     // ---- P30 slice 8: cross-directory import specifiers (crossDirImports) ---------------------
     {
-        // The manifest flag round-trips: TS declares it, Python/C# don't (their module systems make
-        // cross-dir imports non-trivial — the closure rule stays for them).
-        check(findBackend("typescript")->crossDirImports() && !findBackend("python")->crossDirImports() &&
-                  !findBackend("csharp")->crossDirImports(),
-              "P30 s8: crossDirImports parses from the manifest (TS yes, Python/C# no)");
+        // The manifest flag round-trips: TS, Python and PHP declare it (P43 D13), C# links without imports.
+        check(findBackend("typescript")->crossDirImports() && findBackend("python")->crossDirImports() &&
+                  findBackend("php")->crossDirImports() && !findBackend("csharp")->crossDirImports(),
+              "P30 s8 / P43 D13: crossDirImports parses from the manifest (TS, Python, PHP yes; C# no)");
+        check(findBackend("typescript")->relativeImports().style == "esm" &&
+                  findBackend("python")->relativeImports().style == "dotted" &&
+                  findBackend("php")->relativeImports().style == "slash" &&
+                  findBackend("python")->packageMarker() == "__init__" && findBackend("typescript")->packageMarker().empty(),
+              "P43 D13: relativeImports.style and packageMarker parse from the manifests");
 
         // Flat (no router): the emitted specifier is byte-identical to the historical "./<name>".
         MapModuleResolver res({{"lib", "fn dbl(x: i32): i32 { return x * 2 }\n"}});
@@ -282,10 +286,34 @@ void run_routing_origin() {
         check(below.ok && has(below.code, "from \"./sub/lib\""),
               "P30 s8: a below-tree module gets a ./-prefixed specifier (never a bare package name)");
 
-        // A non-crossDirImports target ignores the router entirely (flag-gated, never half-applied).
+        // P43 D13: each target spells the same arithmetic in its `relativeImports.style` — Python package-relative
+        // ("dotted": one dot per level climbed plus one), PHP a plain relative path ("slash", after `__DIR__ . '/'`).
         EmitResult py = compile(src, findTarget("python"), &res, up);
-        check(py.ok && has(py.code, "from lib import") && !has(py.code, "../"),
-              "P30 s8: python ignores the router (bare basename, closure rule still guards it)");
+        check(py.ok && has(py.code, "from ..shared.geom.lib import") && !has(py.code, "../"),
+              "P43 D13: python climbs with a package-relative import");
+        EmitResult pyDown = compile(src, findTarget("python"), &res, down);
+        check(pyDown.ok && has(pyDown.code, "from .sub.lib import"), "P43 D13: python descends into a subpackage");
+        EmitResult phpUp = compile(src, findTarget("php"), &res, up);
+        EmitResult phpDown = compile(src, findTarget("php"), &res, down);
+        check(phpUp.ok && has(phpUp.code, "__DIR__ . '/../shared/geom/lib.php'") && phpDown.ok &&
+                  has(phpDown.code, "__DIR__ . '/sub/lib.php'"),
+              "P43 D13: php requires across folders relative to __DIR__");
+
+        // P43 D13 (S4): a name inside a dotted import must be an identifier of the target and no keyword — refused,
+        // naming the folder, never emitted as a syntax error.
+        for (const auto& [dir, why] : std::vector<std::pair<std::string, std::string>>{
+                 {"my-dir", "'my-dir' is not an identifier"}, {"lambda", "'lambda' is a reserved word"}}) {
+            LibConfig bad;
+            bad.moduleOutputDir = [d = dir](const std::string& origin) {
+                return origin.empty() ? std::string("C:/o") : "C:/o/" + d;
+            };
+            EmitResult r = compile(src, findTarget("python"), &res, bad);
+            bool named = false;
+            for (const auto& d : r.diagnostics) named = named || (has(d.message, why) && has(d.message, "rename the folder"));
+            check(!r.ok && named, "P43 D13: python refuses a dotted import through folder '" + dir + "'");
+            EmitResult ts = compile(src, findTarget("typescript"), &res, bad);
+            check(ts.ok, "P43 D13: typescript imports through folder '" + dir + "' (a path, not identifiers)");
+        }
 
         // The closure check permits a split for a crossDirImports target (allowSplit).
         namespace fs = std::filesystem;
@@ -307,6 +335,39 @@ void run_routing_origin() {
                                          proj, outs, err, /*allowSplit=*/true) &&
                   outs[0] == proj / "app/main.ts" && outs[1] == proj / "util.ts",
               "P30 s8: allowSplit routes a closure across directories (entry routed, module fallback)");
+
+        // P43 D13: a package-marker target (Python) — its shared directory (`out/`, the rules' common folder) is the
+        // top package, and every folder from each output up to it gets one `__init__.py`, listed once.
+        cli::PgConfig pyCfg;
+        pyCfg.found = true;
+        pyCfg.dir = proj;
+        pyCfg.include.push_back({"main.pg", {"python"}, "out/app/%(Filename)"});
+        pyCfg.include.push_back({"lib/*.pg", {"python"}, "out/lib/%(Filename)"});
+        std::vector<fs::path> markers;
+        const bool pyOk = cli::resolveClosureOutputs(pyCfg, false, proj / "main.pg", fake, "python", ".py", proj, outs,
+                                                     err, true, "__init__", &markers);
+        std::set<fs::path> got;
+        for (const auto& m : markers) got.insert(fs::absolute(m).lexically_normal());
+        const std::set<fs::path> want{proj / "out/__init__.py", proj / "out/app/__init__.py", proj / "out/lib/__init__.py"};
+        check(pyOk && markers.size() == 3 && got == want,
+              "P43 D13: one __init__.py in every folder from each output up to the shared directory (" + err + ")");
+
+        // ...an output above it is refused (a relative import cannot climb out of the top package)...
+        cli::PgConfig above = pyCfg;
+        above.sharedOutput = "out/app";
+        markers.clear();
+        check(!cli::resolveClosureOutputs(above, false, proj / "main.pg", fake, "python", ".py", proj, outs, err, true,
+                                          "__init__", &markers) &&
+                  has(err, "lies outside target 'python''s shared directory"),
+              "P43 D13: an output outside the package-marker target's shared directory is refused");
+
+        // ...and no source file may take the marker's own stem.
+        EmitResult initMod = fake;
+        initMod.modules[0] = {"__init__", "code", (proj / "lib/__init__.pg").string()};
+        check(!cli::resolveClosureOutputs(pyCfg, false, proj / "main.pg", initMod, "python", ".py", proj, outs, err, true,
+                                          "__init__", &markers) &&
+                  has(err, "package marker"),
+              "P43 D13: a module named like the package marker is refused");
     }
 
     // issue #33 — hex literals: real radix lexing + radix-aware suffix stripping. The trailing lowercase
@@ -366,35 +427,39 @@ void run_routing_origin() {
         check(!castStr.ok, "issue#34: (i32) on a string stays rejected (regression)");
     }
 
-    // issue #35 — PHP: module globals must be visible inside methods and property getters, not just free
-    // functions (ir::Method now carries globalRefs; the PHP MethodDecl emits the `global $…;` prologue).
+    // issue #35 — module values must be visible inside methods and property getters, not just free functions.
+    // P43 D18: a module's values are static members of its class (PHP `public static $TABLE;`, C# `internal static
+    // readonly`), read through the class from anywhere — no `global $x;` prologue, no `using static`.
     {
         auto phpOf = [&](const char* src) { return compileStd(src, findTarget("php")); };
         EmitResult method = phpOf("let TABLE: i32[] = [10, 20, 30]\n"
                                   "class Box {\n  fn lookup(i: i32): i32 => TABLE[i]\n}\nfn main() {}\n");
-        check(method.ok && has(method.code, "global $TABLE;"), "issue#35: PHP class method gets `global`");
+        check(method.ok && has(method.code, "MainModule::$TABLE[$i]") && has(method.code, "public static $TABLE;") &&
+                  !has(method.code, "global $"),
+              "issue#35 / D18: a PHP class method reads the module value through its class");
         EmitResult getter = phpOf("const LIMIT: i32 = 7\n"
                                   "record Vec(x: i32) {\n  let cap: i32 => LIMIT\n}\nfn main() {}\n");
-        check(getter.ok && has(getter.code, "global $LIMIT;"), "issue#35: PHP property getter gets `global`");
+        check(getter.ok && has(getter.code, "MainModule::$LIMIT") && !has(getter.code, "global $"),
+              "issue#35 / D18: a PHP property getter reads the module value through its class");
         EmitResult lambda = phpOf("let BASE: i32 = 5\n"
                                   "class Box {\n  fn all(): i32 {\n    let f = (x: i32) => x + BASE\n    return f(1)\n  }\n}\nfn main() {}\n");
-        check(lambda.ok && has(lambda.code, "global $BASE;"), "issue#35: closure inside a method reaches the global");
+        check(lambda.ok && has(lambda.code, "MainModule::$BASE") && !has(lambda.code, "global $") &&
+                  !has(lambda.code, "$GLOBALS"),
+              "issue#35 / D18: a closure inside a method reads the module value through its class");
         EmitResult shadow = phpOf("let TABLE: i32[] = [1]\n"
                                   "class Box {\n  fn own(TABLE: i32): i32 => TABLE\n}\nfn main() {}\n");
-        check(shadow.ok && !has(shadow.code, "global $TABLE;"), "issue#35: a shadowing param suppresses `global`");
+        check(shadow.ok && !has(shadow.code, "return MainModule::$TABLE"), "issue#35: a shadowing param wins");
         EmitResult freeFn = phpOf("let TABLE: i32[] = [10, 20]\nfn readIt(): i32 => TABLE[1]\nfn main() {}\n");
-        check(freeFn.ok && has(freeFn.code, "global $TABLE;"), "issue#35: free-function path unchanged (regression)");
-        // The C# leg (found by module_globals.pg): globals are fields of PolyglotProgram, so a member of
-        // ANOTHER type referencing one bare didn't compile. `using static PolyglotProgram;` (emitted only
-        // when globals exist) + `internal` fields make them reachable with correct shadowing semantics.
+        check(freeFn.ok && has(freeFn.code, "MainModule::$TABLE[1]") && has(freeFn.code, "MainModule::$TABLE = ") &&
+                  !has(freeFn.code, "global $"),
+              "issue#35 / D18: the module's own functions read it through the class too; its init follows the class");
+        // The C# leg (found by module_globals.pg): a member of ANOTHER type referencing a module value.
         EmitResult cs = compileStd("let TABLE: i32[] = [10, 20]\n"
                                    "class Box {\n  fn lookup(i: i32): i32 => TABLE[i]\n}\nfn main() {}\n",
                                    findTarget("csharp"));
-        check(cs.ok && has(cs.code, "using static PolyglotProgram;") && has(cs.code, "internal static readonly"),
-              "issue#35: C# type members reach module globals (using static + internal fields)");
-        EmitResult csNone = compileStd("fn main() {}\n", findTarget("csharp"));
-        check(csNone.ok && !has(csNone.code, "using static"),
-              "issue#35: no globals -> no using-static line (byte-gate)");
+        check(cs.ok && has(cs.code, "MainModule.TABLE[i]") && has(cs.code, "internal static readonly") &&
+                  !has(cs.code, "using static"),
+              "issue#35 / D18: C# type members read module values through the module's class");
     }
 
     // issue #36 — PHP List<T>/T[] are \ArrayObject (true reference semantics): construction boxes, and

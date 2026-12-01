@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -91,6 +92,10 @@ struct Var : Expr { // reference to a local or parameter
     // must see the value as it is then; a target whose closures capture by value at creation (PHP arrow fns)
     // reads it live through `node.liveModuleRead` (PHP `$GLOBALS['x']`). Elsewhere a plain name already is.
     bool liveModuleRead = false;
+    // P43 D18: a read of a MODULE value — the file of the module declaring it (`node.moduleClass` spells that
+    // module's class on a target with a module layout). 0 = a local or a parameter.
+    int declFile = 0;
+    std::string moduleClass; // stamped from declFile before emit (stampModuleClasses); empty = none
     Var(SourcePos p, Type t, std::string n) : Expr(ExprKind::Var, p, std::move(t)), name(std::move(n)) {}
 };
 struct This : Expr {
@@ -116,6 +121,9 @@ struct Unary : Expr {
     // P37 C (#62): the operand is a user type — method-form targets route `-`/`~` to its declared
     // neg/bnot operator (`T.neg(v)` on TS) instead of emitting a native unary.
     bool operandIsUserType = false;
+    // P43 D10 (#94): the type that declares the operator, when it is not the operand's own type — a bounded type
+    // parameter's class bound. Empty = the operand's type. Static-on-type dispatch names this owner.
+    std::string opOwner;
     Unary(SourcePos p, Type t, std::string o, ExprPtr e) : Expr(ExprKind::Unary, p, std::move(t)), op(std::move(o)), operand(std::move(e)) {}
 };
 struct Await : Expr { // `await e` — only inside an async fn; `type` is the unwrapped result (identity in v1)
@@ -130,6 +138,7 @@ struct Binary : Expr {
     // dispatch on targets without native operators).
     bool lhsIsRecord = false;
     bool lhsIsUserType = false;
+    std::string opOwner; // P43 D10: the operator's declaring type when not the lhs type (see Unary::opOwner)
     // Equality model (#49/#57): the lhs type is a union (structural `==` over its cases, like a record), and
     // the lhs type declares a user `operator fn eq` — which wins over the default structural/reference
     // equality on every target (TS/Py/PHP call `.eq(...)`; C# emits the user eq as `override Equals`).
@@ -196,9 +205,12 @@ struct Call : Expr { // resolved direct call; `isPrint` marks the `print` intrin
     std::string callee;        // source name — C# uses this (native overloading)
     std::string mangledCallee; // resolved overload's per-target name — TS uses this (== callee if unique)
     std::string linkCallee;    // P40 review r3 2(e): the resolved overload's link name (C#); empty = callee
-    std::string uniqueCallee;  // P40 review r4 #13: the resolved overload's unique name (PHP); empty = callee
     bool isPrint = false;
     bool isFree = false;       // a top-level free function (C# qualifies as `Program.callee`); not a local value
+    // P43 D18: a free call or reference — the file of the module declaring the callee; `node.moduleClass` spells
+    // that module's class on a target with a module layout. 0 = none.
+    int declFile = 0;
+    std::string moduleClass; // stamped from declFile before emit (stampModuleClasses); empty = none
     // P40 review r4 item 20: a REFERENCE to the function as a value (`apply(five)`), not a call — no args; rules
     // read `node.isRef` (C#/TS/Python print the resolved name, PHP the first-class callable `five(...)`).
     bool isRef = false;
@@ -220,6 +232,14 @@ struct MethodCall : Expr { // `object.method(args)` — or a static call `Type.m
     // another extension or by a top-level function, value or type — on a target where an extension is a free
     // function in the module scope (TS/Python/PHP) both would be one name. Empty = `method`.
     std::string freeName;
+    // P43 D18: the extension's name as a member of its module class on a target whose extension methods overload by
+    // receiver (C#, `node.memberName`): renamed like `freeName` only when a value, type or function shares the name.
+    // Empty = `method`.
+    std::string memberName;
+    // P43 D18: an extension call — the file of the module declaring the extension; `node.moduleClass` spells that
+    // module's class on a target with a module layout (C# calls it statically through it). 0 = none.
+    int declFile = 0;
+    std::string moduleClass; // stamped from declFile before emit (stampModuleClasses); empty = none
     MethodCall(SourcePos p, Type t, ExprPtr o, std::string m)
         : Expr(ExprKind::MethodCall, p, std::move(t)), object(std::move(o)), method(std::move(m)) {}
 };
@@ -337,7 +357,8 @@ struct MatchArm {
 struct Match : Expr {
     ExprPtr scrutinee;
     std::vector<MatchArm> arms;
-    // Precomputed in lowering (P19): some arm is an unguarded wildcard/binding. Sema guarantees
+    // Precomputed in lowering (P19): some arm is an unguarded wildcard/binding, or (P43) unguarded `true` and `false`
+    // arms cover a bool, which C# also sees as exhaustive (its `_ => throw` would be CS8510). Sema guarantees
     // exhaustiveness, but C# can't prove it for enums — without a catch-all, the C# rule appends an
     // unreachable `_ => throw` default so the switch expression compiles without CS8524.
     bool hasCatchAll = false;
@@ -374,6 +395,10 @@ struct Let : Stmt {
     // type from the annotation (bare union cases, list literals), so comparing declared-vs-initializer
     // types can no longer tell that the annotation added information — this flag preserves the fact.
     bool declExplicit = false;
+    // P43 D4: an `if x is T name` binding hoisted directly above its `if` (lowerIfCond). Polyglot scopes `name` to
+    // that `if`, but every target declares it in the enclosing block, so the scope legalizer treats it as an
+    // escaping binder (renamed when the enclosing block also declares the name, or when it shadows a live one).
+    bool scopedToNext = false;
     // `let (a, b) = t` destructuring targets (empty = an ordinary single-name let). Emitted via the
     // per-target TupleLet rule: C# `var (a,b)=`, TS `const [a,b]=`, Python `a, b =`, PHP `[$a,$b]=` (#39b).
     std::vector<std::string> tupleNames;
@@ -508,6 +533,7 @@ struct Param {
 struct GenericParam {
     std::string name;
     std::vector<Type> bounds; // `T: A & B` — C# `where T : A, B`, TS `<T extends A & B>`
+    bool classMarker = false; // P43 D9 `T: class` — spelled by the manifest's `generics.classMarker` (C# `class`)
 };
 
 // A lambda / closure: `(params) => expr` or `=> { block }`. Both targets emit a native arrow function;
@@ -563,8 +589,8 @@ struct Function {
     int tempsUsed = 0; // P41 D1/D2: this body's lowering-temp count (see the BODY NODES comment above Module)
     std::string name;
     std::string mangledName; // per-target emitted name (TS); == name unless overloaded. C# uses `name`.
-    std::string linkName;    // P40 review r3 2(e): the name in a one-scope link with overloading (C#); see FunctionDecl
-    std::string uniqueName;  // P40 review r4 #13: the name in a one-scope link without overloading (PHP)
+    std::string memberName;  // P43 D18: an extension's member name where it overloads by receiver (see MethodCall)
+    std::string linkName;    // P40 review r3 2(e): the name in a module class with native overloading (C#); see FunctionDecl
     std::vector<GenericParam> generics;
     std::vector<Param> params;
     Type returnType;
@@ -752,6 +778,12 @@ struct ExternType {
 // `* as ns` import `isNamespace` is set and `ns` holds the alias; a bare `import "x"` has all three empty.
 struct ModuleImport {
     std::string path;
+    // P43 D13: `path` split into the part naming the folder and the module's own name — Python spells a bare or
+    // namespace import `from <package> import <module>` (`from ..io import reader`), since `import ..io.reader` is not
+    // Python. (`path` == `package` + separator + `module`; for a slash/esm style `package` is the folder part.)
+    std::string package;
+    std::string module;
+    std::string canon; // P43 D16 (slice 14): the imported module's canonical path (a std module's name) — compiler-side
     std::string names;
     std::string allNames; // P40 B3: a bare `import "./mod"` — every name the module emits, joined (else empty)
     // Review r7: the names of `names`/`allNames` that are TYPES ONLY on this target (manifest `typeOnlyImports`),
@@ -822,6 +854,21 @@ struct Module {
     // IO-free). When set, an origin path is emitted RELATIVE to it, so committed origin-info output is
     // identical across checkouts. Empty, or a path on a different root (another drive), = absolute.
     std::string originBaseDir;
+    // P43 D18 (a target with a `moduleLayout`, else all empty): this file's namespace, spelled with the target's
+    // separator ("" = the global namespace), and the class its module-level functions and values live in, as a
+    // declaration key (`ColorModule` keyed with the module's file id — finishEmit qualifies or strips it).
+    // `moduleClassByFile` names every module's class the same way, by file id, for the calls and reads that reach
+    // into another module; the prelude-origin declarations map to the manifest's `preludeClass` ("" = free).
+    std::string moduleNamespace;
+    std::string moduleClass;
+    std::map<int, std::string> moduleClassByFile;
+    // P43 D18: a file outside the root namespace — the std types (root namespace, D12) by their qualified name
+    // (`Root<sep>BinaryReader`), for a target whose unqualified class names never reach an enclosing namespace
+    // (PHP: `use Root\BinaryReader;`). A std type is never keyed, so finishEmit cannot qualify it.
+    std::vector<std::string> stdTypeImports;
+    // P43 D18: this file is a std module's own file (`std.io`), whose class two separately built projects may both
+    // emit into one namespace — so a target guards its declaration like it guards the prelude's functions.
+    bool moduleIsStd = false;
 };
 
 // A stable, deterministic textual dump of the typed IR (for inspection and the P4 gate).
@@ -849,5 +896,16 @@ inline const char* const kDeclOrderKinds[] = {"enum", "interface", "union", "rec
 // within their group. `functionIndices` is the target-filtered function view (an `actual` for another target
 // is not emitted).
 std::vector<DeclRef> declarationOrder(const Module& m, const std::vector<std::size_t>& functionIndices);
+
+// P43 D4: the one generic child walk of the IR. `expr` sees every direct child expression of a node in source order
+// (a match arm's pattern literals, guard and body; a `with`'s overrides and its rebuilt constructor arguments; a
+// lambda's expression body), and `body` every direct child statement list (an `if`'s branches, a loop's body, a
+// lambda's block, each catch's body). Binders — a `let`'s name, a loop binding, a `use` or `catch` variable, a
+// pattern binding, a parameter — are a node's data, not its children: a scope-aware pass handles the nodes that
+// introduce them itself and calls this for every other node, so a new IR node is added here and nowhere else.
+using ExprVisit = std::function<void(ExprPtr&)>;
+using BodyVisit = std::function<void(std::vector<StmtPtr>&)>;
+void forEachChild(Expr& e, const ExprVisit& expr, const BodyVisit& body);
+void forEachChild(Stmt& s, const ExprVisit& expr, const BodyVisit& body);
 
 } // namespace mintplayer::polyglot::ir

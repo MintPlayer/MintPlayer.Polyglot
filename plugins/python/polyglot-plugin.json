@@ -1,6 +1,7 @@
 {
   "schema": 2,
   "name": "python",
+  "crossDirImports": true,
   "preludePerFile": true,
   "originMapping": {
     "style": "sourceMapV3",
@@ -148,6 +149,16 @@
       }
     },
     "expressionOnlyLambdas": true,
+    "localScoping": "function",
+    "namespaceGranularity": "file",
+    "relativeImports": {
+      "style": "dotted",
+      "identifierCharacters": "unicodeXid",
+      "reserved": ["False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def",
+                   "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is",
+                   "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"]
+    },
+    "packageMarker": "__init__",
     "unboundImports": ["union", "unionCase"],
     "nativeCoalesceAssign": false,
     "assignmentOrder": "valueFirst",
@@ -1407,10 +1418,10 @@
                     },
                     {
                       "tmpl": [
-                        "import ",
-                        {
-                          "get": "item.path"
-                        },
+                        "from ",
+                        { "get": "item.package" },
+                        " import ",
+                        { "get": "item.module" },
                         " as ",
                         {
                           "get": "item.ns"
@@ -1447,12 +1458,7 @@
                   ]
                 ],
                 "else": {
-                  "tmpl": [
-                    "import ",
-                    {
-                      "get": "item.path"
-                    }
-                  ]
+                  "tmpl": ["from ", { "get": "item.package" }, " import ", { "get": "item.module" }]
                 }
               }
             }

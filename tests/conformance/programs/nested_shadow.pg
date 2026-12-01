@@ -1,0 +1,141 @@
+// P43 #96 (D4): Polyglot scopes lexically, on every target. C# forbids a local in a nested scope from reusing a name
+// declared anywhere in an enclosing scope of the same method, earlier (a true shadow) or later (#96: an `if` `let`
+// followed by an outer `let`) — CS0136 — so it renames the nested binder (`x__cs0`). Python and PHP scope locals per
+// function, so a true shadow (`trueShadow`) overwrote the outer `x` and returned 20; they rename it (`x__sh0`). Every
+// binder kind is here: a nested `let`, a `while` body's `let`, a loop binding, a `use` and a `catch` variable, a match
+// arm's pattern variable and an `is` binding. A lambda's own locals are a fresh declaration space (C# 8), so they keep
+// their names. A `use` variable and an `is` binding escape on EVERY target — each is emitted in the enclosing block
+// while Polyglot scopes it to one statement — so two sibling `use s` blocks (`scoped`: a TS redeclaration) and an
+// `is` binding that shadows a live `d` read after its `if` (`named`: it used to read the test's binding) are renamed
+// on TS too.
+import "std.io"
+
+class Scope {
+  let id: i32
+  constructor(id: i32) {
+    this.id = id
+  }
+  fn dispose() {
+    print(this.id + 100)
+  }
+}
+
+open class Animal {
+}
+class Dog : Animal {
+  let name: string
+  constructor(name: string) {
+    super()
+    this.name = name
+  }
+}
+
+union Shape {
+  Circle(r: i32)
+  Square(s: i32)
+}
+
+fn laterLet(c: bool): i32 {
+  if c {
+    let x = 1
+    print(x)
+  }
+  let x = 2
+  return x
+}
+
+fn trueShadow(): i32 {
+  let x = 10
+  if x > 5 {
+    let x = 20
+    print(x)
+  }
+  return x
+}
+
+fn loops(): i32 {
+  var total = 0
+  var i = 0
+  while i < 2 {
+    let k = (i + 1) * 10
+    total = total + k
+    i = i + 1
+  }
+  for k in 0..3 {
+    total = total + k
+  }
+  let k = 100
+  return total + k
+}
+
+fn caught(): string {
+  try {
+    let e = "inner"
+    print(e)
+    throw Error("boom")
+  } catch (e: Error) {
+    print(e.message)
+  }
+  let e = "after"
+  return e
+}
+
+fn scoped(): i32 {
+  use s = Scope(1) {
+    print(s.id)
+  }
+  use s = Scope(2) {
+    print(s.id)
+  }
+  let s = 5
+  return s
+}
+
+fn lambdas(): i32 {
+  let f: (i32) => i32 = (n: i32) => {
+    let m = n + 1
+    return m
+  }
+  let m = f(1)
+  return m
+}
+
+fn matched(sh: Shape): i32 {
+  let r = match sh {
+    Circle(r) => r * 2,
+    Square(s) => s,
+  }
+  return r
+}
+
+fn named(a: Animal, deep: bool): string {
+  var out = ""
+  if deep {
+    if a is Dog d {
+      out = d.name
+    }
+  }
+  let d = "-"
+  if deep {
+    if a is Dog d {
+      out = out + d.name
+    }
+    out = out + d
+  }
+  if a is Dog d {
+    out = out + d.name
+  }
+  return out + d
+}
+
+fn main() {
+  print(laterLet(true))
+  print(trueShadow())
+  print(loops())
+  print(caught())
+  print(scoped())
+  print(lambdas())
+  print(matched(Circle(4)))
+  print(matched(Square(3)))
+  print(named(Dog("rex"), true))
+}

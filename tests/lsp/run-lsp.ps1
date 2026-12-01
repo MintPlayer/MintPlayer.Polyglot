@@ -12,6 +12,8 @@
 #   didChange (fixed)     -> a follow-up publishDiagnostics with 0 diagnostics (Full-sync re-analysis)
 #   hover  @ a symbol     -> a non-null markdown result naming the symbol
 #   definition @ a use    -> a Location pointing back at the declaration
+#   edit + request        -> the edit's diagnostics come before the reply (P43 D17: flush before a model read)
+#   edit an imported file -> its open importer is re-analyzed from the unsaved buffer (P43 #86)
 #   shutdown / exit       -> the process exits cleanly, promptly
 #
 # Every read is bounded (no test may hang): a per-read deadline plus a total wall-clock budget; a
@@ -86,13 +88,39 @@ function Read-Message($stream, [int]$timeoutMs) {
     return ($json | ConvertFrom-Json)
 }
 
-# Read messages until $predicate matches one (returned), or the session budget runs out ($null).
-function Read-Until($stream, [scriptblock]$predicate) {
+# Every message Read-Until sees, summarized (the last 30), so a failed wait can show what did arrive.
+$script:seen = [System.Collections.Generic.List[string]]::new()
+function Note-Seen($m) {
+    $s = "{0:N1}s " -f ($sessionSw.ElapsedMilliseconds / 1000.0)
+    if ($null -ne $m.method) {
+        $s += $m.method
+        if ($m.method -eq "textDocument/publishDiagnostics") {
+            $d = @($m.params.diagnostics)
+            $s += " " + $m.params.uri + " (" + $d.Count + ")"
+            if ($d.Count -gt 0) { $s += " " + $d[0].message }
+        }
+    } else {
+        $s += "reply id=" + $m.id
+    }
+    $script:seen.Add($s)
+    if ($script:seen.Count -gt 30) { $script:seen.RemoveAt(0) }
+}
+function Show-Seen([string]$why) {
+    Write-Host "       ($why; the last messages received:)"
+    foreach ($s in $script:seen) { Write-Host "         $s" }
+}
+
+# Read messages until $predicate matches one (returned), or the session budget — or $limitMs, when given — runs
+# out ($null).
+function Read-Until($stream, [scriptblock]$predicate, [int]$limitMs = 0) {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($true) {
         $rem = RemainingMs
+        if ($limitMs -gt 0) { $rem = [math]::Min($rem, $limitMs - [int]$sw.ElapsedMilliseconds) }
         if ($rem -le 0) { return $null }
         $msg = Read-Message $stream $rem
         if ($null -eq $msg) { return $null }
+        Note-Seen $msg
         if (& $predicate $msg) { return $msg }
     }
 }
@@ -219,6 +247,93 @@ try {
         $editCount = $edits.Count
         Assert ($editCount -ge 2) "rename edits both the declaration and the use ($editCount edits)"
         Assert (($edits | ForEach-Object { $_.newText }) -contains "plus") "rename carries the new name"
+    }
+
+    # --- P43 slice 13 (D17): a request right after an edit is answered from the edited text --------------
+    # The edit is debounced (200 ms of quiet), but a request that reads the model flushes it first, so the edit's
+    # diagnostics are published before the reply — whether the debounce fired first or the flush did.
+    Send-Message $stdin @{
+        jsonrpc = "2.0"; method = "textDocument/didChange"
+        params = @{ textDocument = @{ uri = $uri; version = 3 }; contentChanges = @(@{ text = $errSrc }) }
+    }
+    Send-Message $stdin @{
+        jsonrpc = "2.0"; id = 6; method = "textDocument/hover"
+        params = @{ textDocument = @{ uri = $uri }; position = @{ line = 4; character = 9 } }
+    }
+    $script:sawEditDiag = $false
+    $hov2 = Read-Until $stdout { param($m)
+        if ($m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $uri -and
+            @($m.params.diagnostics).Count -ge 1) { $script:sawEditDiag = $true }
+        $m.id -eq 6 }
+    Assert ($null -ne $hov2) "a request right after an edit is answered"
+    Assert $script:sawEditDiag "the edit is analyzed before that request is answered (its diagnostics come first)"
+    Send-Message $stdin @{
+        jsonrpc = "2.0"; method = "textDocument/didChange"
+        params = @{ textDocument = @{ uri = $uri; version = 4 }; contentChanges = @(@{ text = $okSrc }) }
+    }
+    $clean = Read-Until $stdout { param($m)
+        $m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $uri -and @($m.params.diagnostics).Count -eq 0 }
+    Assert ($null -ne $clean) "a debounced edit is analyzed once the client is quiet"
+
+    # --- P43 slice 13 (#86): an edit re-analyzes the open documents that import the edited one -----------
+    # app.pg imports base() from lib.pg; renaming it in lib's unsaved buffer must re-check app (the importer).
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("pg-lsp-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    try {
+        $libSrc = 'fn base(): i32 => 1' + $nl
+        $appSrc = 'import { print } from "std.io"' + $nl + 'import { base } from "./lib"' + $nl +
+                  'fn main() {' + $nl + '  print(base())' + $nl + '}' + $nl
+        Set-Content -Path (Join-Path $tmp "lib.pg") -Value $libSrc -NoNewline
+        Set-Content -Path (Join-Path $tmp "app.pg") -Value $appSrc -NoNewline
+        # UriKind.Absolute: PowerShell's [Uri] cast parses a Unix path ('/tmp/…') as a RELATIVE uri, whose
+        # .AbsoluteUri throws — and PowerShell turns a getter's exception into $null, so the server got an empty uri.
+        $libUri = [System.Uri]::new((Join-Path $tmp "lib.pg"), [System.UriKind]::Absolute).AbsoluteUri
+        $appUri = [System.Uri]::new((Join-Path $tmp "app.pg"), [System.UriKind]::Absolute).AbsoluteUri
+        if (-not $libUri.StartsWith("file:") -or -not $appUri.StartsWith("file:")) { throw "bad file uris: '$libUri' '$appUri'" }
+        Send-Message $stdin @{
+            jsonrpc = "2.0"; method = "textDocument/didOpen"
+            params = @{ textDocument = @{ uri = $appUri; languageId = "polyglot"; version = 1; text = $appSrc } }
+        }
+        $appDiag = Read-Until $stdout { param($m) $m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $appUri } 4000
+        Assert ($null -ne $appDiag -and @($appDiag.params.diagnostics).Count -eq 0) "the importer analyzes clean"
+        if ($null -eq $appDiag -or @($appDiag.params.diagnostics).Count -ne 0) {
+            Show-Seen "expected a clean publish for $appUri"
+            # Is the server still answering? A reply here means it skipped the publish rather than stalled.
+            Send-Message $stdin @{
+                jsonrpc = "2.0"; id = 7; method = "textDocument/documentSymbol"; params = @{ textDocument = @{ uri = $appUri } }
+            }
+            $probe = Read-Until $stdout { param($m) $m.id -eq 7 } 3000
+            Write-Host ("       (probe: documentSymbol on the importer " + $(if ($null -ne $probe) { "was answered" } else { "got no reply in 3 s" }) + ")")
+        }
+        Send-Message $stdin @{
+            jsonrpc = "2.0"; method = "textDocument/didOpen"
+            params = @{ textDocument = @{ uri = $libUri; languageId = "polyglot"; version = 1; text = $libSrc } }
+        }
+        $libDiag = Read-Until $stdout { param($m) $m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $libUri } 4000
+        Assert ($null -ne $libDiag) "the imported module analyzes on open"
+        Send-Message $stdin @{
+            jsonrpc = "2.0"; method = "textDocument/didChange"
+            params = @{ textDocument = @{ uri = $libUri; version = 2 }; contentChanges = @(@{ text = ($libSrc -replace 'base', 'base2') }) }
+        }
+        $broken = Read-Until $stdout { param($m)
+            $m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $appUri -and @($m.params.diagnostics).Count -ge 1 } 4000
+        Assert ($null -ne $broken) "editing the imported module's unsaved buffer re-analyzes its importer"
+        if ($null -eq $broken) { Show-Seen "expected a publish with diagnostics for $appUri" }
+        Send-Message $stdin @{
+            jsonrpc = "2.0"; method = "textDocument/didChange"
+            params = @{ textDocument = @{ uri = $libUri; version = 3 }; contentChanges = @(@{ text = $libSrc }) }
+        }
+        $fixed = Read-Until $stdout { param($m)
+            $m.method -eq "textDocument/publishDiagnostics" -and $m.params.uri -eq $appUri -and @($m.params.diagnostics).Count -eq 0 } 4000
+        Assert ($null -ne $fixed) "restoring the imported module clears the importer's diagnostics"
+        Send-Message $stdin @{
+            jsonrpc = "2.0"; method = "textDocument/didClose"; params = @{ textDocument = @{ uri = $libUri } }
+        }
+        Send-Message $stdin @{
+            jsonrpc = "2.0"; method = "textDocument/didClose"; params = @{ textDocument = @{ uri = $appUri } }
+        }
+    } finally {
+        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
 
     # --- shutdown / exit: clean, prompt process termination -------------------------------------------

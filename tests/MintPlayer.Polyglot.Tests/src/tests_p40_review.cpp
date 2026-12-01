@@ -95,7 +95,7 @@ void run_p40_review() {
                 emitsR5(vf, "python", {"__c"}, {"xs[j] = inc()"}, "Python snapshots a rebindable index (item 23)");
                 emitsR5(vf, "csharp", {"xs[j] = inc();"}, {"__c"}, "C# keeps the plain assignment (item 23)");
                 emitsR5("import \"std.collections\"\nfn g(): i32 => 1\nfn f(xs: List<i32>, i: i32) {\n  xs[i] = g()\n}\n",
-                        "php", {"$xs[$i] = g();"}, {"$__c"}, "PHP leaves a stable index in place (item 23)");
+                        "php", {"$xs[$i] = MainModule::g();"}, {"$__c"}, "PHP leaves a stable index in place (item 23)");
                 // Part 2.
                 refusesR5("class P {\n  var name: string? = null\n  fn g(): string {\n    if this.name != null {\n"
                           "      return s(this.name)\n    }\n    return \"\"\n  }\n}\nfn s(x: string): string => x\n",
@@ -105,8 +105,8 @@ void run_p40_review() {
                           "a contravariant function value converts");
                 refusesR5("fn feed(f: (i32) => i32): i32 => f(1)\nfn g(): i32 {\n  let h: (i64) => i32 = (a: i64) => 1\n"
                           "  return feed(h)\n}\n", "function types must match exactly", "scalar parameters stay exact");
-                emitsR5("let later: i32 = 5\nfn mk(): () => i32 => () => later * 2\n", "php", {"$GLOBALS['later']"}, {},
-                        "PHP reads a module value live inside a lambda");
+                emitsR5("let later: i32 = 5\nfn mk(): () => i32 => () => later * 2\n", "php", {"MainModule::$later * 2"},
+                        {"$GLOBALS"}, "PHP reads a module value live inside a lambda (through its class, P43 D18)");
                 refusesR5("fn f(): i32 {\n  let cb: () => unit = null\n  return 0\n}\n", "declare the slot '(() => unit)?'",
                           "a nullable function slot hint is parenthesized");
                 // #4: a class a module value reaches is defined before the value.
@@ -137,7 +137,7 @@ void run_p40_review() {
                       "r5: a class nothing derives from may call its own override in its constructor (#6)");
                 // #7: C# assigns a subclass's non-literal field initializers after the base call.
                 emitsR5("fn n(): i32 => 1\nopen class A {\n  var a: i32 = n()\n}\nclass B : A {\n  var b: i32 = n()\n  var c: i32 = 3\n}\n",
-                        "csharp", {"public int b;", "public int c = 3;", "this.b = PolyglotProgram.n();"}, {},
+                        "csharp", {"public int b;", "public int c = 3;", "this.b = MainModule.n();"}, {},
                         "C# defers a subclass's non-literal field initializer into its constructor (#7)");
                 // #8, #10
                 refusesR5("open class A {\n  constructor(v: i32) {\n  }\n}\nclass B : A {\n  constructor(n: i32) {\n"
@@ -331,7 +331,7 @@ void run_p40_review() {
                 EmitResult bt = compile(prog, findTarget("typescript"), &res);
                 const bool tsOk = bt.ok && has(bt.code, "import { twice } from \"./ext\";") && has(bt.code, "twice(4)");
                 EmitResult bp = compile(prog, findTarget("python"), &res);
-                const bool pyOk = bp.ok && has(bp.code, "from ext import *");
+                const bool pyOk = bp.ok && has(bp.code, "from .ext import *");
                 check(tsOk, "P40 s8: a bare import of an extension-only module imports its names on TS (was TS2304)");
                 check(pyOk, "P40 s8: a bare import of an extension-only module star-imports on Python (was NameError)");
             }
@@ -367,7 +367,7 @@ void run_p40_review() {
                               has(t.code, "import { Tone } from \"./tones\";"),
                           "r6 #6: TS imports the types a filled-in default names (its own module's and a third module's)");
                     EmitResult p = compile(prog, findTarget("python"), &res);
-                    check(p.ok && has(p.code, "from paint import P, Color") && has(p.code, "from tones import Tone"),
+                    check(p.ok && has(p.code, "from .paint import P, Color") && has(p.code, "from .tones import Tone"),
                           "r6 #6: Python imports the types a filled-in default names");
                     // a name already imported is not imported twice; an explicitly passed field needs no import
                     const std::string both = "import { P, Color } from \"./paint\"\nfn main() {\n  let p = P(1, Color.Red)\n}\n";
@@ -478,8 +478,16 @@ void run_p40_review() {
                 emitsR6("extension fn i32.twice(): i32 => this * 2\nlet twice = 7\nfn f(): i32 => 3.twice() + twice\n",
                         "typescript", {"function twice$i32(", "twice$i32(3)", "let twice"}, {"function twice("},
                         "an extension named like a module value becomes twice$i32 on TS");
+                // P43 D18: on C# the extension and the value are members of one module class, where a field and a method
+                // may not share a name (CS0102) — renamed there too; extensions that differ only in their receiver
+                // overload, so they keep the plain name.
                 emitsR6("extension fn i32.twice(): i32 => this * 2\nlet twice = 7\nfn f(): i32 => 3.twice() + twice\n",
-                        "csharp", {"twice(this int self)", "3.twice()"}, {"twice__i32"}, "C# keeps the extension method's name");
+                        "csharp", {"twice__i32(this int self)", "MainModule.twice__i32(3)", "MainModule.twice"},
+                        {"twice(this"}, "C# renames an extension a module value shares its name with");
+                emitsR6("extension fn i32.twice(): i32 => this * 2\nextension fn string.twice(): string => this + this\n"
+                        "fn f(): string => \"a\".twice()\nfn g(): i32 => 3.twice()\n",
+                        "csharp", {"twice(this int self)", "twice(this string self)", "MainModule.twice(3)"},
+                        {"twice__"}, "C# overloads extensions that differ only in their receiver");
                 emitsR6("extension fn i32.twice(): i32 => this * 2\nfn f(): i32 => 3.twice()\n", "typescript",
                         {"function twice(", "twice(3)"}, {"$i32"}, "a lone extension keeps its plain name");
                 // Part 2 — TS: a `null` initializer is widened to the declared type (tsc narrows `let x: T | null = null`).
@@ -517,7 +525,7 @@ void run_p40_review() {
                 emitsR6("fn g(): string {\n  let f = () => \"x\"\n  return f() + \"|\" + \"z\"\n}\n", "php", {"$f() . \"|\" . \"z\""}, {},
                         "PHP concatenates a typed lambda local's result");
                 emitsR6("fn f(): string => \"top\"\nfn k(): string {\n  let f = () => \"loc\"\n  return f()\n}\n", "csharp",
-                        {"return f();"}, {"PolyglotProgram.f()"}, "a local lambda shadowing a function is called through its value");
+                        {"return f();"}, {"MainModule.f()"}, "a local lambda shadowing a function is called through its value");
                 // Part 2 — C#: a generic T? compared with null is a presence test (no `(T?)` switch arms: CS8506).
                 emitsR6("fn has<T>(a: T?): bool => a != null\n", "csharp", {"=> true", "=> false"}, {"(T?)"},
                         "a generic T? null test matches on the case");

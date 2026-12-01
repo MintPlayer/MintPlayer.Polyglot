@@ -263,4 +263,25 @@ void clearParseCache() {
     c.misses = 0;
 }
 
+bool evictParseCache(const std::string& key) {
+    Cache& c = cache();
+    std::lock_guard<std::mutex> lock(c.mu);
+    return c.entries.erase(key) != 0;
+}
+
+std::size_t pruneParseCache(const std::unordered_set<std::string>& live) {
+    Cache& c = cache();
+    std::lock_guard<std::mutex> lock(c.mu);
+    std::size_t dropped = 0;
+    for (auto it = c.entries.begin(); it != c.entries.end();) {
+        if (live.count(it->first)) {
+            ++it;
+        } else {
+            it = c.entries.erase(it);
+            ++dropped;
+        }
+    }
+    return dropped;
+}
+
 } // namespace mintplayer::polyglot

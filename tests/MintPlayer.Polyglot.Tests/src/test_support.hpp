@@ -202,3 +202,4 @@ void run_p42_super();         // P42 (issue #83) slice 5: super.m() / super.p / 
 void run_p42_sequences();     // P42 (issue #83) slice 6: std.sequences, Set/Queue, extension specialization
 void run_p42_i53();           // P42 (issue #83) slice 7: i53, the checked integer type; u64 constants above 2^63
 void run_p42_scale();         // P42 (issue #83) slice 8: one read per module, the parse cache, the emit-skip
+void run_p43();               // P43 (issues #85, #86, #89–#99): the spikes and the batch's pins

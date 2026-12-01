@@ -1,0 +1,9 @@
+Python 3.13.3
+Q1 both packages in one process: rc=0: util-a std-a reader(util-a,std-a) || util-b std-b reader(util-b,std-b)
+Q2 python -m out_a.main: rc=0: util-a std-a reader(util-a,std-a)
+Q3 python out_a/main.py (run as a file): rc=1: ImportError: attempted relative import with no known parent package
+Q4 python -m out_a.io.reader (an entry deep in the tree, '..' imports): rc=0: reader(util-a,std-a)
+Q5 '...util' from out_a/io climbs above the top package: rc=1: ImportError: attempted relative import beyond top-level package
+Q6 the package vendored as vendor.renamed: rc=0: util-a std-a reader(util-a,std-a)
+Q7 two packages both named 'out' (p1 first on sys.path): rc=0: util-a std-a reader(util-a,std-a)
+Q8 python -m out-py.main (non-identifier directory): rc=0: util-a std-a reader(util-a,std-a)

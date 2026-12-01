@@ -53,6 +53,15 @@ An expression continues onto the next line after a token that cannot end it (a b
 The lexer is trivia-bearing (it keeps comments and spacing) so backends can reproduce author intent in
 the output.
 
+**Keywords** (P43 D6, #92): `fn let var const class record interface enum union extension import constructor
+operator expect actual extern abstract open override sealed static private async await if else while do for in
+return break continue yield match use try catch finally throw when with this super true false null`. A keyword is
+a valid name **wherever a name is the only possible meaning**: after `.` (`file.open()`, `x.in`) and as the name
+of a member, field or enum case (`fn open()`, `var in: i32`, `enum Mode { open, closed }`). Everywhere a name is
+bound — a parameter, a local, a top-level declaration — it stays reserved (*'actual' is a reserved word*). Each
+target escapes a keyword-named member its own way (C# `@in`, Python `in_`). `from` and `as` are contextual and never
+reserved (§11).
+
 ---
 
 ## 3. Primitive types
@@ -80,7 +89,10 @@ a wider slot (assignment, call argument, return, mixed-width arithmetic) is conv
 with an `i32 a`; P40 review r6: TS held a number where a bigint was declared), where a narrowing value equally
 needs its cast (`i64` into `i32?`). **Everything else needs an explicit cast**:
 narrowing (`(i32)big`), lossy widening (`(f64)someI64` — loses precision past 2⁵³), and sign changes
-(`(u32)signed`). A cast never fails silently and never miscompiles; it truncates toward zero (float→int)
+(`(u32)signed`). `(prim)` before any expression is a cast (`(i32)-x`); `(Name)` is one when a name, a literal,
+`this`, `super`, `~` or `await` follows on the same line (`(Color)n`) or another cast does (`(Color)(i32)x`) — so
+`(f)(x)` stays a call and `(x) is Foo` a test (P43 D6). A narrow integer cast applies to the whole
+operand on every target (C# `(short)(c ? 1 : 0)`, P43 D2). A cast never fails silently and never miscompiles; it truncates toward zero (float→int)
 and wraps (narrowing) exactly as .NET does, mirrored on the JS side (`BigInt`/`Number`/`Math.trunc`/masking).
 Converting `string`↔number is **not** a cast — text parsing can fail (and C# can't cast `string`→`int`),
 so it is a fallible **static method on the type**: `i32.parse(s)` / `f64.parse(s)` (throwing an `Error`) and
@@ -552,7 +564,39 @@ compile-time-only — erased from the emitted C#/TS, which already type-check nu
 Bounds are enforced on **generic types as well as functions** — on every spelled type
 (`let b: NumBox<string>` is refused for `class NumBox<T: INumber>`), on explicit construction type
 arguments, and on inferred ones (`NumBox("x")`). An interface/class bound needs that type or a subtype
-(nominal, by name); a type parameter forwarded from an enclosing generic is not judged.
+(nominal, by name); a type parameter forwarded from an enclosing generic is not judged against a nominal bound.
+
+**Reference type parameters** (P43 D9, #93). A type parameter is a *reference type parameter* when every
+argument it can take is a reference type: a bound is a record, a class (abstract or not) or a union, or its
+bound list carries the **`class` marker** — `T: class`, `T: class & IEntry` (`class` is one of the
+`&`-joined items, in any position). Its `T?` is then a **native nullable**, not an `Option<T>`: C# `where T :
+Named` / `where T : class, IEntry` make `T?` a nullable reference, TS writes `T | null`, Python and PHP hold
+`None`/`null`. So `fn get(name: string): T? => this.byName.get(name)` inside `class Registry<T: Named>` returns
+the `Map` binding's null as is, and `Registry<Layer>.get` is a `Layer?`. A parameter typed `T?` binds `T` to the
+argument's non-null form (`orElse(maybeLayer, layer)` infers `T = Layer`). Every other type parameter
+(unbounded, or bounded only by interfaces — C# lets a struct implement an interface, and `(T)null` is then
+CS0037) keeps the `Option<T>` form. The rules: a value type (a numeric scalar, `bool`, `char`, an enum, a
+tuple) cannot instantiate a `class`-marked `T`, nor can a forwarded type parameter that is not itself a
+reference type parameter (C# CS0452); a **nullable** argument is refused for any reference type parameter
+(`Registry<Layer?>` would make `T?` both "absent" and "a stored null"); and `class` beside a class/record/union
+bound is refused as redundant (C# CS0450), as is `class` with `INumber` or `IMapKey`. The marker is spelled by
+the manifest's `generics.classMarker` (C# `class`, first among the constraints) and erased elsewhere.
+
+**A bounded type parameter offers its bounds' members** (P43 D10, #94). Inside the generic body a value `x: T`
+reads the fields and computed properties, calls the methods and extensions, and indexes with the indexer
+(`operator fn get`) of the bound that declares them: `entry.name.toUpper()` with `T: Named` reads `Named.name`, a
+`string`, so the `std.strings` binding applies. Its user operators are those of its **class** bound (a class,
+record or union — C# resolves a constrained `T`'s operators on its effective base class), and TS calls them on
+that class (`Money.plus(a, b)`). The value stays a `T`; only each use's result takes the member's type, so
+`a + b` with `T: Money` is a `Money`, and a compound `t += u` into a `T` slot is refused (the `Money` result does
+not fit it). The lookup follows C#'s rules: the class bound is searched first and wins over an interface that
+declares the same member (`T: Base & IB`); two interface bounds that reach **different** declarations of a member
+make its use ambiguous even when the signatures agree (C# CS0121) — one declaration reached through both (`IB :
+IA`) is fine. A member, indexer or operator on an unbounded `T`, or one that no bound declares, is an error (it
+used to be emitted verbatim). A `T` converts to its bound or anything the bound derives from (`T: Layer` into a
+`Named` slot) and to no other concrete type. `&` is commutative: the class bound is moved first in every bound
+list (C# wants `where T : Base, IB`), and a type parameter takes at most one class, record or union bound (C#
+CS0406).
 
 **Members of a generic type are typed through the receiver** (P40 slice 7): `Cell<string>.first(): V`
 is a `string`, `Box<i32>.value` an `i32`, `Box<i32>.set(v: T)` takes an `i32`, and a member inherited
@@ -560,8 +604,9 @@ through `class D<U> : B<List<U>>` sees `B`'s parameter as `List<…>`. A constru
 infers them from the constructor arguments (`Cell(3)` is `Cell<i32>`, and every target spells it). A
 user class's `T?` member reads as `Option<i32>` (the representation its body uses, exactly like a generic
 function's `T?` result); an **`extern class`**'s `V?` member is a *native* nullable once `V` is concrete
-(`int?` on C#), and is refused while `V` is still a type parameter (a binding's native null has no
-faithful form there, §3.C).
+(`int?` on C#), and is refused while `V` is still a type parameter that may be a value type (a binding's
+native null has no faithful form there, §3.C) — a reference type parameter (above, P43 D9) reads it as its own
+native `V?`.
 
 **The `T?`-representation boundary** (P40). Those are two distinct types with one meaning: `Option<X>` (a
 user generic's `T?` at a concrete use site) and the native `X?` (a concrete type's nullable). The checker
@@ -603,6 +648,15 @@ union Shape {
 
 `match` over a `union` is **exhaustiveness-checked at compile time** (P3) — a missing case is an error, not
 a fall-through.
+
+**Cases bare or qualified (P43 #95, D7).** A case is written bare (`Circle(r)`, `Empty`) or qualified by its union
+(`Shape.Circle(r)`, `Shape.Empty`), in expressions and in `match` arms alike; an enum's arm may be qualified too
+(`Direction.North =>`). **Importing a union makes its cases visible** (`import { Shape } from "./shapes"` is enough
+to build and match `Circle`); a case can also be imported by its own name. A case that two unions this module sees
+share (two modules may each declare a `Circle`, §11) is an error where it is written bare, naming the qualified
+forms to choose from; the qualified form always works. An arm must name a case of the matched value's own union
+(or enum): `Icon.Circle(r)` against a `Shape` is an error, as is a bare `Circle(r)` that is not one of its cases.
+An import that names only cases emits no target import line where cases have no binding (TS, Python).
 
 **An enum is `i32` underneath** (P42 D22, C#'s model; every target stores it as a plain integer):
 
@@ -648,8 +702,11 @@ print(d?.nick ?? "not a dog")
 
 Emission: C# `is`/declaration-pattern + `as`; TS/PHP `instanceof` guards (never a bare TS `as` assertion —
 that has no runtime check); Python `isinstance`. The `if`-binding form lowers to a hoisted
-`let name = x as T` + `name != null`, so the emitted binding **outlives the branch** — redeclaring the
-name later in the same block is refused. Refused: tests on unions/cases, enums, scalars, extern/std types,
+`let name = x as T` + `name != null`, so the emitted binding **outlives the branch**; the name is still
+scoped to the `if` in Polyglot. The scope legalizer (P43 D4) renames that binding on every target when the block
+declares the name again or when it shadows a live binding (which may be read after the `if`), so both are
+allowed — as for a `use` variable, emitted as `<decl> = init; try { … } finally { … }` in the enclosing block.
+Refused: tests on unions/cases, enums, scalars, extern/std types,
 type parameters (generics are emitted generically — no runtime test can exist), generic instantiations
 (type args erase on TS/Python), and provably-unrelated types. Interface tests gate per-target
 (`interfaces:runtimeIdentity`, §10.1 #38).
@@ -688,7 +745,9 @@ extern attribute JsonProp(name: string) {
 
 - **Tier 2 is fully inside §9 faithfulness**: every `Meta` query resolves **at transpile time** and lowers
   to inline constants — no metadata file, no table, no reflection, identical on all four targets, and an
-  attached-but-unqueried attribute emits **zero** runtime output. No capability is involved (the compiler
+  attached-but-unqueried attribute emits **zero** runtime output — "queried" meaning by any root of the build: a
+  multi-file build compiles its roots together (P43 D14(c)), and a module two roots share is one file, so it carries
+  the records any of them queries. No capability is involved (the compiler
   both writes and reads the data), so it works on every target unconditionally. Queries are exact-type,
   definition-site lookups yielding a fresh value per evaluation — no inherited-attribute walk. Attribute
   types cannot be constructed directly. `Meta.member<T, A>("m")` on a member that `T` **inherits** (declared by a
@@ -877,10 +936,18 @@ differently:
   finite number (`-1e400`, an overflowing product, an `f32` product beyond single precision such as `3.0e38f * 10.0f`)
   is refused — no target can spell it as a constant. A call or
   any other expression is refused — C# and PHP accept only constants there, and Python evaluates a default once.
-- **Integer literal range** — an unsuffixed integer literal (optionally negated) is an `i32` unless it flows into
-  a 64-bit slot; one outside the range of the ≤32-bit integer slot it flows into, or of `i32` when it initializes
-  an un-annotated local, is refused (`let v: i32 = 2147483648` — C# typed it `uint`). Suffix it (`2147483648i64`).
-  The i64 minimum `-9223372036854775808` is a valid i64 literal on every target (PHP spells it `PHP_INT_MIN`).
+- **Integer literals take their context's type** (P43 D1) — an unsuffixed integer literal (optionally negated) takes
+  the integer type of the slot it flows into when its value fits (`let x: i16 = 5`, `fn f(): u8 => 255`, `h ?? 0`
+  on an `i64?` is the i64 `0`), and is an `i32` where nothing types it. The context also includes the other arms
+  of an `if`/`match`, the left side of a native `??` (the fallback converts to its type, so `small ?? big` with a
+  wider `big` needs a cast) and the sibling elements of a list literal: in `if c { 256 } else { color }` with an
+  `i16` color the `256` is an `i16`. Numeric arms of different widths widen losslessly to one type (`i16` with
+  `i32` is `i32`, `i32` with `u32` is `i64`); two with no lossless common type (`i64` with `u64`) are an error. A
+  slot the value flows into still converts each arm on its own. A suffixed literal (`5i32`) keeps its type.
+- **Integer literal range** — a literal outside the range of the integer slot it flows into (nullable or not), or
+  of `i32` when it initializes an un-annotated local, is refused (`let v: i32 = 2147483648` — C# typed it
+  `uint`). Suffix it (`2147483648i64`). The i64 minimum `-9223372036854775808` is a valid i64 literal on every
+  target (PHP spells it `PHP_INT_MIN`).
 - **Warnings-as-errors shapes** — a constant `if`/`while` condition (`if true`, `while 1 == 1`, and any condition
   built only from literals, operators and casts that C# folds: `if 1 + 1 == 3`, `if "a" == "a"`; `while true`
   itself is the infinite loop), a self-assignment `x = x`, `== null` on a non-nullable number, bool, char or
@@ -1513,7 +1580,7 @@ These clarify or bound features surfaced by the wave-2 coverage sweep (issues #3
   and matches a nullable parameter of its own type exactly, so `show(m)` with `m: string?` picks `show(string?)`,
   and a non-null argument still prefers `show(string)`.
 - **Namespace and renaming imports** are refused (#39e) — `import * as ns` and `{ a as b }`; import members
-  by their own name (`import { a, b } from "…"`). Modules merge into one flat namespace.
+  by their own name (`import { a, b } from "…"`). Names are module-scoped (§11, P43 D15).
 - **An unresolvable member on a concrete/primitive receiver** is refused, not emitted verbatim (#56a) —
   usually a missing `import`.
 
@@ -1550,7 +1617,10 @@ binding kind that collides: on PHP a builtin **function** name is suffixed only 
 `intdiv_pg`; a method or field `intdiv` keeps its name), and a builtin **class** name only where a type name is
 spelled (`class Directory`/`Generator`/`TypeError` → `Directory_`, also in `new`, `::` and type positions; a field
 `directory` or `error` keeps its name). A TS runtime global the output cannot qualify everywhere (`Math`, `Number`,
-`String`, `BigInt`, `Array`, `JSON`, `Promise`, `console`, `globalThis`) is refused as a user name. On TS a **class
+`String`, `BigInt`, `Array`, `JSON`, `Promise`, `console`, `globalThis`) is refused as a user name — as a name the
+output **binds** (a declaration, parameter or local, P43 D5): a field or member `Math` is reached through its
+object and never shadows the global, and a union case counts only on a target that binds its name (Python and PHP;
+not TS, which constructs cases inline). Each refused case is reported at its own position. On TS a **class
 or record** named `Object` is refused too (manifest `identifiers.classNames`): it is TS2725 under `--module
 nodenext` (P40 review r6) — an enum, field or local of that name is fine, and `Symbol` is allowed. A unit check
 scans every manifest's templates and prelude for unqualified runtime references the lists do not cover — calls,
@@ -1561,7 +1631,8 @@ list covers the ones the output calls and the common names — a user function n
 still a PHP fatal (rename it). On C#, a user `_` is respelled `__u` (`identifiers.renames`):
 the output writes a dropped value as the discard `_ = …`, which a variable named `_` would capture. A user type
 may not reuse a **core type** name (`Error`, `Iterable`, `Array`, `Option`, `INumber`): std code relies on them
-(*'Error' redeclares the std core type 'Error'*). A respelled name is part of that target's public surface —
+(*'Error' redeclares the std core type 'Error'*) — in any module, since every module sees the core types (P43 D16,
+R3; before P43 only the entry was checked). A respelled name is part of that target's public surface —
 pick another name for an exported API.
 
 **Resolution** (PRD §4.5, PLAN P12): `std.*` resolves from the compiler's embedded registry; other
@@ -1574,11 +1645,38 @@ lists. A module's own imports do not leak to the modules importing it — `std.s
 `std.collections` for `split`'s `List<string>`, yet a caller that names `List` imports `std.collections`
 itself (using the returned list without naming its type needs no import). The `lib` prelude
 (`pgconfig.json` / `--lib`) is visible everywhere, and `std.core` (`Error`, `Option`, `Iterable`, …) always
-is. A name used without the import that makes it visible is a compile error naming the import to add. The
-merged closure still shares one namespace, so two modules of one closure may not declare the same name
-(a collision is an error, never a silent pick) — per-module namespaces are a later step. That includes the std
-modules other std modules link: `std.io` links `std.binary` (its `readBytes` returns `Bytes`), so a program that
-imports std.io cannot declare its own `Bytes`, `BinaryReader` or `BinaryWriter`. A bare import emits
+is. A name used without the import that makes it visible is a compile error naming the import to add.
+Several import statements from one module **merge** (P43 D8, #98): `import { a } from "./m"` and `import { b } from
+"./m"` see both names, every statement's names are validated, and the output imports the module once.
+
+**Module-scoped names (P43 D15, issue #86).** Types, union cases and module values belong to their module: two
+modules may each declare `Shape`, and each module's references mean the declaration that module sees. **A module
+may see only one declaration of a name** — its own, an imported one, or a `std.core` / `lib` name every module
+sees — so declaring a name the module also imports, importing one name from two modules, or using a name that two
+whole-module imports both bring is a compile error, reported at that declaration, import or use (a collision is
+an error, never a silent pick). A local still shadows a module value of its name. Functions stay overload sets: a
+call considers the overloads its module sees, and two functions of one signature conflict only in a module that
+sees both. Extensions likewise: two modules may each declare `i32.twice`, a call binds the one its module sees,
+and the two are a duplicate only in a module that sees both. A std module that another std module links is not seen by a user module that does not import it
+(`std.io` links `std.binary`), so it does not take its names away from the program. Whether a target can print two
+declarations of one name is a target fact (manifest `namespaceGranularity`): every TypeScript and Python file is
+its own namespace, so each `Shape` lands in its module's file, and a file that would have to print two of them
+under one name (it declares one and imports another) is refused.
+
+**C# and PHP: directory = namespace, file = class (P43 D18, D12).** A module's types go into the namespace of its
+source folder: the target-wide root namespace (the `namespace` option) followed by the folders from the pgconfig's
+directory down, each PascalCased (`shapes/round/disk.pg` → `Root.Shapes.Round`; PHP `Root\Shapes\Round`). Its
+functions and module values go into a static class per module named after the file, `<Stem>Module`
+(`disk.pg` → `DiskModule`; a dotted stem joins its parts, `app.helpers.pg` → `AppHelpersModule`); PHP makes it a
+`final class` with static members, and a module value's initializer runs as a statement after the class. A call,
+a module-value read or (C#) an extension call into another module names that class, qualified with the namespace
+when it differs (`global::Root.Shapes.DiskModule.area(d)`); an extension is still declared with `this`, so host code
+writes `d.scale(2)`. A name that starts with a digit gets a leading `_` (`3d` → `_3d`, `03_intro.pg` →
+`_03IntroModule`); a non-ASCII name is kept when the target's identifier rule allows it (manifest
+`moduleLayout.identifierCharacters`: C#'s Unicode categories, PHP's bytes) and refused otherwise. Two user types of
+one name in **one folder**, or a root-folder type named like a std type, are refused, naming both modules (PHP
+compares case-folded); in different folders they are distinct. The core and std declarations live in the root
+namespace, in the `PolyglotStd` class on C#. A bare import emits
 real target imports for every name (TS `import { … }`, Python `from x import *`), so an extension-only module
 links. A target's imports are completed from what each file's **lowered** code references, not only from its
 source imports (P40 review r6): a record or extension default filled in at a call site in another module names the
@@ -1587,12 +1685,20 @@ imported there too. A name with **no runtime binding** on a target is never impo
 r7; manifest `typeOnlyImports` / `unboundImports`): TS imports a union or interface with `import type { … }`
 and drops a union case's name (cases are constructed inline), Python drops a union's and its cases' names
 (tagged dicts) but imports an interface (an ABC); C# and PHP import no names. Importing one used to fail at run
-time (Python `ImportError`, Node "does not provide an export named"). Renaming (`as`) and namespace (`* as ns`) imports are refused (PRD §3.B, #39e). `expect`/`actual` (target-gated capabilities) and `extern` (the FFI hatch) are implemented as
+time (Python `ImportError`, Node "does not provide an export named"). On a target whose every file is one namespace
+(TS, Python), an imported function or extension name that another binding of the file shares — its own overload, or
+the same name from a second module — is imported under an alias in the OUTPUT (`import { twice as twice$m2 }`,
+Python `twice__m2`) and the file's calls name the alias (P43 D16, R2: the importer resolves the clash, so the
+imported module's text never depends on who imports it). Renaming (`as`) and namespace (`* as ns`) imports in the
+SOURCE are refused (PRD §3.B, #39e). `expect`/`actual` (target-gated capabilities) and `extern` (the FFI hatch) are implemented as
 of P7.
 
 **Std module files (P42 D21).** On a target where every emitted file carries its own prelude (TypeScript,
 Python, PHP; manifest `preludePerFile`), each std module except `std.core` that has emitted declarations is
-written once, as its own file beside the entry, named `__polyglot_std_<module>` with the module's dots turned
+written once per target per build, as its own file in the target's **shared directory** (P43 D11): `sharedOutput`
+in pgconfig.json when set, else the common folder of that target's `include` output templates (each up to its
+first placeholder other than `%(TargetLanguage)`), else the folder the outputs fall back to. The C# shared prelude
+`__polyglot_prelude.cs` goes there too. Each file is named `__polyglot_std_<module>` with the module's dots turned
 into `_` (`std.io` → `__polyglot_std_io.ts`, `std.strings` → `__polyglot_std_strings.py`). Every file that
 uses one of its declarations imports it like a user module. A module with only extern bindings (`std.math`) has
 no file; `std.collections` has one since P42 slice 6 (its `Set` and `Queue` are `.pg` classes). A module linked
@@ -1606,6 +1712,16 @@ a name. Module basenames must also differ in more than letter case (`Util.pg` an
 closure). Roots that write into one output directory share its std files, so they must agree on the
 closure-scoped target options that shape them (the PHP namespace). A disagreement is a build error, not a
 silent overwrite.
+
+**Files in other folders (P43 D13).** TypeScript, Python and PHP import across output folders with a relative path
+in the target's spelling (manifest `relativeImports`): TS `./x`, `../a/x`; PHP `require_once __DIR__ . '/../a/x.php'`;
+Python package-relative, `from .x import f`, `from ..a.x import f`. **Python output is a
+package**: the shared directory is the top package, every folder from an output up to it holds an `__init__.py`
+(two header lines, nothing else; one the user wrote is left alone), and an entry runs as a module from the folder
+above it — `python -m gen.main`, not `python gen/main.py`. Every output must lie at or below the shared directory (a
+relative import cannot climb above the top package), no source file may be named `__init__`, and each folder and
+file name inside an import must be a Python identifier and no keyword (`from .my-dir.x import f` would not parse).
+A build that breaks one of these rules is refused, naming the file or folder.
 
 Platform/SDK/environment APIs (`window`, `System.Windows.Forms`, …) are **not** in the core language at
 all: the core is a pure translator + a declarative emit engine, and all such APIs — plus the **target

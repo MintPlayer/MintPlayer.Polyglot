@@ -1,0 +1,5 @@
+// P43 D1: numeric arms widen losslessly to one type; an i64 and a u64 have none, so the join is refused.
+fn pick(c: bool, a: i64, b: u64): bool {
+  let m = if c { a } else { b }
+  return m == m
+}

@@ -1,0 +1,16 @@
+import "std.io"
+import { first } from "./a"
+import "./b"
+import { Kind } from "./a"
+import { second, first } from "./a"
+import { twice } from "./b"
+
+// P43 #98: several import statements from one module all count. A name listed only in a later statement
+// (`Kind`, `second`) used to be reported as "not imported"; the target output now has one import per module.
+fn describe(k: Kind): string => if k == Kind.One { "one" } else { "two" }
+
+fn main() {
+  print(describe(first()))
+  print(describe(second()))
+  print(twice(21))
+}

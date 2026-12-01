@@ -92,7 +92,9 @@
     <ClInclude Include="include\mintplayer\polyglot\sourcemap.hpp" />
     <ClInclude Include="include\mintplayer\polyglot\reachability.hpp" />
     <ClInclude Include="include\mintplayer\polyglot\parse_cache.hpp" />
+    <ClInclude Include="include\mintplayer\polyglot\declkey.hpp" />
     <ClInclude Include="include\mintplayer\polyglot\unicode.hpp" />
+    <ClInclude Include="include\mintplayer\polyglot\unicode_ident.hpp" />
     <ClInclude Include="include\mintplayer\polyglot\flow.hpp" />
     <ClInclude Include="include\mintplayer\polyglot\std_generated.hpp" />
   </ItemGroup>

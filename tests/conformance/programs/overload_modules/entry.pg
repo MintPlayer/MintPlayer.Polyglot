@@ -1,8 +1,8 @@
 // P40 review r3 2(e) + part 2: overloads across modules.
-//  * C# links every module's free functions into one PolyglotProgram class, so `ai`'s never-imported
-//    `show(n: i32)` joined the entry's `show<T>` in C#'s native overload set and won `show(5)` there (TS called
-//    the generic). A name declared by two modules now takes its signature link name on C# (and PHP, whose
-//    functions are global too), so each module sees only its own.
+//  * C# linked every module's free functions into one class, so `ai`'s never-imported `show(n: i32)` joined the
+//    entry's `show<T>` in C#'s native overload set and won `show(5)` there (TS called the generic). P43 D18 gives
+//    every module a class of its own on C# and PHP (`EntryModule`, `AiModule`), and a call names its class, so
+//    each module sees only its own.
 //  * Names mangle per DECLARING module: `ai` has one `check`, so it exports `check` whatever other modules
 //    declare (a library's exported name used to change when an unrelated module added a same-named function).
 //  * A named import of an overloaded function names every overload's exported name (`import { pick }` used

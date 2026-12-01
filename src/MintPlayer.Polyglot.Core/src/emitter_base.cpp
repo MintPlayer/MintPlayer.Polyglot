@@ -1,4 +1,5 @@
 #include "mintplayer/polyglot/emitter_base.hpp"
+#include "mintplayer/polyglot/declkey.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -74,6 +75,9 @@ std::string superClassOf(const ir::Expr* e) {
 
 std::string IrExprCtx::get(const std::string& path) const {
     if (path == "node.type") return e_.type.name;
+    // P43 D2: `node.type` is the base name, so a rule that casts on it (`wrap`) must not cast a value that may be
+    // null — C#'s `(short)(x ?? y)` with a `short?` y throws when y is null.
+    if (path == "node.typeNullable") return e_.type.nullable ? "true" : "false";
     if (path == "node.op") {
         if (e_.kind == ir::ExprKind::Binary) return static_cast<const ir::Binary&>(e_).op;
         if (e_.kind == ir::ExprKind::Unary)  return static_cast<const ir::Unary&>(e_).op;
@@ -82,6 +86,12 @@ std::string IrExprCtx::get(const std::string& path) const {
     if (path == "node.name" && e_.kind == ir::ExprKind::Var)    return static_cast<const ir::Var&>(e_).name;
     if (path == "node.liveModuleRead" && e_.kind == ir::ExprKind::Var) // r5 (part 2)
         return static_cast<const ir::Var&>(e_).liveModuleRead ? "true" : "false";
+    if (path == "node.moduleClass") { // P43 D18: the declaring module's class (a module layout only), a key
+        if (e_.kind == ir::ExprKind::Var) return static_cast<const ir::Var&>(e_).moduleClass;
+        if (e_.kind == ir::ExprKind::Call) return static_cast<const ir::Call&>(e_).moduleClass;
+        if (e_.kind == ir::ExprKind::MethodCall) return static_cast<const ir::MethodCall&>(e_).moduleClass;
+        return "";
+    }
     if (path == "node.code" && e_.kind == ir::ExprKind::Extern) return static_cast<const ir::Extern&>(e_).code;
     if (e_.kind == ir::ExprKind::Binary) { // module facts precomputed in lowering (P19)
         const auto& b = static_cast<const ir::Binary&>(e_);
@@ -89,7 +99,8 @@ std::string IrExprCtx::get(const std::string& path) const {
         if (path == "node.lhsIsUserType") return b.lhsIsUserType ? "true" : "false";
         if (path == "node.lhsIsUnion")    return b.lhsIsUnion ? "true" : "false";     // #57
         if (path == "node.lhsHasUserEq")  return b.lhsHasUserEq ? "true" : "false";   // #49
-        if (path == "node.lhsTypeName" && b.lhs) return b.lhs->type.name; // P37 C5: static-on-type dispatch
+        if (path == "node.lhsTypeName" && b.lhs) // P37 C5: static-on-type dispatch (P43 D10: on the bound for a T)
+            return b.opOwner.empty() ? b.lhs->type.name : b.opOwner;
         // P37 M3: the rhs is the null literal — Python must emit an IDENTITY test (`is None`): its
         // runtime `==` would still dispatch the user/record __eq__, which derefs the null operand.
         if (path == "node.rhsIsNull" && b.rhs)
@@ -98,7 +109,7 @@ std::string IrExprCtx::get(const std::string& path) const {
     if (e_.kind == ir::ExprKind::Unary) { // P37 C (#62): user neg/bnot routing on method-form targets
         const auto& u = static_cast<const ir::Unary&>(e_);
         if (path == "node.operandIsUserType") return u.operandIsUserType ? "true" : "false";
-        if (path == "node.operandTypeName" && u.operand) return u.operand->type.name;
+        if (path == "node.operandTypeName" && u.operand) return u.opOwner.empty() ? u.operand->type.name : u.opOwner;
         // P40 review r4 (part 2): `-9223372036854775808` — the i64 minimum, whose magnitude has no positive i64. A
         // target that parses `-N` as the negation of a literal N (PHP: N is a float) spells it its own way.
         if (path == "node.negatesInt64Min") {
@@ -195,9 +206,15 @@ std::string IrExprCtx::get(const std::string& path) const {
         if (path == "node.isRef")         return c.isRef ? "true" : "false";
         if (path == "node.args.count")    return std::to_string(c.args.size());
         if (path == "node.linkCallee")    return c.linkCallee.empty() || c.linkCallee == c.callee ? std::string() : c.linkCallee; // P40 r3 2(e)
-        if (path == "node.uniqueCallee") return !c.uniqueCallee.empty() ? c.uniqueCallee : c.mangledCallee; // P40 r4 #13
         if (path == "node.hasCalleeExpr") return c.calleeExpr ? "true" : "";
         if (path == "node.calleeKind")    return c.calleeExpr ? exprKindName(c.calleeExpr->kind) : "";
+        // P43 D18: the callee is a module value read through its module class (PHP `(MainModule::$f)(5)` — unparenthesized,
+        // `MainModule::$f(5)` calls the static METHOD named by a local `$f`).
+        if (path == "node.calleeIsClassMember")
+            return c.calleeExpr && c.calleeExpr->kind == ir::ExprKind::Var &&
+                           !static_cast<const ir::Var&>(*c.calleeExpr).moduleClass.empty()
+                       ? "true"
+                       : "";
     }
     if (e_.kind == ir::ExprKind::Member) {
         const auto& m = static_cast<const ir::Member&>(e_);
@@ -215,6 +232,7 @@ std::string IrExprCtx::get(const std::string& path) const {
         if (path == "node.method")      return mc.method;
         // P40 review r6: an extension called as a free function, by its emitted name (ir::MethodCall::freeName)
         if (path == "node.freeName")    return mc.freeName.empty() ? mc.method : mc.freeName;
+        if (path == "node.memberName")  return mc.memberName.empty() ? mc.method : mc.memberName; // P43 D18
         if (path == "node.staticType")  return mc.staticType;
         if (path == "node.isExtension") return mc.isExtension ? "true" : "false";
         if (path == "node.args.count")  return std::to_string(mc.args.size());
@@ -668,7 +686,11 @@ bool boundTemplateIsAtomic(const BackendSpec& spec, const ir::Bound& b) {
 // The same lexical rule over any emitted text: `x`, `a.b(c)`, `(double)x`, `\strlen($x)` are primary; `-y`,
 // `a + b`, `new Foo()` are not (P40 review r4 #10 decides a cast operand's parentheses on its printed text).
 bool textIsPrimary(const std::string& t) {
-    auto isIdent = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$' || c == '\\'; };
+    // P43 D15: a declaration key's bytes (\x01 <digits> \xFF, declkey.hpp) are part of the name they ride on.
+    auto isIdent = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$' || c == '\\' || c == declkey::kOpen ||
+               c == declkey::kClose;
+    };
     if (t.empty()) return false;
     int depth = 0;
     for (std::size_t i = 0; i < t.size(); ++i) {
@@ -910,6 +932,10 @@ std::string DeclHooks::generics(const std::vector<ir::GenericParam>& gs) const {
         out += gs[i].name;
         if (s.genericsStyle == "inlineBounds") {
             bool first = true;
+            if (gs[i].classMarker && !s.genericsClassMarker.empty()) { // P43 D9: the marker leads
+                out += s.genericsBoundsIntro + s.genericsClassMarker;
+                first = false;
+            }
             for (const auto& b : gs[i].bounds) {
                 if (s.genericsErase.count(b.name)) continue; // compile-time-only marker (INumber)
                 out += first ? s.genericsBoundsIntro : s.genericsBoundsSep;
@@ -927,6 +953,10 @@ std::string DeclHooks::where(const std::vector<ir::GenericParam>& gs) const {
     std::string out;
     for (const auto& g : gs) {
         bool first = true;
+        if (g.classMarker && !s.genericsClassMarker.empty()) { // P43 D9: C# wants `class` before any other constraint
+            out += " where " + g.name + s.genericsBoundsIntro + s.genericsClassMarker;
+            first = false;
+        }
         for (const auto& b : g.bounds) {
             if (s.genericsErase.count(b.name)) continue; // compile-time-only marker (INumber)
             out += first ? " where " + g.name + s.genericsBoundsIntro : s.genericsBoundsSep;
@@ -1443,9 +1473,8 @@ std::string FnDeclCtx::get(const std::string& path) const {
     if (path == "decl.name")        return f_.name;
     if (path == "decl.mangledName") return f_.mangledName;
     if (path == "decl.linkName") return f_.linkName.empty() || f_.linkName == f_.name ? std::string() : f_.linkName; // P40 r3 2(e)
-    if (path == "decl.uniqueName") // a one-scope target WITHOUT native overloading (PHP): unique across the closure
-        return !f_.uniqueName.empty() ? f_.uniqueName : (f_.mangledName.empty() ? f_.name : f_.mangledName);
     if (path == "decl.emitName")    return f_.mangledName.empty() ? f_.name : f_.mangledName;
+    if (path == "decl.memberName")  return f_.memberName.empty() ? f_.name : f_.memberName; // P43 D18
     // A std/core/lib prelude function (originModule "<prelude>"), emitted into EVERY module. On a target
     // with one global function namespace (PHP), that redeclares it across `require`d files — the plugin
     // guards such a fn (e.g. `function_exists`). Inert for namespaced targets (C#/TS/Python) that don't read it.
@@ -1540,7 +1569,8 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
     if (path == "module.records.count")    return std::to_string(m_.records.size());
     if (path == "module.classes.count")    return std::to_string(m_.classes.size());
     if (path == "module.allLowercaseTypeNames.count") { // review r5 (part 2): C# CS8981 under warnings-as-errors
-        auto lower = [](const std::string& n) {
+        auto lower = [](const std::string& keyed) {
+            const std::string n = declkey::strip(keyed); // P43 D15: the printed name decides
             if (n.empty()) return false;
             for (char ch : n) if (ch < 'a' || ch > 'z') return false;
             return true;
@@ -1582,6 +1612,37 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
         return out;
     }
     if (path == "module.linked")           return m_.linked ? "true" : "false";
+    // P43 D18: a module-layout target puts this module's functions, extensions and values in its class and the
+    // prelude-origin ones in the prelude class — each block is opened only when it has members.
+    if (path == "module.userFunctions.count" || path == "module.preludeFunctions.count") {
+        const bool prelude = path == "module.preludeFunctions.count";
+        std::size_t n = 0;
+        for (std::size_t i : fns_) n += ir::isPreludeOrigin(m_.functions[i].originModule) == prelude;
+        return std::to_string(n);
+    }
+    if (path == "module.userExtensions.count" || path == "module.preludeExtensions.count") {
+        const bool prelude = path == "module.preludeExtensions.count";
+        std::size_t n = 0;
+        for (const auto& x : m_.extensions) n += ir::isPreludeOrigin(x.originModule) == prelude;
+        return std::to_string(n);
+    }
+    if (path == "module.userGlobals.count" || path == "module.preludeGlobals.count") {
+        const bool prelude = path == "module.preludeGlobals.count";
+        std::size_t n = 0;
+        for (const auto& g : m_.globals) n += ir::isPreludeOrigin(g.originModule) == prelude;
+        return std::to_string(n);
+    }
+    if (path == "module.stdTypeImports.count") return std::to_string(m_.stdTypeImports.size()); // P43 D18
+    if (path.rfind("module.stdTypeImports.", 0) == 0) {
+        const std::string idx = path.substr(22);
+        if (!idx.empty() && idx.find_first_not_of("0123456789") == std::string::npos) {
+            const std::size_t k = static_cast<std::size_t>(std::stoul(idx));
+            if (k < m_.stdTypeImports.size()) return m_.stdTypeImports[k];
+        }
+    }
+    if (path == "module.isStd")            return m_.moduleIsStd ? "true" : "false"; // P43 D18
+    if (path == "module.namespace")        return m_.moduleNamespace; // P43 D18 ("" = the global namespace)
+    if (path == "module.class")            return m_.moduleClass;     // P43 D18: a declaration key
     if (path == "module.hasEntry")         return entry_ >= 0 ? "true" : "false";
     if (entry_ >= 0) {
         const ir::Function& e = m_.functions[static_cast<std::size_t>(entry_)];
@@ -1596,6 +1657,7 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
         if (f == "isConst") return m_.globals[i].isConst ? "true" : "false";
         if (f == "hasInit") return m_.globals[i].init ? "true" : "false";
         if (f == "isPrelude") return ir::isPreludeOrigin(m_.globals[i].originModule) ? "true" : "false"; // P40 §0
+        if (f == "isStd") return ir::isStdOrigin(m_.globals[i].originModule) ? "true" : "false"; // P43 D18
         if (f == "hoisted.count") return std::to_string(m_.globals[i].hoisted.size()); // P42
     }
     if (path.rfind("module.order.", 0) == 0 && splitIndexed(path, 13, i, f) && i < order_.size()) {
@@ -1605,6 +1667,8 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
     }
     if (path.rfind("module.imports.", 0) == 0 && splitIndexed(path, 15, i, f) && i < m_.imports.size()) {
         if (f == "path")        return m_.imports[i].path;
+        if (f == "package")     return m_.imports[i].package; // P43 D13: a dotted specifier's package part (`..io`)
+        if (f == "module")      return m_.imports[i].module;  // P43 D13: and its module name (`reader`)
         if (f == "names")       return m_.imports[i].names;
         if (f == "allNames")    return m_.imports[i].allNames; // P40 B3: bare import -> every name
         if (f == "typeNames")   return m_.imports[i].typeNames; // review r7: no runtime binding (typeOnlyImports)
@@ -2400,7 +2464,10 @@ static std::string stripAbsentNormalize(const BackendSpec& spec, const std::stri
     // P40 review r3: the wrapper's parentheses also grouped the body. A body that is not a primary expression
     // (an `extern` template `(c ? $0.a : $0.b ?? null)`) keeps a pair — bare, `c ? x.a : x.b ?? 0` would bind
     // the fallback to the else arm only.
-    auto isIdent = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '$' || ch == '\\'; };
+    auto isIdent = [](char ch) {
+        return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '$' || ch == '\\' ||
+               ch == declkey::kOpen || ch == declkey::kClose; // P43 D15: a declaration key rides on the name
+    };
     depth = 0;
     for (std::size_t i = 0; i < body.size(); ++i) {
         const char c = body[i];

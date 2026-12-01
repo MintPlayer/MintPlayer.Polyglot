@@ -1,5 +1,6 @@
 // REFUSED (P40 slice 7): an extern member's `V?` is a NATIVE nullable (its binding returns null), which
-// has no faithful form while V is still a type parameter — inside a generic function the read is refused.
+// has no faithful form while V may be a value type — inside a generic function the read is refused (P43 D9: it is
+// allowed when V is bounded by a class or carries the `class` marker; see generic_ref_nullable.pg).
 import "std.io"
 
 extern class Shelf<V> {

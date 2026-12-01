@@ -125,10 +125,28 @@ private:
     const Token& advance() { return toks_[idx_ < toks_.size() - 1 ? idx_++ : idx_]; }
 
     bool accept(TokKind k) { if (at(k)) { advance(); return true; } return false; }
+    static bool isKeywordKind(TokKind k) { return k >= TokKind::KwFn && k <= TokKind::KwNull; }
     Token expect(TokKind k, const char* what) {
         if (at(k)) return advance();
-        error(std::string("expected ") + what);
+        // P43 #92: a keyword where a name is expected says so — "expected a parameter name" alone sent people
+        // searching the SPEC for why `actual` is not a name.
+        if (k == TokKind::Identifier && isKeywordKind(peek().kind))
+            error(std::string("expected ") + what + ", but '" + peek().text + "' is a reserved word");
+        else
+            error(std::string("expected ") + what);
         return peek();
+    }
+    // P43 D6: a name where nothing but a name can stand — after `.`, and as the name in a member, field or enum-case
+    // declaration — may be a keyword (`file.open()`, `fn with()`, `enum Mode { In, Out, in }`): no other reading
+    // exists there, so the word needs no reserving. Each target escapes it like any name (`ident`). A name that
+    // binds in a scope (a parameter, a local, a top-level declaration) stays reserved.
+    Token expectMemberName(const char* what) {
+        if (isKeywordKind(peek().kind)) {
+            Token t = advance();
+            t.kind = TokKind::Identifier;
+            return t;
+        }
+        return expect(TokKind::Identifier, what);
     }
     void error(std::string msg) {
         if (!panicked_) diags_.error(peek().pos, std::move(msg));
@@ -152,7 +170,16 @@ private:
             GenericParam g;
             g.name = expect(TokKind::Identifier, "a type parameter").text;
             if (accept(TokKind::Colon)) {
-                do { g.bounds.push_back(parseType()); } while (accept(TokKind::Amp));
+                do {
+                    // P43 D9: `class` is one of the `&`-joined items, in any position (C# spells it first).
+                    if (at(TokKind::KwClass)) {
+                        if (g.classMarker) error("duplicate 'class' in the bounds of '" + g.name + "'");
+                        advance();
+                        g.classMarker = true;
+                    } else {
+                        g.bounds.push_back(parseType());
+                    }
+                } while (accept(TokKind::Amp));
             }
             gs.push_back(std::move(g));
         } while (accept(TokKind::Comma));
@@ -365,7 +392,7 @@ private:
         if (at(TokKind::KwConst)) {
             m.kind = MemberKind::Const;
             advance();
-            { Token nt = expect(TokKind::Identifier, "a constant name"); m.name = nt.text; m.namePos = nt.pos; }
+            { Token nt = expectMemberName("a constant name"); m.name = nt.text; m.namePos = nt.pos; }
             expect(TokKind::Colon, "':'");
             m.type = parseType();
             if (at(TokKind::LBrace) &&
@@ -382,7 +409,7 @@ private:
             m.kind = at(TokKind::KwOperator) ? MemberKind::Operator : MemberKind::Method;
             advance();
             if (m.kind == MemberKind::Operator) expect(TokKind::KwFn, "'fn'");
-            { Token nt = expect(TokKind::Identifier, "a method name"); m.name = nt.text; m.namePos = nt.pos; }
+            { Token nt = expectMemberName("a method name"); m.name = nt.text; m.namePos = nt.pos; }
             m.generics = parseGenericParams();
             expect(TokKind::LParen, "'('");
             m.params = parseParamList();
@@ -395,7 +422,7 @@ private:
         if (at(TokKind::KwLet) || at(TokKind::KwVar)) {
             m.isMutable = at(TokKind::KwVar);
             advance();
-            { Token nt = expect(TokKind::Identifier, "a member name"); m.name = nt.text; m.namePos = nt.pos; }
+            { Token nt = expectMemberName("a member name"); m.name = nt.text; m.namePos = nt.pos; }
             expect(TokKind::Colon, "':'");
             m.type = parseType();
             if (at(TokKind::LBrace) && (peek(1).kind == TokKind::KwActual || peek(1).kind == TokKind::RBrace)) {
@@ -561,7 +588,7 @@ private:
             const std::size_t caseStart = idx_; // P40 S8 audit: progress guard (see the match-arm loop)
             EnumCase c;
             c.pos = peek().pos;
-            c.name = expect(TokKind::Identifier, "an enum case name").text;
+            c.name = expectMemberName("an enum case name").text;
             if (accept(TokKind::Assign)) {
                 // P42 D22: a negative value too (`ByLayer = -1`); sema checks the value fits i32.
                 bool negative = false;
@@ -604,7 +631,7 @@ private:
                     do {
                         Param p;
                         p.pos = peek().pos;
-                        p.name = expect(TokKind::Identifier, "a field name").text;
+                        p.name = expectMemberName("a field name").text;
                         expect(TokKind::Colon, "':'");
                         p.type = parseType();
                         c.params.push_back(std::move(p));
@@ -1155,7 +1182,7 @@ private:
             if (at(TokKind::Dot) || at(TokKind::QuestionDot)) {
                 bool nullSafe = at(TokKind::QuestionDot);
                 advance(); // '.' / '?.'
-                Token nameTok = expect(TokKind::Identifier, "a member name");
+                Token nameTok = expectMemberName("a member name");
                 auto m = mk(ExprKind::Member, nameTok.pos); // anchor at the member name (tooling + diagnostics)
                 m->flag = nullSafe;
                 m->lhs = std::move(e);
@@ -1216,7 +1243,7 @@ private:
             if (!at(TokKind::RBrace)) {
                 do {
                     FieldInit fi;
-                    fi.name = expect(TokKind::Identifier, "a field name").text;
+                    fi.name = expectMemberName("a field name").text;
                     expect(TokKind::Assign, "'='");
                     fi.value = parseExpr();
                     w->fields.push_back(std::move(fi));
@@ -1295,14 +1322,19 @@ private:
     // The operand must start on the `)`'s own line: statements are not separated by a token, so
     // `let y = (x)` followed by a line starting with a name stays two statements. Sema refuses a target that
     // is not a scalar or an enum, and says so when `Name` is a value (`(x) y`).
-    bool isCastAhead() const {
-        if (!at(TokKind::LParen) || peek(2).kind != TokKind::RParen) return false;
-        if (isPrimitiveTypeName(peek(1))) return beginsExpr(peek(3).kind);
+    // P43 #92: one exception to the `(` rule. `(Flags)(i32)(u16)x` — a named type followed by a group that is itself
+    // a cast — is a cast over a cast: `(f)(i32)x` cannot be a call (a cast group is never an argument list's end:
+    // the operand `x` would be left over), so the only reading is the cast. `(f)(x)` stays a call.
+    bool isCastAhead() const { return castAheadAt(0); }
+    bool castAheadAt(std::size_t k) const {
+        if (peek(k).kind != TokKind::LParen || peek(k + 2).kind != TokKind::RParen) return false;
+        if (isPrimitiveTypeName(peek(k + 1))) return beginsExpr(peek(k + 3).kind);
         // `is`/`as` are contextual infix keywords: `(x) is Foo` stays a test on a parenthesized value.
-        const Token& next = peek(3);
+        const Token& next = peek(k + 3);
         if (next.kind == TokKind::Identifier && (next.text == "is" || next.text == "as")) return false;
-        return peek(1).kind == TokKind::Identifier && next.pos.line == peek(2).pos.line &&
-               beginsCastOperand(next.kind);
+        if (peek(k + 1).kind != TokKind::Identifier || next.pos.line != peek(k + 2).pos.line) return false;
+        if (beginsCastOperand(next.kind)) return true;
+        return next.kind == TokKind::LParen && castAheadAt(k + 3);
     }
     static bool beginsCastOperand(TokKind k) {
         switch (k) {
@@ -1399,6 +1431,25 @@ private:
             case TokKind::Identifier: {
                 if (peek().text == "_") { advance(); pat.kind = PatKind::Wildcard; return pat; }
                 std::string name = advance().text;
+                // P43 #95 (D7): a case qualified by its union (or enum) — `Shape.Circle(r)`, `Shape.Dot`, `Mode.in`.
+                if (at(TokKind::Dot)) {
+                    advance();
+                    pat.qualifier = std::move(name);
+                    pat.qualifierPos = pat.pos;
+                    const Token caseTok = expectMemberName("a case name after '.'");
+                    pat.pos = caseTok.pos;
+                    pat.kind = PatKind::Ctor;
+                    pat.name = caseTok.text;
+                    if (accept(TokKind::LParen)) {
+                        if (!at(TokKind::RParen)) {
+                            do { pat.sub.push_back(parsePattern()); } while (accept(TokKind::Comma));
+                        }
+                        expect(TokKind::RParen, "')'");
+                    } else {
+                        pat.noParens = true;
+                    }
+                    return pat;
+                }
                 if (at(TokKind::LParen)) {
                     pat.kind = PatKind::Ctor;
                     pat.name = name;

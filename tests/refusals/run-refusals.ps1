@@ -134,7 +134,7 @@ $cases = [ordered]@{
     "class_bound_inferred.pg"   = @("type argument 'string' of 'NumBox' does not satisfy the bound 'T: INumber'")
     "class_bound_interface.pg"  = @("type argument 'i32' of 'Ladder' does not satisfy the bound 'T: Ranked'")
     "extension_default_nonliteral.pg" = @("the default of 'by' in extension 'i32.shifted' must be a literal")
-    "extern_nullable_typeparam.pg" = @("'Shelf.find' yields 'V?' while 'V' is still a type parameter")
+    "extern_nullable_typeparam.pg" = @("'Shelf.find' yields 'V?' while 'V' may be a value type", "add the 'class' marker")
     "module_scope_leak.pg"      = @("'List' is declared in module 'std.collections', which this module does not import", 'import "std.collections"')
     "std_reserved_prefix.pg"    = @("'__pgCharAt' uses a prefix reserved for the Polyglot std library")
     "unreachable_code.pg"       = @("unreachable code", "remove it")
@@ -250,6 +250,14 @@ $cases = [ordered]@{
     "typeparam_complement.pg"        = @("unary '~' on the type parameter 'T' has no form that is faithful on every target")
     "typeparam_compound.pg"          = @("'+=' on the type parameter 'T' has no form that is faithful on every target")
     "i53_bitwise.pg"                 = @("'&' is not supported on 'i53', a checked integer type", "cast to 'i64' or 'u64' for bit operations")
+    # --- P43 (issues #85–#99) ---
+    "reserved_word_param.pg"         = @("expected a parameter name, but 'actual' is a reserved word")
+    "if_arms_no_common_type.pg"      = @("the arms of this 'if' have types 'i64' and 'u64', and no type holds both without loss")
+    "class_marker_value_arg.pg"      = @("'i32' is a value type, but 'T: class' takes reference types only")
+    "class_marker_redundant.pg"      = @("the 'class' marker on 'T' is redundant: its bound 'Named' is already a reference type")
+    "ref_param_nullable_arg.pg"      = @("a nullable argument is refused, since 'T' is a reference type parameter")
+    "typeparam_member_unbounded.pg"  = @("'T' is a type parameter with no bound, so it has no member 'count'")
+    "typeparam_member_ambiguous.pg"  = @("'tag' is declared by both 'IA' and 'IB', bounds of 'T'")
 }
 
 foreach ($fx in $cases.Keys) {

@@ -1108,7 +1108,7 @@ private:
         }
         if (!isStatic)
             for (const auto& x : u_.extensions) // P42 slice 6: the extension sema resolved (a specialization or not)
-                if (x.name == n && (lhs->extKey.empty() ? x.receiver.name == recvType : extensionKey(x) == lhs->extKey)) {
+                if (x.name == n && (lhs->extKey.empty() ? x.receiver.name == recvType : extensionId(x) == lhs->extKey)) {
                     runCallee(x.params, x.body, x.exprBody.get(), false, e, cx, plus(via, shown));
                     return;
                 }

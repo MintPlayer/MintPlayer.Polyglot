@@ -5,6 +5,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "mintplayer/polyglot/declkey.hpp"
 #include "mintplayer/polyglot/unicode.hpp"
 
 // Declarative, per-target emission data — the "70% tabular" half of a backend, extracted from the
@@ -60,6 +61,70 @@ struct OriginMapping {
     // Does this target want per-line origins recorded at all? Both sinks are fed by the same hook in
     // EmitterBase::line(); only where the result GOES differs.
     bool recordsOrigins() const { return style != Style::None; }
+};
+
+// P43 D15: where a target's generated names live — manifest `namespaceGranularity`. Polyglot scopes module-level names
+// per module, so two modules may each declare `Shape`; a target can print both only when they land in different
+// namespaces. "file" (TS, Python: every file is its own namespace, and a file that would print two of them is refused
+// as it is emitted), "directory" (C#/PHP's directory = namespace layout, slice 10) or "closure" (the default: every
+// module's types share one namespace, and every module's functions and values one class — two user declarations of
+// one name in a closure, or one beside a std type of that name, are refused before emitting).
+enum class NamespaceGranularity { File, Directory, Closure };
+
+// P43 D18 / D13: the identifier rules a manifest may name for identifiers spelled from folder and file names — "ascii"
+// (nothing past ASCII), "unicodeCategories" (ECMA-334 §6.4.3: C#), "unicodeXid" (XID_Start/XID_Continue, PEP 3131:
+// Python), "bytes" (any byte from 0x80 up: PHP).
+inline constexpr const char* kIdentifierRules = "\"ascii\", \"unicodeCategories\", \"unicodeXid\", \"bytes\"";
+inline bool isIdentifierRule(const std::string& r) {
+    return r == "ascii" || r == "unicodeCategories" || r == "unicodeXid" || r == "bytes";
+}
+
+// P43 D13: how a `crossDirImports` target spells a relative import specifier (manifest `relativeImports`).
+//   "esm"    — `./x`, `./sub/x`, `../a/x` (a path that does not climb starts with `./`: TS)
+//   "slash"  — `x`, `sub/x`, `../a/x` (PHP: `require_once __DIR__ . '/<path>.php'`)
+//   "dotted" — `.x`, `.sub.x`, `..a.x` (Python package-relative). Every name INSIDE such a specifier (the folders it
+//              descends into and the module stem) must be an identifier under `identifierCharacters` and not one of
+//              `reserved` (Python's hard keywords), or the import is a syntax error — refused at build time.
+struct RelativeImports {
+    std::string style = "esm";
+    std::string identifierCharacters = "ascii";
+    std::vector<std::string> reserved;
+};
+
+// P43 D18: manifest `moduleLayout` — a target whose module-level functions and values live in a class per module and
+// whose types live in a namespace per source directory (C#, PHP). Present = the Core computes each module's namespace
+// (`<root namespace option><sep><Pascal.Segments>`) and class (`<PascalStem><classSuffix>`), stamps every free call,
+// function reference, module-value read and extension call with its declaring module's class, and qualifies a
+// reference into another namespace as `<qualifiedPrefix><Ns><sep><Name>` where the keys leave the output.
+struct ModuleLayout {
+    bool present = false;
+    std::string classSuffix;      // `Module`
+    std::string separator;        // namespace separator: C# `.`, PHP `\`
+    std::string qualifiedPrefix;  // a fully qualified reference's lead: C# `global::`, PHP `\`
+    std::string rootOption;       // the target option naming the root namespace (`namespace`)
+    bool caseInsensitive = false; // class (and namespace) names compare ignoring ASCII case (PHP)
+    // The class holding the prelude-origin (core + std) functions and values on a target that keeps them in the
+    // entry or the shared prelude file (C#); "" = they stay free functions (PHP's per-file prelude helpers).
+    std::string preludeClass;
+    // The declaration kinds the target emits as members of the namespace — the names two modules of one namespace
+    // must not share (with the module classes): of "record", "class", "interface", "enum", "union", "unionCase".
+    std::vector<std::string> namespaceMembers;
+    // A child namespace hides a same-named type of its parent (C#: inside `Root`, `Line` names `Root.Line` the
+    // namespace before `Root.Line` the type) — such a type beside a sub-folder of that name is refused.
+    bool namespacesHideTypes = false;
+    // Which non-ASCII characters an identifier spelled from a folder or file name may hold — one of kIdentifierRules
+    // (C# "unicodeCategories", PHP "bytes"). A name outside the rule is refused, naming the folder or file.
+    std::string identifierCharacters = "ascii";
+};
+
+// P43 D4: how a target scopes locals — manifest `localScoping`, which decides what the scope legalizer renames
+// (lower.cpp ScopeLegalizer). Polyglot scopes lexically: a nested binder may shadow an enclosing one, and a nested
+// binder may precede an enclosing binder of the same name.
+enum class LocalScoping {
+    Lexical,  // "lexical" (default): block scopes that allow shadowing, as Polyglot's own (TS `let`/`const`)
+    NoShadow, // "noShadow": block scopes, but a nested local may not reuse ANY enclosing name, earlier or later (C# CS0136)
+    Function, // "function": one scope per function, so a nested binder that shadows a live one would overwrite it
+              // (Python, PHP; a Python `except … as e` even deletes `e` afterwards)
 };
 
 struct BackendSpec {
@@ -131,7 +196,14 @@ struct BackendSpec {
     // import (TS/Python union cases, constructed inline; a Python union, which is tagged dicts).
     std::vector<std::string> typeOnlyImports;
     std::vector<std::string> unboundImports;
-    bool forbidsShadowedLocals = false; // a nested-scope local may not reuse an outer local's name (CS0136)
+    LocalScoping localScoping = LocalScoping::Lexical; // P43 D4 (was the boolean forbidsShadowedLocals)
+    NamespaceGranularity namespaceGranularity = NamespaceGranularity::Closure; // P43 D15
+    ModuleLayout moduleLayout;                                                  // P43 D18
+    RelativeImports relativeImports;                                            // P43 D13
+    // P43 D13: the stem of the file that makes a folder a package (Python `__init__`, the extension is the target's);
+    // "" = none. The host writes one, carrying the header, in every output folder from the shared directory down,
+    // and a module with that stem is refused.
+    std::string packageMarker;
     bool expressionOnlyLambdas = false; // lambdas are expression-only; block lambdas hoist to local fns
     // A native `a op= b` on a built-in scalar slot means exactly `a = a op b` as the Binary rule renders it
     // (same §3.C wrap, integer division, concatenation) — C#'s compound narrows back implicitly. Off (the
@@ -185,6 +257,9 @@ struct BackendSpec {
     std::string genericsBoundsIntro; // between the name and its bounds (TS " extends ", C# where " : ")
     std::string genericsBoundsSep;   // between two bounds (TS " & ", C# ", ")
     std::unordered_set<std::string> genericsErase;
+    // P43 D9: how the `class` marker (`T: class`) is spelled, first among the bounds (C# "class" -> `where T : class`);
+    // empty = erased (TS, Python, PHP: every value there is a reference already).
+    std::string genericsClassMarker;
 
     // Atom-parenthesization policy.
     // RECEIVER (P40 review A6): the safe default is to parenthesize; `wrapAtomRecvPrimary` lists the IR node
@@ -293,31 +368,45 @@ inline std::string specIdentKey(const BackendSpec& s, const std::string& n) {
     for (char& c : k) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return k;
 }
-inline std::string specIdent(const BackendSpec& s, const std::string& n) {
-    if (auto r = s.renames.find(n); r != s.renames.end()) return r->second;
-    if (s.keywords.count(specIdentKey(s, n)) == 0) return n;
-    if (s.escapeStrategy == "prefix") return s.escapeWith + n;
-    if (s.escapeStrategy == "suffix") return n + s.escapeWith;
-    return n;
+// P43 D15: a module-level name arrives as its declaration key (declkey.hpp). The spelling rules below judge the SOURCE
+// name, and the key rides along at the end — the finished output strips it, after checking that no file prints two
+// declarations under one name. A composite (a key inside a longer name) is never a keyword, so it passes as is.
+template <class F> std::string specKeyed(const std::string& n, F&& spell) {
+    if (!declkey::isKey(n)) return spell(n);
+    const std::size_t at = n.rfind(declkey::kOpen);
+    return spell(n.substr(0, at)) + n.substr(at);
+}
+inline std::string specIdent(const BackendSpec& s, const std::string& keyed) {
+    return specKeyed(keyed, [&](const std::string& n) -> std::string {
+        if (auto r = s.renames.find(n); r != s.renames.end()) return r->second;
+        if (s.keywords.count(specIdentKey(s, n)) == 0) return n;
+        if (s.escapeStrategy == "prefix") return s.escapeWith + n;
+        if (s.escapeStrategy == "suffix") return n + s.escapeWith;
+        return n;
+    });
 }
 
 // A TYPE name spelled for the target (a class/record/enum/interface declaration, a type reference, `new X`,
 // `X::m`): a keyword escapes as `specIdent` does, and so does a name in `classBuiltins` (PHP's builtin classes
 // live in the one class namespace) — only here, so a field, method, parameter or local of that spelling keeps it
 // (P40 review r5).
-inline std::string specIdentType(const BackendSpec& s, const std::string& n) {
-    if (s.classBuiltins.count(specIdentKey(s, n)) == 0 || s.renames.count(n)) return specIdent(s, n);
-    if (s.escapeStrategy == "prefix") return s.escapeWith + n;
-    if (s.escapeStrategy == "suffix") return n + s.escapeWith;
-    return n;
+inline std::string specIdentType(const BackendSpec& s, const std::string& keyed) {
+    return specKeyed(keyed, [&](const std::string& n) -> std::string {
+        if (s.classBuiltins.count(specIdentKey(s, n)) == 0 || s.renames.count(n)) return specIdent(s, n);
+        if (s.escapeStrategy == "prefix") return s.escapeWith + n;
+        if (s.escapeStrategy == "suffix") return n + s.escapeWith;
+        return n;
+    });
 }
 
 // A free-function name spelled for the target: a collision with a target builtin (PHP `explode`, …) takes
 // the disambiguating suffix; every other name passes through. Applied ONLY at function-declaration and
 // free-call position — never to params/fields/locals — so it is a no-op on targets with no `fnBuiltins`.
-inline std::string specIdentFn(const BackendSpec& s, const std::string& n) {
-    if (s.fnBuiltins.count(specIdentKey(s, n)) == 0) return n;
-    return n + s.fnBuiltinSuffix;
+inline std::string specIdentFn(const BackendSpec& s, const std::string& keyed) {
+    return specKeyed(keyed, [&](const std::string& n) -> std::string {
+        if (s.fnBuiltins.count(specIdentKey(s, n)) == 0) return n;
+        return n + s.fnBuiltinSuffix;
+    });
 }
 
 // Look up `key` in the spec's named table ("" when the table or key is absent).
@@ -414,7 +503,10 @@ inline std::string specCodepointEscape(const BackendSpec::LiteralContext& c, cha
 // goes through the code-point templates; everything else (printable ASCII, printable non-ASCII UTF-8)
 // passes through byte for byte. An undeclared context falls back to `string` (the loader refuses a rule
 // naming an undeclared one, so this is only reached by hand-built test specs).
-inline std::string specLiteral(const BackendSpec& s, const std::string& ctx, const std::string& text) {
+inline std::string specLiteral(const BackendSpec& s, const std::string& ctx, const std::string& raw) {
+    // P43 D15: a string the compiler built from a declaration's name (a record's printed form, a Meta query) holds its
+    // key. `\x01<digits>\xFF` cannot occur in a string the lexer accepts (\xFF is never valid UTF-8), so this is exact.
+    const std::string text = declkey::strip(raw);
     auto it = s.literals.find(ctx);
     if (it == s.literals.end()) it = s.literals.find("string");
     if (it == s.literals.end()) return text;

@@ -1,5 +1,8 @@
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -9,12 +12,16 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <optional>
 #include <tuple>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #ifdef _WIN32
@@ -28,12 +35,16 @@
 #if defined(_MSC_VER) && defined(_DEBUG)
 #include <crtdbg.h>
 #endif
+#else
+#include <unistd.h> // P43 slice 13: the LSP reader thread reads stdin through its file descriptor
 #endif
 
 #include "mintplayer/polyglot/arm_trace.hpp"
 #include "mintplayer/polyglot/backend.hpp"
 #include "mintplayer/polyglot/capability.hpp"
+#include "mintplayer/polyglot/declkey.hpp"
 #include "mintplayer/polyglot/json.hpp"
+#include "mintplayer/polyglot/parse_cache.hpp"
 #include "mintplayer/polyglot/sourcemap.hpp"
 #include "mintplayer/polyglot/polyglot.hpp"
 
@@ -67,7 +78,7 @@ void printUsage() {
         << "  polyglot --version\n"
         << "  polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>] [--root <dir>]\n"
         << "                            [--lib <a,b>] [--target-option <target>.<name>=<value>]\n"
-        << "                            [--origin-info] [--check] [--watch]\n"
+        << "                            [--origin-info] [--check] [--watch] [--timings]\n"
         << "                            [--record <file>] [--depfile <file>]\n"
         << "                            [--outputs-list <file>] [--adopt] [--build-owned <dir>]\n"
         << "  polyglot fmt <input.pg>\n"
@@ -108,10 +119,12 @@ void printUsage() {
         << "         are relative to the generated file (absolute only across drives), so committed\n"
         << "         output does not depend on the checkout location.\n"
         << "         --target-option sets an option a target plugin declares (csharp.namespace=My.Lib,\n"
-        << "         csharp.class, csharp.access=public, php.namespace=...). It wins over pgconfig\n"
+        << "         csharp.access=public, php.namespace=...). It wins over pgconfig\n"
         << "         \"targetOptions\" (project level or per include rule). Repeatable.\n"
         << "         --watch rebuilds whenever the input, an imported .pg, or pgconfig.json changes\n"
         << "         (a failed rebuild keeps watching and never touches the last good outputs).\n"
+        << "         --timings prints, after the build, the time each compile phase took over every\n"
+        << "         root and target (link, sema, scope check, target checks, lower, emit, other).\n"
         << "  fmt    Re-prints <input.pg> as canonical Polyglot to stdout (the round-trip printer).\n"
         << "  check  Reports parse/type diagnostics without emitting. --json prints a machine-readable\n"
         << "         array (line/col/severity/message) for editor tooling.\n"
@@ -321,7 +334,9 @@ const std::string& diagFile(const fs::path& input, const EmitResult& result, con
                             std::string& scratch) {
     if (d.pos.fileId > 1) {
         const std::string& canon = result.sources.canon(d.pos.fileId);
-        if (!canon.empty()) return canon;
+        // P43 D14(c): compileMany links the root as a module (not fileId 1) — it still prints as the user spelled it
+        std::error_code ec;
+        if (!canon.empty() && canon != fs::weakly_canonical(input, ec).string()) return canon;
     }
     scratch = input.string();
     return scratch;
@@ -465,6 +480,15 @@ std::string sinkPut(cli::OutputSink& sink, const fs::path& out, const std::strin
 // directories correctly (P30 slice 8); under origin info it carries the canonical output directory of
 // every file, so origin paths are emitted relative to it (P40 B7). Otherwise it's the caller's lib.
 // P40 B1: it always carries the per-file target-options lookup (project / include rule / --target-option).
+// P43 D18: the directory a module's C#/PHP namespace is relative to — the pgconfig's, canonicalised like the module
+// origins (weakly_canonical), so the Core's lexical comparison is exact. No pgconfig: "" (the entry's directory).
+std::string sourceRootOf(const PgConfig& pc) {
+    if (!pc.found) return {};
+    std::error_code ec;
+    const fs::path canon = fs::weakly_canonical(fs::absolute(pc.dir, ec), ec);
+    return (ec ? fs::absolute(pc.dir) : canon).string();
+}
+
 LibConfig libForTarget(const LibConfig& lib, const BackendHandle& target, const PgConfig& pc,
                        bool flagRouted, const fs::path& input, const fs::path& fallbackDir,
                        const cli::TargetOptionsByTarget& optionFlags) {
@@ -474,6 +498,7 @@ LibConfig libForTarget(const LibConfig& lib, const BackendHandle& target, const 
     const fs::path inputAbs = fs::absolute(input, ec).lexically_normal();
     const fs::path fbAbs = fs::absolute(fallbackDir, ec).lexically_normal();
     out.targetOptions = cli::targetOptionsFn(pc, optionFlags, inputAbs);
+    out.sourceRoot = sourceRootOf(pc); // P43 D18
     if (lib.originInfo) {
         // Mirrors resolveClosureOutputs: an include rule (unless --target+--out bypasses them), else the
         // fallback dir; the prelude follows the entry. Canonicalised the same way as the source paths
@@ -489,8 +514,12 @@ LibConfig libForTarget(const LibConfig& lib, const BackendHandle& target, const 
             return (cec ? dir : canon).generic_string();
         };
     }
-    if (flagRouted || !target.backend()->crossDirImports() || !pc.found || pc.include.empty()) return out;
-    out.moduleOutputDir = [&pc, tname, inputAbs, fbAbs](const std::string& origin) {
+    if (flagRouted || !target.backend()->crossDirImports() || !pc.found || (pc.include.empty() && pc.sharedOutput.empty()))
+        return out;
+    // P43 D11: a std module's file is in the target's shared directory (its origin is a logical `std.` name).
+    const std::string sharedKey = cli::normalizedDirKey(cli::sharedDirFor(pc, flagRouted, tname, fbAbs));
+    out.moduleOutputDir = [&pc, tname, inputAbs, fbAbs, sharedKey](const std::string& origin) {
+        if (origin.rfind("std.", 0) == 0 && origin.find_first_of("/\\") == std::string::npos) return sharedKey;
         const fs::path src = origin.empty() ? inputAbs : fs::path(origin);
         std::string terr;
         if (auto r = cli::routeIncludeOutput(pc, src, tname, terr))
@@ -604,31 +633,55 @@ struct SharedPreludePhase {
     std::vector<SharedPreludeGroup> groups;
 };
 
-bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs::path& input,
-             const fs::path& fallbackDir, const BackendHandle& target, const char* ext, ModuleResolver* resolver,
-             const LibConfig& lib, const PgConfig& pc, bool flagRouted,
-             const cli::TargetOptionsByTarget& optionFlags, SharedPreludePhase* prelude = nullptr) {
+// The LibConfig a closure rooted at `input` compiles with (compileMany's roots share the first root's: the Core asks
+// every callback with canonical paths there, which route like the entry's "").
+LibConfig closureLib(RunState& run, const fs::path& input, const fs::path& fallbackDir, const BackendHandle& target,
+                     const char* ext, const LibConfig& lib, const PgConfig& pc, bool flagRouted,
+                     const cli::TargetOptionsByTarget& optionFlags) {
     LibConfig compileLib = libForTarget(lib, target, pc, flagRouted, input, fallbackDir, optionFlags);
     // P41 D4 / P42 R8: a module an earlier root already produced here is not even emitted — the Core asks, routing
     // it exactly as resolveClosureOutputs will (an include rule, else the fallback dir), with the same key.
     const std::string tname = target.backend()->name();
-    compileLib.moduleProduced = [&run, &pc, flagRouted, &fallbackDir, &tname, ext](const std::string& origin,
-                                                                                  const std::string& basename) {
+    compileLib.moduleProduced = [&run, &pc, flagRouted, fallbackDir, tname, ext](const std::string& origin,
+                                                                                const std::string& basename) {
         fs::path out;
         std::string err;
         if (!cli::routeSourceOutput(pc, flagRouted, fs::path(origin), basename, tname, ext, fallbackDir, out, err))
             return false; // (resolveClosureOutputs reports the template error)
         return run.producedModules.count({origin, tname, cli::outputKey(out)}) != 0;
     };
-    EmitResult result = compile(source, target, resolver, compileLib,
-                                fs::weakly_canonical(input).string()); // P38: canonical entry, fileId 1
+    return compileLib;
+}
+
+bool writeResult(RunState& run, SectionOut& sec, const EmitResult& result, const fs::path& input,
+                 const fs::path& fallbackDir, const BackendHandle& target, const char* ext, const LibConfig& lib,
+                 const PgConfig& pc, bool flagRouted, SharedPreludePhase* prelude);
+
+bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs::path& input,
+             const fs::path& fallbackDir, const BackendHandle& target, const char* ext, ModuleResolver* resolver,
+             const LibConfig& lib, const PgConfig& pc, bool flagRouted,
+             const cli::TargetOptionsByTarget& optionFlags, SharedPreludePhase* prelude = nullptr) {
+    const LibConfig compileLib = closureLib(run, input, fallbackDir, target, ext, lib, pc, flagRouted, optionFlags);
+    const EmitResult result = compile(source, target, resolver, compileLib,
+                                      fs::weakly_canonical(input).string()); // P38: canonical entry, fileId 1
+    return writeResult(run, sec, result, input, fallbackDir, target, ext, lib, pc, flagRouted, prelude);
+}
+
+// One root's result: its diagnostics, then every file it produced (P43 D14(c): a compile of its own, or its share
+// of compileMany's).
+bool writeResult(RunState& run, SectionOut& sec, const EmitResult& result, const fs::path& input,
+                 const fs::path& fallbackDir, const BackendHandle& target, const char* ext, const LibConfig& lib,
+                 const PgConfig& pc, bool flagRouted, SharedPreludePhase* prelude) {
     noteClosureDeps(run, result.sources);
     reportDiagnostics(input, result); // warnings too, on success (P40 A1)
     if (!result.ok) return false;
-    std::vector<fs::path> outs;
+    std::vector<fs::path> outs, markers;
     std::string rerr;
-    if (!cli::resolveClosureOutputs(pc, flagRouted, input, result, target.backend()->name(), ext,
-                                    fallbackDir, outs, rerr, target.backend()->crossDirImports())) {
+    // A target with real relative imports, or one that links without imports (C#: one assembly), may spread a
+    // closure over several folders — and then keeps its std files and shared prelude in the shared dir (P43 D11).
+    if (!cli::resolveClosureOutputs(pc, flagRouted, input, result, target.backend()->name(), ext, fallbackDir, outs, rerr,
+                                    target.backend()->crossDirImports() || target.backend()->linksWithoutImports(),
+                                    target.backend()->packageMarker(), &markers)) {
         std::cerr << "polyglot: " << rerr << "\n";
         return false;
     }
@@ -648,6 +701,13 @@ bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs
         sec.add(out, map);
         return true;
     };
+    // P43 D13: the package markers (Python `__init__.py`): the target's two header lines and nothing else, once per path
+    // per build, through the sink like any output — recorded, `--check`ed, and cleaned up once no build produces them.
+    for (const auto& m : markers) {
+        if (!run.producedModules.insert({"<package marker>", target.backend()->name(), cli::outputKey(m)}).second) continue;
+        if (run.sink.isForeign(m, cli::OutputSink::Claim{{}, header, {}})) continue; // the user's own marker
+        if (!writeOne(m, cli::packageMarkerText(*target.backend()), {}, {})) return false;
+    }
     if (!writeOne(outs[0], result.code, result.origins, {})) return false;
     // §4.5 module linking: a multi-module program emits one file per imported user module alongside the entry.
     for (std::size_t i = 0; i < result.modules.size(); ++i) {
@@ -671,7 +731,8 @@ bool emitOne(RunState& run, SectionOut& sec, const std::string& source, const fs
                 for (const auto& d : target.backend()->options()) {
                     if (!d.closureScope) continue;
                     const std::string& want = g->options[d.name];
-                    const std::string& got = result.targetOptions[d.name];
+                    const auto gotIt = result.targetOptions.find(d.name);
+                    const std::string got = gotIt == result.targetOptions.end() ? std::string() : gotIt->second;
                     if (want == got) continue;
                     std::cerr << "polyglot: target option '" << target.backend()->name() << "." << d.name
                               << "' must agree across files sharing one prelude (scope \"closure\"): '" << g->owner
@@ -963,10 +1024,11 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg, cons
         if (checkOnly) continue;
         const std::string ext = h.backend()->fileExtension();
         // P30 slice 7: outputs route through the config's include rules — same resolution as build.
-        std::vector<fs::path> outs;
+        std::vector<fs::path> outs, markers;
         std::string rerr;
         if (!cli::resolveClosureOutputs(pc, flagRouted, input, result, t, ext.c_str(), outDirArg, outs, rerr,
-                                        h.backend()->crossDirImports())) {
+                                        h.backend()->crossDirImports() || h.backend()->linksWithoutImports(),
+                                        h.backend()->packageMarker(), &markers)) {
             emitTopLevel(rerr);
             continue;
         }
@@ -983,7 +1045,11 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg, cons
             if (!e.empty()) emitTopLevel(e);
             return e.empty();
         };
-        bool wrote = writeOut(outs[0], result.code, result.origins, {});
+        bool wrote = true;
+        for (std::size_t i = 0; wrote && i < markers.size(); ++i) // P43 D13: the package markers, as build writes them
+            if (!sink.isForeign(markers[i], cli::OutputSink::Claim{{}, header, {}}))
+                wrote = writeOut(markers[i], cli::packageMarkerText(*h.backend()), {}, {});
+        wrote = wrote && writeOut(outs[0], result.code, result.origins, {});
         // §4.5 module linking: also (re)write each imported user module's file, so editing an imported .pg
         // refreshes its own output — the entry file no longer inlines it.
         for (std::size_t i = 0; wrote && i < result.modules.size(); ++i)
@@ -1186,7 +1252,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
     // `build g1/a.pg g2/c.pg` wrote g2's `c.cs` into g1/ (and a g1/c.pg then "conflicted" with it). The default
     // sink is per group, not per input: a group is one project, and its multi-file C# build shares ONE prelude
     // (`__polyglot_prelude.cs`, keyed by output folder); a sink per input folder would emit one prelude per folder,
-    // and compiled together their `PolyglotProgram` members collide (CS0111).
+    // and compiled together their `PolyglotStd` members collide (CS0111).
     const fs::path defaultSink = o.outDirGiven ? o.outDir : entryDir;
     auto newSection = [&](const BackendHandle& h) -> SectionOut& {
         SectionOut& s = run.sections.emplace_back();
@@ -1232,12 +1298,32 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
         for (const auto& spec : importSpecifiers(e.source))
             if (auto canon = r.locate(spec, e.canon)) importedCanons.insert(*canon);
     }
+    std::vector<const In*> roots; // imported by another input = emitted in its closure, never as its own root
+    for (const auto& e : ins)
+        if (!importedCanons.count(e.canon)) roots.push_back(&e);
     for (const auto& t : targets) {
         SectionOut& sec = newSection(t.first);
         SharedPreludePhase prelude; // P40 §0: phase 1 collects, phase 2 writes
         bool targetOk = true;
-        for (const auto& e : ins) {
-            if (importedCanons.count(e.canon)) continue; // imported by another input — emitted in its closure
+        // P43 D14(c) (issue #86): the roots compile TOGETHER — one link, check and lowering, every module emitted once.
+        // Empty when they cannot share one compile (an error, roots disagreeing on a closure-scoped option): then
+        // each root compiles alone below, which also reports the exact diagnostics.
+        std::vector<EmitResult> shared;
+        if (roots.size() > 1) {
+            std::vector<RootSource> rs;
+            for (const In* e : roots) rs.push_back({e->canon, e->source});
+            FileModuleResolver r(root, dirOf(roots[0]->path));
+            const LibConfig l = closureLib(run, roots[0]->path, defaultSink, t.first, t.second.c_str(), lib, pc,
+                                           flagRouted, o.optionFlags);
+            shared = compileMany(rs, t.first, &r, l);
+        }
+        for (std::size_t i = 0; i < roots.size(); ++i) {
+            const In& e = *roots[i];
+            if (!shared.empty() && !shared[i].compileAlone) {
+                targetOk &= writeResult(run, sec, shared[i], e.path, defaultSink, t.first, t.second.c_str(), lib, pc,
+                                        flagRouted, &prelude);
+                continue;
+            }
             FileModuleResolver r(root, dirOf(e.path));
             targetOk &= emitOne(run, sec, e.source, e.path, defaultSink, t.first, t.second.c_str(), &r, lib, pc,
                                 flagRouted, o.optionFlags, &prelude);
@@ -1392,7 +1478,42 @@ int reconcileOutputs(RunState& run, const fs::path& recordPath, bool defaultReco
     return rc;
 }
 
+int runBuildCommand(const std::vector<std::string>& args);
+
+// P43 S1: `build --timings` prints, after the build, the wall-clock totals of each compile phase over every compile
+// the build ran (every root, every target), and the rest of the build ("other": config, resolution, file writes).
 int runBuild(const std::vector<std::string>& args) {
+    std::vector<std::string> rest;
+    bool timings = false;
+    for (const auto& a : args) {
+        if (a == "--timings") timings = true;
+        else rest.push_back(a);
+    }
+    if (!timings) return runBuildCommand(args);
+    enablePhaseTimings(true);
+    const auto start = std::chrono::steady_clock::now();
+    const int rc = runBuildCommand(rest);
+    const double total = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    enablePhaseTimings(false);
+    double phases = 0;
+    std::ostringstream table;
+    table.setf(std::ios::fixed);
+    table.precision(3);
+    for (const auto& p : phaseTimings()) {
+        phases += p.seconds;
+        table << "polyglot: timings: " << p.phase << " " << p.seconds << " s (" << p.count << "x, "
+              << (total > 0 ? 100.0 * p.seconds / total : 0.0) << " %)\n";
+    }
+    const double other = total > phases ? total - phases : 0.0;
+    table << "polyglot: timings: other " << other << " s (" << (total > 0 ? 100.0 * other / total : 0.0) << " %)\n";
+    const ParseCacheStats pcs = parseCacheStats();
+    table << "polyglot: timings: total " << total << " s; parse cache " << pcs.hits << " hits, " << pcs.misses
+          << " misses, " << pcs.entries << " entries\n";
+    std::cout << table.str();
+    return rc;
+}
+
+int runBuildCommand(const std::vector<std::string>& args) {
     std::vector<fs::path> inputs; // one or more .pg files (a multi-file project passes them all — §4.5)
     BuildOpts o;
     int targetFlags = 0;
@@ -1767,6 +1888,7 @@ int runCheck(const std::vector<std::string>& args) {
     LibConfig lib = parseLibList(libArg);
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
     lib.targetOptions = cli::targetOptionsFn(pc, {}, fs::absolute(input)); // P40 B1: same refusals as build
+    lib.sourceRoot = sourceRootOf(pc);                                     // P43 D18: as build
 
     // The reference target carries the full §3.A surface so a pure frontend gate never refuses
     // spuriously — derived from capabilities (P30 slice 4), not the name "csharp".
@@ -1936,25 +2058,67 @@ int completionKind(SymbolKind k) {
     }
 }
 
-// Read one Content-Length-framed message body from stdin. False on EOF.
-bool lspRead(std::string& body) {
+// P43 slice 13 (#86): stdin for the LSP reader thread, read through the file descriptor. A thread blocked in a stdio
+// read holds the FILE lock, which `exit()` may then wait for; a thread blocked in `read(0)` holds nothing, so the
+// process ends cleanly on `exit` while the reader still waits for input.
+class LspStdin {
+public:
+    int get() { // the next byte, or -1 at end of input
+        if (pos_ == len_) {
+            len_ = readSome(buf_, sizeof buf_);
+            pos_ = 0;
+            if (len_ <= 0) { len_ = 0; return -1; }
+        }
+        return static_cast<unsigned char>(buf_[pos_++]);
+    }
+private:
+    static long readSome(char* b, unsigned n) {
+#ifdef _WIN32
+        return _read(0, b, n);
+#else
+        for (;;) {
+            const ssize_t r = ::read(0, b, n);
+            if (r < 0 && errno == EINTR) continue;
+            return static_cast<long>(r);
+        }
+#endif
+    }
+    char buf_[1 << 16];
+    long pos_ = 0, len_ = 0;
+};
+
+// Read one Content-Length-framed message body. False on EOF.
+bool lspRead(LspStdin& in, std::string& body) {
     std::size_t len = 0;
     std::string line;
     int c;
     for (;;) {
         line.clear();
-        while ((c = std::getchar()) != EOF && c != '\n') if (c != '\r') line += static_cast<char>(c);
-        if (c == EOF && line.empty()) return false;
+        while ((c = in.get()) != -1 && c != '\n') if (c != '\r') line += static_cast<char>(c);
+        if (c == -1 && line.empty()) return false;
         if (line.empty()) break; // blank line ends the headers
         static const char* kCL = "Content-Length:";
         if (line.rfind(kCL, 0) == 0) len = std::strtoul(line.c_str() + std::strlen(kCL), nullptr, 10);
     }
     body.assign(len, '\0');
     std::size_t got = 0;
-    while (got < len) { std::size_t n = std::fread(&body[got], 1, len - got, stdin); if (!n) break; got += n; }
+    while (got < len) {
+        const int b = in.get();
+        if (b < 0) break;
+        body[got++] = static_cast<char>(b);
+    }
     body.resize(got);
     return true;
 }
+
+// P43 slice 13 (#86, D17): the messages the reader thread has framed, for the main thread. Shared through a
+// shared_ptr: the reader is detached and may outlive `runLsp`.
+struct LspInbox {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<std::string> bodies;
+    bool eof = false;
+};
 void lspSend(const std::string& body) {
     std::string h = "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n";
     std::fwrite(h.data(), 1, h.size(), stdout);
@@ -1962,28 +2126,38 @@ void lspSend(const std::string& body) {
     std::fflush(stdout);
 }
 
+// The key an open document's file has in the module graph: `FileModuleResolver::locate`'s canonical path
+// (`weakly_canonical`, which also settles uri-encoding and drive-letter case), so a buffer and the module an importer
+// resolves to compare as equal strings.
+std::string lspCanonicalPath(const std::string& uri) {
+    const fs::path p(uriToPath(uri));
+    std::error_code ec;
+    const fs::path canon = fs::weakly_canonical(p, ec);
+    return (ec ? p : canon).string();
+}
+
 // A ModuleResolver that serves an OPEN editor buffer's (possibly unsaved) text for any imported module the
 // editor currently has open, delegating to the on-disk resolver otherwise. So editing an imported .pg updates
-// its dependents live, before the import is saved. Matching is by real path (`fs::equivalent`, robust to
-// uri-encoding/drive-case), and only the source text is swapped — the canonical path (dedup/cycle identity)
-// stays the disk path, so transitive loading is unaffected.
+// its dependents live, before the import is saved. Only the source text is swapped — the canonical path (dedup/cycle
+// identity) stays the disk path, so transitive loading is unaffected. P43 slice 13 (#86): the buffer is found by its
+// canonical path in one lookup; this used to call `fs::equivalent` on every open buffer for every module read.
 class BufferResolver : public ModuleResolver {
 public:
-    BufferResolver(ModuleResolver& disk, const std::map<std::string, std::string>& buffers)
-        : disk_(disk), buffers_(buffers) {}
+    BufferResolver(ModuleResolver& disk, const std::map<std::string, std::string>& buffers,
+                   const std::unordered_map<std::string, std::string>& uriByCanon)
+        : disk_(disk), buffers_(buffers), uriByCanon_(uriByCanon) {}
     std::optional<std::string> locate(const std::string& spec, const std::string& importer) override {
         return disk_.locate(spec, importer);
     }
     std::optional<std::string> read(const std::string& canonicalPath) override {
-        for (const auto& kv : buffers_) {
-            std::error_code ec;
-            if (fs::equivalent(uriToPath(kv.first), canonicalPath, ec) && !ec) return kv.second;
-        }
+        if (auto u = uriByCanon_.find(canonicalPath); u != uriByCanon_.end())
+            if (auto b = buffers_.find(u->second); b != buffers_.end()) return b->second;
         return disk_.read(canonicalPath);
     }
 private:
     ModuleResolver& disk_;
     const std::map<std::string, std::string>& buffers_;
+    const std::unordered_map<std::string, std::string>& uriByCanon_;
 };
 
 struct LspServer {
@@ -1993,6 +2167,90 @@ struct LspServer {
     std::string root_;
     std::string lib_ = "io,math";
     bool utf16_ = false;  // negotiated position encoding: false = utf-8 (byte columns, no conversion) / true = utf-16.
+
+    // ---- P43 slice 13 (#86, D14(a), D17): the analysis schedule ----
+    // An edit marks its document and the open documents whose closure reaches it dirty; they are analyzed once the
+    // client has been quiet for kDebounce, or earlier when a request reads one of their models (`flush`), so a stale
+    // model is never served. All of it lives on the main thread.
+    static constexpr std::chrono::milliseconds kDebounce{200};
+    std::unordered_map<std::string, std::string> uriByCanon_; // an open file's canonical path -> its uri
+    std::map<std::string, std::string> canonOf_;              // uri -> its canonical path
+    // uri -> the parse-cache keys its last analysis read (its SourceMap's files: the entry path, module canons, std
+    // names), to find a changed module's importers and to prune the parse cache
+    std::map<std::string, std::unordered_set<std::string>> closure_;
+    std::set<std::string> dirty_;
+    std::chrono::steady_clock::time_point due_{};
+
+    bool pending() const { return !dirty_.empty(); }
+    std::chrono::steady_clock::time_point due() const { return due_; }
+
+    void open(const std::string& uri, std::string text) {
+        text_[uri] = std::move(text);
+        const std::string canon = lspCanonicalPath(uri);
+        canonOf_[uri] = canon;
+        uriByCanon_[canon] = uri;
+        markImporters(canon, uri); // an importer analyzed against the disk text now reads this buffer
+        analyzeDoc(uri);
+    }
+    void change(const std::string& uri, std::string text) {
+        text_[uri] = std::move(text);
+        dirty_.insert(uri);
+        if (auto c = canonOf_.find(uri); c != canonOf_.end()) markImporters(c->second, uri);
+        due_ = std::chrono::steady_clock::now() + kDebounce; // 200 ms of quiet after the LAST edit
+    }
+    void close(const std::string& uri) {
+        std::string canon;
+        if (auto c = canonOf_.find(uri); c != canonOf_.end()) canon = c->second;
+        text_.erase(uri);
+        model_.erase(uri);
+        sources_.erase(uri); // P43 slice 13: this map used to keep every closed document's SourceMap
+        closure_.erase(uri);
+        dirty_.erase(uri);
+        canonOf_.erase(uri);
+        if (!canon.empty()) {
+            if (auto b = uriByCanon_.find(canon); b != uriByCanon_.end() && b->second == uri) uriByCanon_.erase(b);
+            markImporters(canon, uri); // they read the buffer; the disk text applies again
+        }
+        pruneCache();
+    }
+    // A file changed or vanished on disk (or pgconfig.json changed): every open document may read it.
+    void watchedFilesChanged(const json::Value& changes) {
+        for (const auto& ch : changes.items())
+            if (ch["type"].asInt() == 3) { // Deleted: its parse can never be served again
+                const std::string u = ch["uri"].asString();
+                evictParseCache(lspCanonicalPath(u));
+                evictParseCache(uriToPath(u));
+            }
+        for (const auto& kv : text_) dirty_.insert(kv.first);
+        due_ = std::chrono::steady_clock::now() + kDebounce;
+    }
+    // Analyze `uri` now when it is dirty — before a request reads its model.
+    void flush(const std::string& uri) {
+        if (dirty_.count(uri)) analyzeDoc(uri);
+    }
+    // The debounce expired: analyze every dirty document.
+    void flushAll() {
+        const std::vector<std::string> due(dirty_.begin(), dirty_.end());
+        for (const auto& u : due)
+            if (text_.count(u)) analyzeDoc(u);
+            else dirty_.erase(u);
+    }
+    // Mark dirty every other open document whose last analysis read the module at `canon`.
+    void markImporters(const std::string& canon, const std::string& self) {
+        bool any = false;
+        for (const auto& [doc, keys] : closure_)
+            if (doc != self && keys.count(canon)) {
+                dirty_.insert(doc);
+                any = true;
+            }
+        if (any) due_ = std::chrono::steady_clock::now() + kDebounce;
+    }
+    // Keep only the parses some open document's closure still reaches.
+    void pruneCache() {
+        std::unordered_set<std::string> live;
+        for (const auto& [doc, keys] : closure_) live.insert(keys.begin(), keys.end());
+        pruneParseCache(live);
+    }
 
     // A range from 1-based (line,col) positions, emitted as 0-based LSP positions (byte columns).
     static std::string rangeJson(int sl, int sc, int el, int ec) {
@@ -2048,9 +2306,10 @@ struct LspServer {
     }
 
     void analyzeDoc(const std::string& uri) {
+        dirty_.erase(uri);
         DocContext ctx = contextFor(uri);
         FileModuleResolver disk(ctx.root, ctx.entryDir);
-        BufferResolver resolver(disk, text_); // see unsaved edits in open imported modules
+        BufferResolver resolver(disk, text_, uriByCanon_); // see unsaved edits in open imported modules
         AnalysisResult a = analyze(text_[uri], &resolver, parseLibList(ctx.libStr), uriToPath(uri));
         // Reserved/forbidden identifiers are per-target, which analyze() has no notion of — run the check
         // here for each configured target so a name a build would refuse squiggles live (P19 slice 14).
@@ -2069,6 +2328,10 @@ struct LspServer {
         }
         for (const auto& d : reserved.items()) a.diagnostics.push_back(d);
         model_[uri] = std::move(a.model);
+        auto& keys = closure_[uri]; // P43 slice 13: what this analysis read, for importers-only re-analysis
+        keys.clear();
+        for (const auto& f : a.sources.files)
+            if (!f.empty()) keys.insert(f);
         sources_[uri] = std::move(a.sources);
         // Only real files get squiggles. A `polyglot:<std>` virtual doc is read-only embedded std source we
         // analyze solely to power its semantic tokens / hover / go-to-def — analyzing it standalone may raise
@@ -2082,7 +2345,7 @@ struct LspServer {
     SemanticModel analyzeText(const std::string& uri, const std::string& text) {
         DocContext ctx = contextFor(uri);
         FileModuleResolver disk(ctx.root, ctx.entryDir);
-        BufferResolver resolver(disk, text_);
+        BufferResolver resolver(disk, text_, uriByCanon_);
         return std::move(analyze(text, &resolver, parseLibList(ctx.libStr), uriToPath(uri)).model);
     }
 
@@ -2102,11 +2365,12 @@ struct LspServer {
         if (!tgt.ok()) return empty();
         DocContext ctx = contextFor(uri);
         FileModuleResolver disk(ctx.root, ctx.entryDir);
-        BufferResolver resolver(disk, text_); // preview reflects unsaved edits in open imported modules
+        BufferResolver resolver(disk, text_, uriByCanon_); // preview reflects unsaved edits in open imported modules
         // P40 B1: the preview honours the same targetOptions a build would (it ignored `access` before).
         LibConfig lib = parseLibList(ctx.libStr);
         lib.forbiddenIdentifiers = ctx.forbidden;
         lib.targetOptions = cli::targetOptionsFn(ctx.pc, {}, fs::path(uriToPath(uri)));
+        lib.sourceRoot = sourceRootOf(ctx.pc); // P43 D18: as build
         EmitResult r = compile(text_[uri], tgt, &resolver, lib,
                                uriToPath(uri)); // P38: the open document is the entry (fileId 1)
         return "{\"target\":" + json::quote(targetName) + ",\"code\":" + json::quote(r.code) +
@@ -2228,7 +2492,7 @@ struct LspServer {
         if (!d) return "null";
         static const char* kindNames[] = {"fn", "type", "value", "param", "let", "field", "method", "case", "case"};
         std::string sig = std::string(kindNames[static_cast<int>(d->kind)]) + " " + d->name;
-        if (!d->type.name.empty()) sig += ": " + d->type.name;
+        if (!d->type.name.empty()) sig += ": " + declkey::strip(d->type.name); // P43 D15: the key stays inside the model
         std::string md = "```polyglot\n" + sig + "\n```";
         return "{\"contents\":{\"kind\":\"markdown\",\"value\":" + json::quote(md) + "}}";
     }
@@ -2395,8 +2659,49 @@ int runLsp(const std::vector<std::string>&) {
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
     LspServer srv;
-    std::string body;
-    while (lspRead(body)) {
+    // P43 slice 13 (#86, D17): a reader thread frames stdin into the inbox; everything else runs here. The loop waits
+    // for the next message, or — while an edit is pending — until the debounce deadline, then analyzes what is dirty.
+    auto inbox = std::make_shared<LspInbox>();
+    std::thread([inbox] {
+        LspStdin in;
+        std::string b;
+        while (lspRead(in, b)) {
+            {
+                std::lock_guard<std::mutex> lock(inbox->mu);
+                inbox->bodies.push_back(std::move(b));
+            }
+            inbox->cv.notify_one();
+            b.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(inbox->mu);
+            inbox->eof = true;
+        }
+        inbox->cv.notify_one();
+    }).detach(); // never joined: on `exit` it may still be waiting in read(0), which holds no lock
+    for (;;) {
+        // The deadline moves only on edits, so a stream of other requests cannot postpone the analysis.
+        if (srv.pending() && std::chrono::steady_clock::now() >= srv.due()) srv.flushAll();
+        std::string body;
+        bool got = false, eof = false;
+        {
+            std::unique_lock<std::mutex> lock(inbox->mu);
+            auto ready = [&] { return !inbox->bodies.empty() || inbox->eof; };
+            if (srv.pending()) inbox->cv.wait_until(lock, srv.due(), ready);
+            else inbox->cv.wait(lock, ready);
+            if (!inbox->bodies.empty()) {
+                body = std::move(inbox->bodies.front());
+                inbox->bodies.pop_front();
+                got = true;
+            } else {
+                eof = inbox->eof;
+            }
+        }
+        if (!got) {
+            if (eof) break;
+            srv.flushAll(); // 200 ms without a message since the last edit
+            continue;
+        }
         json::Value msg = json::parse(body);
         const std::string& method = msg["method"].asString();
         const json::Value& id = msg["id"];
@@ -2431,39 +2736,40 @@ int runLsp(const std::vector<std::string>&) {
         } else if (method == "exit") {
             break;
         } else if (method == "textDocument/didOpen") {
-            std::string uri = params["textDocument"]["uri"].asString();
-            srv.text_[uri] = params["textDocument"]["text"].asString();
-            srv.analyzeDoc(uri);
+            srv.open(params["textDocument"]["uri"].asString(), params["textDocument"]["text"].asString());
         } else if (method == "textDocument/didChange") {
-            std::string uri = params["textDocument"]["uri"].asString();
+            // P43 slice 13 (D17): the edited document and the open documents whose closure reads it are analyzed
+            // once the client has been quiet for 200 ms (or when a request reads one of them), not on every
+            // keystroke, and no longer every open document. The BufferResolver serves the unsaved text.
             const auto& changes = params["contentChanges"].items();
-            if (!changes.empty()) srv.text_[uri] = changes.back()["text"].asString(); // Full sync
-            // Re-analyze every open doc (not just the edited one) so a dependent importing this now-edited,
-            // still-unsaved buffer refreshes live — the BufferResolver serves the open text. Cheap for the
-            // handful of files an editor holds open; dependency-tracked re-analysis is a later optimization.
-            for (const auto& kv : srv.text_) srv.analyzeDoc(kv.first);
+            if (!changes.empty()) srv.change(params["textDocument"]["uri"].asString(), changes.back()["text"].asString()); // Full sync
         } else if (method == "workspace/didChangeWatchedFiles") {
-            // pgconfig.json changed — re-analyze every open document so their diagnostics reflect the new
-            // root/lib immediately (each analyzeDoc re-reads the manifest and re-publishes).
-            for (const auto& kv : srv.text_) srv.analyzeDoc(kv.first);
+            // pgconfig.json (root/lib) or a module on disk changed: every open document is re-analyzed (each
+            // analyzeDoc re-reads the manifest), after the debounce; a deleted file's parse is evicted.
+            srv.watchedFilesChanged(params["changes"]);
         } else if (method == "textDocument/didClose") {
             std::string uri = params["textDocument"]["uri"].asString();
-            srv.text_.erase(uri);
-            srv.model_.erase(uri);
+            srv.close(uri);
             if (uri.rfind("file:", 0) == 0) srv.publishDiagnostics(uri, {}); // clear squiggles for a closed file
         } else if (method == "textDocument/definition") {
+            srv.flush(params["textDocument"]["uri"].asString()); // D17: never answer from a stale model
             lspReply(id, srv.definition(params));
         } else if (method == "textDocument/documentSymbol") {
+            srv.flush(params["textDocument"]["uri"].asString());
             lspReply(id, srv.documentSymbol(params));
         } else if (method == "textDocument/formatting") {
-            lspReply(id, srv.formatting(params));
+            lspReply(id, srv.formatting(params)); // reads the text only
         } else if (method == "textDocument/semanticTokens/full") {
+            srv.flush(params["textDocument"]["uri"].asString());
             lspReply(id, srv.semanticTokens(params));
         } else if (method == "textDocument/references") {
+            srv.flush(params["textDocument"]["uri"].asString());
             lspReply(id, srv.references(params));
         } else if (method == "textDocument/rename") {
+            srv.flush(params["textDocument"]["uri"].asString());
             lspReply(id, srv.rename(params));
         } else if (method == "textDocument/completion") {
+            srv.flush(params["textDocument"]["uri"].asString());
             lspReply(id, srv.completion(params));
         } else if (method == "polyglot/moduleSource") {
             // Custom request: serve an embedded std module's source for a `polyglot:<name>` virtual document.
@@ -2474,6 +2780,7 @@ int runLsp(const std::vector<std::string>&) {
             // Custom request: emit a live in-memory preview of the target source for an open .pg doc.
             lspReply(id, srv.generatedSource(params));
         } else if (method == "textDocument/hover") {
+            srv.flush(params["textDocument"]["uri"].asString());
             lspReply(id, srv.hover(params));
         } else if (!id.isNull()) {
             lspReply(id, "null"); // unknown request — answer so the client doesn't hang

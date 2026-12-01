@@ -1,6 +1,7 @@
 #include "mintplayer/polyglot/backend_spec_json.hpp"
 
 #include <algorithm>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -172,7 +173,96 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
     r.spec.constArrayOpen  = strOr("constArrayOpen", "[");
     r.spec.constArrayClose = strOr("constArrayClose", "]");
     r.spec.linksWithoutImports   = doc["linksWithoutImports"].asBool(false);
-    r.spec.forbidsShadowedLocals = doc["forbidsShadowedLocals"].asBool(false);
+    {
+        // P43 D4: `localScoping` replaces the boolean `forbidsShadowedLocals` (which meant "noShadow"); a manifest that
+        // still carries the old key hears its replacement rather than having it ignored.
+        if (doc["forbidsShadowedLocals"].kind != json::Value::Kind::Null)
+            r.errors.push_back("backend spec: 'forbidsShadowedLocals' was replaced by 'localScoping' — write "
+                               "\"localScoping\": \"noShadow\" for a target that forbids a nested local reusing an "
+                               "enclosing name (C# CS0136)");
+        const json::Value& ls = doc["localScoping"];
+        const std::string s = ls.kind == json::Value::Kind::String ? ls.asString() : std::string();
+        if (ls.kind == json::Value::Kind::Null || s == "lexical") r.spec.localScoping = LocalScoping::Lexical;
+        else if (s == "noShadow") r.spec.localScoping = LocalScoping::NoShadow;
+        else if (s == "function") r.spec.localScoping = LocalScoping::Function;
+        else
+            r.errors.push_back("backend spec: 'localScoping' must be \"lexical\", \"noShadow\" or \"function\"");
+    }
+    {
+        const json::Value& ng = doc["namespaceGranularity"]; // P43 D15
+        const std::string s = ng.kind == json::Value::Kind::String ? ng.asString() : std::string();
+        if (ng.kind == json::Value::Kind::Null || s == "closure") r.spec.namespaceGranularity = NamespaceGranularity::Closure;
+        else if (s == "directory") r.spec.namespaceGranularity = NamespaceGranularity::Directory;
+        else if (s == "file") r.spec.namespaceGranularity = NamespaceGranularity::File;
+        else
+            r.errors.push_back("backend spec: 'namespaceGranularity' must be \"file\", \"directory\" or \"closure\"");
+    }
+    if (const json::Value& ml = doc["moduleLayout"]; ml.kind != json::Value::Kind::Null) { // P43 D18
+        if (ml.kind != json::Value::Kind::Object) {
+            r.errors.push_back("backend spec: 'moduleLayout' must be an object");
+        } else {
+            ModuleLayout& l = r.spec.moduleLayout;
+            l.present = true;
+            l.classSuffix = ml["classSuffix"].asString();
+            l.separator = ml["separator"].asString();
+            l.qualifiedPrefix = ml["qualifiedPrefix"].asString();
+            l.rootOption = ml["rootOption"].asString();
+            l.caseInsensitive = ml["caseInsensitive"].asBool(false);
+            l.preludeClass = ml["preludeClass"].asString();
+            l.namespacesHideTypes = ml["namespacesHideTypes"].asBool(false);
+            if (const json::Value& ic = ml["identifierCharacters"]; ic.kind != json::Value::Kind::Null) {
+                l.identifierCharacters = ic.kind == json::Value::Kind::String ? ic.asString() : std::string();
+                if (!isIdentifierRule(l.identifierCharacters))
+                    r.errors.push_back("backend spec: 'moduleLayout.identifierCharacters' must be one of " +
+                                       std::string(kIdentifierRules));
+            }
+            static const std::set<std::string> kinds{"record", "class", "interface", "enum", "union", "unionCase"};
+            if (const json::Value& nm = ml["namespaceMembers"]; nm.kind == json::Value::Kind::Array) {
+                for (const auto& k : nm.items())
+                    if (k.kind == json::Value::Kind::String && kinds.count(k.asString()))
+                        l.namespaceMembers.push_back(k.asString());
+                    else
+                        r.errors.push_back("backend spec: 'moduleLayout.namespaceMembers' entries must be one of "
+                                           "record, class, interface, enum, union, unionCase");
+            } else if (nm.kind != json::Value::Kind::Null) {
+                r.errors.push_back("backend spec: 'moduleLayout.namespaceMembers' must be an array");
+            }
+            if (l.classSuffix.empty() || l.separator.empty())
+                r.errors.push_back("backend spec: 'moduleLayout' needs a non-empty 'classSuffix' and 'separator'");
+            if (r.spec.namespaceGranularity != NamespaceGranularity::Directory)
+                r.errors.push_back("backend spec: 'moduleLayout' needs \"namespaceGranularity\": \"directory\"");
+        }
+    } else if (r.spec.namespaceGranularity == NamespaceGranularity::Directory) {
+        r.errors.push_back("backend spec: \"namespaceGranularity\": \"directory\" needs a 'moduleLayout'");
+    }
+    if (const json::Value& ri = doc["relativeImports"]; ri.kind != json::Value::Kind::Null) { // P43 D13
+        if (ri.kind != json::Value::Kind::Object) {
+            r.errors.push_back("backend spec: 'relativeImports' must be an object");
+        } else {
+            RelativeImports& x = r.spec.relativeImports;
+            x.style = ri["style"].asString();
+            if (x.style != "esm" && x.style != "slash" && x.style != "dotted")
+                r.errors.push_back("backend spec: 'relativeImports.style' must be \"esm\", \"slash\" or \"dotted\"");
+            if (const json::Value& ic = ri["identifierCharacters"]; ic.kind != json::Value::Kind::Null) {
+                x.identifierCharacters = ic.kind == json::Value::Kind::String ? ic.asString() : std::string();
+                if (!isIdentifierRule(x.identifierCharacters))
+                    r.errors.push_back("backend spec: 'relativeImports.identifierCharacters' must be one of " +
+                                       std::string(kIdentifierRules));
+            }
+            if (const json::Value& rs = ri["reserved"]; rs.kind == json::Value::Kind::Array) {
+                for (const auto& w : rs.items())
+                    if (w.kind == json::Value::Kind::String) x.reserved.push_back(w.asString());
+                    else r.errors.push_back("backend spec: 'relativeImports.reserved' entries must be strings");
+            } else if (rs.kind != json::Value::Kind::Null) {
+                r.errors.push_back("backend spec: 'relativeImports.reserved' must be an array");
+            }
+        }
+    }
+    if (const json::Value& pm = doc["packageMarker"]; pm.kind != json::Value::Kind::Null) { // P43 D13
+        r.spec.packageMarker = pm.kind == json::Value::Kind::String ? pm.asString() : std::string();
+        if (r.spec.packageMarker.empty() || r.spec.packageMarker.find_first_of("/\\.") != std::string::npos)
+            r.errors.push_back("backend spec: 'packageMarker' must be a non-empty file stem (no folder, no extension)");
+    }
     r.spec.expressionOnlyLambdas = doc["expressionOnlyLambdas"].asBool(false);
     r.spec.nativeCompoundAssign  = doc["nativeCompoundAssign"].asBool(false);
     r.spec.operandSnapshot       = doc["operandSnapshot"].asString();
@@ -287,6 +377,7 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
         r.spec.genericsStyle       = gen["style"].asString();
         r.spec.genericsBoundsIntro = gen["boundsIntro"].asString();
         r.spec.genericsBoundsSep   = gen["boundsSep"].asString();
+        r.spec.genericsClassMarker = gen["classMarker"].asString(); // P43 D9
         for (const json::Value& k : gen["erase"].items())
             if (k.kind == json::Value::Kind::String) r.spec.genericsErase.insert(k.asString());
     }
@@ -418,7 +509,10 @@ std::string backendSpecToJson(const BackendSpec& spec) {
         std::sort(er.begin(), er.end()); // deterministic serialization
         gen = ",\"generics\":{\"style\":" + json::quote(spec.genericsStyle) +
               ",\"boundsIntro\":" + json::quote(spec.genericsBoundsIntro) +
-              ",\"boundsSep\":" + json::quote(spec.genericsBoundsSep) + ",\"erase\":[";
+              ",\"boundsSep\":" + json::quote(spec.genericsBoundsSep) +
+              (spec.genericsClassMarker.empty() ? std::string()
+                                                : ",\"classMarker\":" + json::quote(spec.genericsClassMarker)) +
+              ",\"erase\":[";
         for (std::size_t i = 0; i < er.size(); ++i) { if (i) gen += ","; gen += json::quote(er[i]); }
         gen += "]}";
     }
@@ -574,7 +668,41 @@ std::string backendSpecToJson(const BackendSpec& spec) {
            ",\"constArrayOpen\":" + json::quote(spec.constArrayOpen) +
            ",\"constArrayClose\":" + json::quote(spec.constArrayClose) +
            std::string(",\"linksWithoutImports\":") + (spec.linksWithoutImports ? "true" : "false") +
-           std::string(",\"forbidsShadowedLocals\":") + (spec.forbidsShadowedLocals ? "true" : "false") +
+           std::string(",\"localScoping\":") +
+               (spec.localScoping == LocalScoping::NoShadow   ? "\"noShadow\""
+                : spec.localScoping == LocalScoping::Function ? "\"function\""
+                                                              : "\"lexical\"") +
+           std::string(",\"namespaceGranularity\":") +
+               (spec.namespaceGranularity == NamespaceGranularity::File        ? "\"file\""
+                : spec.namespaceGranularity == NamespaceGranularity::Directory ? "\"directory\""
+                                                                               : "\"closure\"") +
+           (!spec.moduleLayout.present
+                ? std::string()
+                : ",\"moduleLayout\":{\"classSuffix\":" + json::quote(spec.moduleLayout.classSuffix) +
+                      ",\"separator\":" + json::quote(spec.moduleLayout.separator) +
+                      ",\"qualifiedPrefix\":" + json::quote(spec.moduleLayout.qualifiedPrefix) +
+                      ",\"rootOption\":" + json::quote(spec.moduleLayout.rootOption) +
+                      ",\"caseInsensitive\":" + (spec.moduleLayout.caseInsensitive ? "true" : "false") +
+                      ",\"preludeClass\":" + json::quote(spec.moduleLayout.preludeClass) +
+                      ",\"namespacesHideTypes\":" + (spec.moduleLayout.namespacesHideTypes ? "true" : "false") +
+                      ",\"identifierCharacters\":" + json::quote(spec.moduleLayout.identifierCharacters) +
+                      ",\"namespaceMembers\":[" +
+                      [&] {
+                          std::string s;
+                          for (const auto& k : spec.moduleLayout.namespaceMembers)
+                              s += (s.empty() ? "" : ",") + json::quote(k);
+                          return s;
+                      }() +
+                      "]}") +
+           ",\"relativeImports\":{\"style\":" + json::quote(spec.relativeImports.style) +
+           ",\"identifierCharacters\":" + json::quote(spec.relativeImports.identifierCharacters) + ",\"reserved\":[" +
+           [&] {
+               std::string s;
+               for (const auto& w : spec.relativeImports.reserved) s += (s.empty() ? "" : ",") + json::quote(w);
+               return s;
+           }() +
+           "]}" +
+           (spec.packageMarker.empty() ? std::string() : ",\"packageMarker\":" + json::quote(spec.packageMarker)) +
            std::string(",\"expressionOnlyLambdas\":") + (spec.expressionOnlyLambdas ? "true" : "false") +
            std::string(",\"nativeCompoundAssign\":") + (spec.nativeCompoundAssign ? "true" : "false") +
            (spec.operandSnapshot.empty() ? std::string() : ",\"operandSnapshot\":" + json::quote(spec.operandSnapshot)) +

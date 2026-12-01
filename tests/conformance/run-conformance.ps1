@@ -93,6 +93,8 @@ $expectedRefusers = @(
     'init_order_setter_op',
     # Review round 7 — language half: a compound `+=` through a user arithmetic operator (the gate above).
     'init_order_static_compound',
+    # P43 D10 (#94): user arithmetic operators reached through a bounded type parameter (the gate above).
+    'generic_bound_operators',
     # P42 R4 (T4.4): an override setter writing through `super.flags = v` (the property-setter gate).
     'super_property_write'
 )
@@ -226,7 +228,10 @@ function Invoke-ProgramWorker {
         $progTargets = @($progTargets | Where-Object { $_ -ne 'php' })
     }
 
-    $dir = Join-Path $work $name
+    # P43 D13: the program's folder is its Python package (run as `-m pg_<name>.<stem>` from $work), so it gets a
+    # prefix no stdlib module has — programs named `collections` or `math` would otherwise resolve to the stdlib's.
+    $pkg = "pg_$name"
+    $dir = Join-Path $work $pkg
     try {
         # 1. Copy the source into the per-program dir and write its own pgconfig (entry-relative discovery).
         Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
@@ -344,7 +349,8 @@ function Invoke-ProgramWorker {
             $label = $labelOf[$t]
             switch ($t) {
                 'typescript' { $rr = Invoke-WithTimeout -FilePath $node   -Arguments @($file) -WorkingDirectory $dir }
-                'python'     { $rr = Invoke-WithTimeout -FilePath $py     -Arguments @('-X', 'utf8', $file) -WorkingDirectory $dir } # S1: UTF-8 stdout on every OS
+                # S1: UTF-8 stdout on every OS. P43 D13: the output is a package (relative imports), run as a module.
+                'python'     { $rr = Invoke-WithTimeout -FilePath $py     -Arguments @('-X', 'utf8', '-m', "$pkg.$stem") -WorkingDirectory $work }
                 'php'        { $rr = Invoke-WithTimeout -FilePath $phpExe  -Arguments @($file) -WorkingDirectory $dir -MergeStdErr }
             }
             if ($rr.TimedOut) { $lines.Add("[FAIL] $name : timed out after 60s ($t)"); return (& $result $false) }

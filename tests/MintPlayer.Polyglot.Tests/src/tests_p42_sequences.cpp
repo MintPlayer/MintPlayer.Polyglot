@@ -53,7 +53,7 @@ void run_p42_sequences() {
               "P42 D21: the TS entry imports the specializations it calls and defines none");
         EmitResult py = compileStd(kUses, findTarget("python"));
         check(py.ok && has(moduleCode(py, "__polyglot_std_sequences"), "def _pg_List_i32__sum(self") &&
-                  has(py.code, "from __polyglot_std_sequences import"),
+                  has(py.code, "from .__polyglot_std_sequences import"),
               "P42 D21: Python writes std.sequences once and imports from it" + diagText(py));
     }
 
