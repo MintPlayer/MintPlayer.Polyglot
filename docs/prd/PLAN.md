@@ -3722,7 +3722,7 @@ bundle size weigh most) and settled in a grilling round that added D21–D23.
   unbound one is refused at its use site, not at load. `docs/plugin-authoring.md` lists them under §3.3 "The
   P42 bindings".
 
-## P43 — Issue batch #85–#99: thirteen issues in one PR — 🚧 slices 1–15 built (2026-11-30; PRD `docs/prd/issue-85-99-batch/`, 6-agent investigation + grilling round, D1–D18 locked, PR #100)
+## P43 — Issue batch #85–#99: thirteen issues in one PR — ✅ merged (2026-12-01 as `5fee917`, v0.10.9; PRD `docs/prd/issue-85-99-batch/`, 6-agent investigation + grilling round, D1–D18 locked, PR #100)
 
 **Status (2026-11-30):** slices 1–13 and 15 are built and pass CI slice by slice; the per-slice "as built" notes and
 CI rounds are in the P43 PLAN's status table. Slice 14 (`compileMany`) passed spike S2's gate through the maintainer:
@@ -3771,3 +3771,19 @@ matrix are in its `PLAN.md`.
     - a `T: class` marker declares a reference-type parameter, chosen so that future structs change nothing;
     - the shared directory comes from the output template's leading directory part, never from the module graph;
     - Python output gets explicit `__init__.py` files and relative imports.
+
+## P44 — Mercator batch #101–#104, #106–#108: seven issues in three PRs — 📝 planned (2026-12-01; PRD `docs/prd/issue-101-108-batch/`, 4-agent investigation)
+
+Mercator's DWG/DXF library hit seven issues on 0.10.9. Six have the P43 shape: valid `.pg`, exit 0, and output that fails to
+compile or gives a different value. #108 is a silent wrong value on TS: `(i16)(flags & 0xFFFF)` lost its operand's
+parentheses. #103 is size only. The maintainer allowed a split into two or three PRs (D10):
+- **PR A → v0.10.10:** #108 (the TS cast operand goes in unary position), #106 (C# `default:`, and an arm after a
+  catch-all is an error), #107 (a positive `for`-iterability rule), #101 (a key-aware interpolation guard and a
+  `sourceRoot` key), #102 (skipped attribute records have no runtime binding, so imports drop them).
+- **PR B → v0.10.11:** #104 (TS widens a mutable read compared with a literal; D8 waits for spike S3 and the
+  maintainer).
+- **PR C → v0.10.12:** #103 (per-case unwrap helpers), only if spike S4 says go; otherwise the issue stays open with
+  the numbers.
+
+Evidence is in `ANALYSIS.md`, decisions D1–D10 in `PRD.md`, and spikes S1–S4, slices and the test matrix in its
+`PLAN.md`.

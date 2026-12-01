@@ -1,0 +1,102 @@
+# P44 — Mercator batch #101–#104, #106–#108: implementation plan
+
+This plan goes with [PRD.md](./PRD.md). The evidence for each issue, with file:line references at `5fee917`, is in
+[ANALYSIS.md](./ANALYSIS.md). **Three PRs** (D10), merged in order. Each merge auto-tags the next patch.
+
+| PR | Branch | Issues | Release |
+|---|---|---|---|
+| A | `issue-101-108-batch` | #108, #106, #107, #101, #102 | v0.10.10 |
+| B | `issue-104-ts-narrowing` (from master after A merges) | #104 | v0.10.11 |
+| C | `issue-103-meta-setters` (from master after B merges), **only on S4's go** | #103 | v0.10.12 |
+
+**Discipline (CLAUDE.md):**
+- Nothing is built or tested locally. Implement every slice of a PR, commit, push, and let GitHub Actions verify. When
+  CI is red, read `--log-failed` first, then fix only that.
+- A spike that needs the compiler runs as a test committed on the branch, and CI runs it. S1–S4 need only the released
+  0.10.9 CLI, `node`, `tsc` and `esbuild`, or reading files, so they run locally, as P43's S4 did.
+- Mercator (MintPlayer.Spark) is **read only**. The spikes may read its sources and its emitted TS, never edit them.
+- **Keep these docs current.** The conversation compacts, so record each spike result and slice status here as it
+  lands.
+
+## Spikes
+
+| S | PR | Question | How it runs | Exit criterion → what it decides |
+|---|---|---|---|---|
+| S1 | A | What values must `(T)(operand)` give for every narrow width and every operand shape? (#108) | **Local, node and Python only.** For i8, i16, u8, u16, u32, i32 crossed with `&`, `\|`, `^`, `??` (both sides null and non-null), `a & b \| c`, `if`, `a + 1`, `a << b`, `~a` and unary `-`: compute the C# value by two's-complement arithmetic (Python), and confirm that correctly parenthesized JS gives the same value (node). Include the issue's rows (61152 & 0xFFFF → -4384, …). | The rows of `tests/conformance/programs/int_cast_operands.pg` and its `.expected`. Any row where the two disagree under correct parentheses is a second bug, and it is reported before slice A1. |
+| S2 | A | What do the stricter rules (D3, D4) break, and which extern types do all targets iterate? (#107, #106) | **Local, read only.** Grep every `.pg` in the repo (the std sources embedded in src/compiler.cpp, tests/conformance/programs, tests/library, tests/scale's generator, docs/lang/samples) and Mercator's 89 sources (`C:\Repos\MintPlayer.Spark\libs\mercator\cad`) for a `for` over anything other than a range, a `List`, an array or an `Iterable`, and for a match arm after an unguarded `_` or binding. List the extern classes with `operator fn get` (e.g. `Bytes`) and check each target's emitted loop over them. Read the std string API for the hint `for c in s` should give. | The D4 allow-list; the string hint text; the in-repo sources to fix in PR A; Mercator's affected sites for the PR description. |
+| S3 | B | Which spelling, and how much noise? (#104) | **Local:** a `tsc --strict` matrix (left side widened vs. literal side widened) over number, bool, string, numeric and string enums, bigint, `T \| null`, `switch`, `?.`, and the early-return form. Then count the compares in Mercator's emitted TS (`libs/mercator/cad/src/generated`, read only) and in a 0.10.9 build of the conformance programs that D8 would widen. | The spelling. The noise count goes to the maintainer, who confirms D8's sound local rule or asks for the narrower one. |
+| S4 | C | Does option 2 fit, and what does it save? (#103) | **(a) Local measurement:** a node script rewrites a scratch copy of Mercator's `src/generated/io/dxf/dxfmaps.ts` into the option-1 and option-2 shapes, minifies all three with esbuild, and gzips them. **(b) Design read:** what `desugarMetaTable`/`metaEntry` need to synthesize one module-private function per (union, case, payload type): the name under D15, the visibility, the LSP model, and the placement on Python and PHP. Estimate the size. | **Go** if option 2 is at most M and saves at least ~40 % minified. Otherwise there is no PR C, and #103 gets a comment with the table and the reason. |
+
+Record the results in [spikes/README.md](./spikes/README.md).
+
+## PR A slices (dependency order)
+
+| # | Slice | Closes | Main code | Size |
+|---|---|---|---|---|
+| A0 | **Spikes S1, S2.** | — | scratch only; results in spikes/README.md | S |
+| A1 | **TS cast operands (D1).** Both cast sites use `emitChild side:"unary"`. The `wrap` operand rule goes into docs/plugin-authoring.md. | #108 | typescript json:972–979, 1110–1118 | S |
+| A2 | **Match arms (D3, then D2).** Sema refuses an arm after an unguarded catch-all. The C# statement branch prints `default:` / `case var _ when` and drops the stray `;`. The C# goldens are updated. | #106 | src/sema.cpp ~6990–7030; csharp json:1111–1148 | S–M |
+| A3 | **`for` iterability (D4).** A positive rule in `StmtKind::For`, with S2's allow-list. `refuseNonIterableExtern` → `refuseNonIterable`. In-repo sources from S2 are fixed. SPEC §5 and §8. | #107 | src/sema.cpp:3846, 3912–3930, 4856 | S–M |
+| A4 | **Interpolation holes (D5).** The key-aware `parenIfContains`. | #101 | src/emitter_base.cpp:629 | S |
+| A5 | **`sourceRoot` (D6).** The key, the validation, `sourceRootOf`, the reworded refusal, README and SPEC. | #101 | pgconfig.hpp ~249/514–603; main.cpp:485; src/compiler.cpp:4464 | S |
+| A6 | **Unemitted attributes leave the imports (D7).** Lowering records the skipped records, and `unboundByCanon` marks them `'u'`. | #102 | lower.cpp:537; src/compiler.cpp ~4032–4175, ~5296 | S |
+| A7 | **Docs and close-out.** SPEC, README, plugin-authoring, a `## P44` section in docs/prd/PLAN.md, the CLAUDE.md status line (P43 merged, P44 in flight), and the PR description with `Closes #101 #102 #106 #107 #108` and Mercator's S2 list. | — | docs | S |
+
+Order: A3 after S2. A2 before A7's SPEC text. Everything else is independent.
+
+## PR B slices
+
+| # | Slice | Closes | Main code | Size |
+|---|---|---|---|---|
+| B0 | **Spike S3**, then the maintainer confirms D8. | — | scratch | S |
+| B1 | **The widening fact and trait (D8).** The `Binary` fact (ir.hpp), set in lower.cpp next to `snapshotLhs` and gated on the trait. `node.widenLhs` and `node.lhsType`. The TS `Binary` arm and `switch`. | #104 | ir.hpp:134–150; lower.cpp ~1363–1371; src/emitter_base.cpp:96–108; typescript json:39–41, 4202 | M |
+| B2 | **Docs.** plugin-authoring (the trait), PLAN.md, CLAUDE.md. | — | docs | S |
+
+## PR C slices (only on S4's go)
+
+| # | Slice | Closes | Main code | Size |
+|---|---|---|---|---|
+| C0 | **Spike S4.** | — | scratch | S |
+| C1 | **Per-case unwrap helpers (D9).** Synthesized module-private functions; `metaEntry` calls them. The goldens in tests_p42_meta.cpp. | #103 | src/sema.cpp:4251–4460, 4671–4740 | M–L |
+| C2 | **Docs.** | — | docs | S |
+
+## Test matrix
+
+Unit tests go in a new `tests/MintPlayer.Polyglot.Tests/src/tests_p44.cpp`, with `run_p44()`. It needs a `<ClCompile>` in
+the Tests `.vcxproj` and `.filters`, a declaration in test_support.hpp, and the call in tests_main.cpp. CMake globs
+the folder. Value and compile checks go in `tests/conformance/programs`: the csc oracle compiles C#, and the library leg
+runs strict `tsc` over the TS output.
+
+| Issue | Unit test (tests_p44.cpp) | Conformance (runs on CI) |
+|---|---|---|
+| #108 | TS: `((f & 0xFFFF) << 16 >> 16)` and `((a ?? b) \| 0)`; an atom stays bare (`(f << 16 >> 16)`); C#, Python and PHP output unchanged. | **`int_cast_operands.pg` + `.expected`** (S1's rows): the C# oracle, node, Python and PHP must all print the same values, and the `.expected` pins them (-4384, -1, 255, 4294967295, 1, …). |
+| #106 | C#: no `case _`, `default:` present, `case var _ when` for a guarded arm, the expression form still has `_ =>`. Sema: an arm after `_` and after a binding is an error, in both forms. | `match_statement_wildcard.pg` + `.expected`: a statement match with `_`, a guarded `_`, a binding arm and nested `_`. csc must compile it. |
+| #107 | Sema: `for` over `Set`, `Queue`, `Map`, `string`, `i32`, a class or an indexer class is refused with its hint; a range, a `List`, an array, a `yield` result and `s.toList()` pass. | — (a refusal; the unit test covers it) |
+| #101 | C#: `{(global::App.Geo.ShapesModule.name(v))}` and no `{global::`. `sourceRoot`: the key is parsed and validated, namespaces are relative to it, and an outside module is refused with the new text. | `interp_cross_namespace/` (an entry plus a sub-folder module) + `.expected`: csc compiles the qualified hole. |
+| #102 | TS and Python: the model module does not import `NeverQueried`; every imported name is exported; the aliased and only-unqueried variants; C# and PHP byte-identical. | `meta_unqueried_attr/` (attrs, model, main): strict `tsc` and Python's import must both pass. |
+| #104 | TS: `(cursor.code as number) === 100` (S3's spelling); a `let` field stays plain; C#, Python and PHP unchanged. | `narrow_after_call.pg`: the `Cursor` shape plus the bool and string variants. Strict `tsc` must accept it, and all targets print the same values. |
+| #103 | The helper is called; there is one helper per (union, case); messages unchanged. | The existing `meta_members_*` programs. |
+
+## Release (each PR)
+
+1. Push, then read CI with `gh pr checks`.
+2. The maintainer queues the PR (`/queue`, posted from the PowerShell tool so Git Bash does not rewrite the leading
+   `/`; read the comment back). The queue merges once every check is green.
+3. `auto-tag.yml` tags the next patch. Make sure the PR has no `release:minor`/`release:major` label. `release.yml`
+   then publishes the CLI, the npm plugins, NuGet and the VS Code extension.
+4. Confirm with `gh run list --workflow release.yml --limit 1`. On a failure, re-dispatch with
+   `gh workflow run release.yml --ref v0.10.1x`.
+5. Close-out: the issues close through `Closes #…`. Any issue left open gets a comment with the reason.
+
+## Status
+
+| Item | State |
+|---|---|
+| Investigation (4 agents) | ✅ 2026-12-01, ANALYSIS.md |
+| PRD / PLAN | ✅ v1.0, 2026-12-01 |
+| S1, S2 | ⏳ |
+| PR A slices A1–A7 | ⏳ |
+| S3, D8 confirmation | ⏳ (after PR A) |
+| PR B | ⏳ |
+| S4, D9 gate | ⏳ |
+| PR C | ⏳ |

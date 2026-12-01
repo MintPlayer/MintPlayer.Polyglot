@@ -198,13 +198,19 @@ The `scale / typescript` and `scale / csharp` legs now block every PR.
 
 **P43** (issues #85, #86, #89–#99 in one PR: literal typing, C# names, bounded generics, union cases across modules,
 merged imports, a shared std directory, Python packages, cross-root reuse and the LSP loop, plus module-scoped
-names and a directory = namespace / file = class layout on C# and PHP; `docs/prd/issue-85-99-batch/`) is on branch
-`issue-85-99-batch` (PR #100), D1–D18 locked 2026-11-30. Slices 1–15 are built; slice 14 compiles a build's roots
-together (`compileMany`: one link, check and lowering, every module emitted once), which rests on **D16's rule R1** —
-a module's emitted text depends only on the module, what it imports, the target and the config, never on who
-imports it. Keep it when touching lowering or emission. Python output is now a package (run with `python -m`).
+names and a directory = namespace / file = class layout on C# and PHP; `docs/prd/issue-85-99-batch/`) is merged
+(`5fee917`, PR #100, v0.10.9). Slice 14 compiles a build's roots together (`compileMany`: one link, check and
+lowering, every module emitted once), which rests on **D16's rule R1** — a module's emitted text depends only on the
+module, what it imports, the target and the config, never on who imports it. Keep it when touching lowering or
+emission. Python output is now a package (run with `python -m`).
 
-**Next step:** P43 merge (maintainer), issue #74, P23 verification, or the P22 tail.
+**P44** (issues #101–#104 and #106–#108, which came from Mercator's DWG/DXF library on 0.10.9;
+`docs/prd/issue-101-108-batch/`) ships as three PRs:
+- **A** (branch `issue-101-108-batch`): #108, #106, #107, #101 and #102 → v0.10.10.
+- **B:** #104 → v0.10.11.
+- **C:** #103 → v0.10.12, only if spike S4 says go.
+
+**Next step:** P44 (spikes S1/S2, then PR A's slices), issue #74, P23 verification, or the P22 tail.
 
 To verify a build: `pwsh scripts/build-and-test.ps1` (build → unit tests → differential C#/TS/Python
 conformance), or the **`/build-and-test`** skill.
