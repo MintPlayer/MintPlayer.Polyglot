@@ -30,7 +30,7 @@ can fix. **"After" is the state the pull request must reach.**
 | `hash_map` | #111.1 | does not build | 4 × green (`Map` stands in) | 4 × green |
 | `money_rounding` | #74 F1 | does not build | 4 × green | 4 × green |
 
-**Unit tests**, `tests/MintPlayer.Polyglot.Tests/src/tests_p45.cpp` (registered; checked with `g++ -fsyntax-only`, not run):
+**Unit tests**, `tests/MintPlayer.Polyglot.Tests/src/tests_p45.cpp` (registered; they run in CI):
 
 | Test | Pins | Slice |
 |---|---|---|
@@ -53,15 +53,15 @@ from the tests-only commit, let that run finish (`cancel-in-progress` would stop
 | S3 | Do the `List` members and their messages agree? | `list_members` with `polyfill/collx.pg`. | ✅ → D5, D6. Also found the `removeAll` crash, and that `HashMap` must be an extern binding (a generic `.pg` wrapper cannot return `V?`). |
 | S4 | Which helper rounds an `i64`/`u64` to `f32` once? | `helpers.py`, C# as the oracle. | ✅ 6,014 integers, 0 wrong; rounding twice gets 1,000 wrong → D2 |
 | S5 | Which helpers match .NET's `Math.Min`/`Max`? | `helpers.py`: 98 pairs of NaN, ±∞, ±0 and ordinary values. | ✅ 0 wrong → D3 |
-| S6 | Can the extern `List<T>` hold members with a `.pg` body and a **static generic** (`List.filled(3, 0)`)? What happens when a consumer has an extension of the same name? | Needs the compiler: read sema and lower first, then the first commit of B1. | ⬜ → D5, D6. Fallbacks: `extension fn`, and a free `filled`. |
-| S7 | Can an embedded std module declare an **enum**? | Needs the compiler: read `mergeDecls` and `linkImports`, then the first commit of C1. | ⬜ → D8. Fallback: a class of `i32` constants. |
-| S8 | Does the TS `min` helper with its `typeof` test stay near 2.4 ns? | Local: extend `bench.mjs` with the exact helper. | ⬜ → D3. If not, choose by type in the manifest (`$T`). |
+| S6 | Can the extern `List<T>` hold members with a `.pg` body and a **static generic** (`List.filled(3, 0)`)? What happens when a consumer has an extension of the same name? | Needs the compiler: read sema and lower first, then the first commit of B1. | ✅ → D5, D6. Fallbacks: `extension fn`, and a free `filled`. |
+| S7 | Can an embedded std module declare an **enum**? | Needs the compiler: read `mergeDecls` and `linkImports`, then the first commit of C1. | ✅ → D8. Fallback: a class of `i32` constants. |
+| S8 | Does the TS `min` helper with its `typeof` test stay near 2.4 ns? | Local: extend `bench.mjs` with the exact helper. | ✅ → D3. If not, choose by type in the manifest (`$T`). |
 
-| S9 | How does PHP hold an `i128`, and can it be a `Map` key? How is a literal above `u64` written on C#? | Local: a PHP helper against Python's integers; a C# probe. | ⬜ → D13 |
-| S10 | Does `Fixed` work as a plain `.pg` class on four targets, and are `i64` units wide enough? | Local: a polyfill module, like S1. | ⬜ → D14 |
-| S11 | What does a checked index cost, and which loops can skip it soundly (the list may shrink inside the loop)? | Local: `bench.mjs`, plus PHP and Python timings. | ⬜ → D15 |
+| S9 | How does PHP hold an `i128`, and can it be a `Map` key? How is a literal above `u64` written on C#? | Local: a PHP helper against Python's integers; a C# probe. | ✅ → D13 |
+| S10 | Does `Fixed` work as a plain `.pg` class on four targets, and are `i64` units wide enough? | Local: a polyfill module, like S1. | ✅ → D14 |
+| S11 | What does a checked index cost, and which loops can skip it soundly (the list may shrink inside the loop)? | Local: `bench.mjs`, plus PHP and Python timings. | ✅ → D15 |
 
-S6 and S7 are answered by reading code before anything is written; CI confirms them. They come first in their group.
+S6 and S7 are answered by reading code before anything is written; CI round 1 confirmed them. They come first in their group.
 
 ## Slices (dependency order)
 
@@ -103,15 +103,15 @@ no runner, `gh run rerun <id> --failed` publishes, as it did for v0.10.10 and v0
 |---|---|
 | Investigation (4 agents), PRD, PLAN | ✅ 2026-12-28 |
 | #63 closed with an explanation | ✅ 2026-12-28 |
-| Red tests: 7 conformance programs, `tests_p45.cpp` | ✅ on the branch, red on 0.10.11 (the unit tests have not run) |
+| Red tests: 7 conformance programs, `tests_p45.cpp` | ✅ on the branch, red on 0.10.11 |
 | S1–S5 | ✅ 2026-12-28 |
 | PRD §7, five questions | ✅ answered 2026-12-28; scope widened (D13–D17) |
 | Issues for the new bugs | ✅ #113–#117, each reproduced on four targets |
 | A3, and the edges of `round`/`trunc`/`floor`/`ceil` (#116), `removeAll` (#115) | ✅ built 2026-12-28. Manifest data only, so it ran for real: the released CLI with the edited plugins passes `math_min_max_special`, `math_round_modes` and `list_members` (over the polyfills) on four targets, and the existing math, list and `f32` programs still equal C# |
-| A1, A2 (#112), B5 (#117) | 🔨 written 2026-12-28, syntax-checked with g++; **not run**, because they need a compiler build (CI) |
-| A4 (the two new functions), B1, B2, B3, C1 | 🔨 written 2026-12-28, syntax-checked; **not run** (CI). `std.money` is `polyfill/money.pg` with its helpers renamed |
-| S6 | ✅ by reading: a `.pg` body on an instance method of a generic extern class is supported (lower.cpp, "P42 slice 2"; `Bytes` does it). The static generic `List.filled` has no precedent, so CI decides |
-| S7 | ✅ by reading: `mergeDecls` and the per-module split carry enums from std modules; CI confirms |
+| A1, A2 (#112), B5 (#117) | ✅ built 2026-12-28; first run in CI round 1 (below) |
+| A4 (the two new functions), B1, B2, B3, C1 | ✅ built 2026-12-28; first run in CI round 1 (below). `std.money` is `polyfill/money.pg` with its helpers renamed |
+| S6 | ✅ by reading: a `.pg` body on an instance method of a generic extern class is supported (lower.cpp, "P42 slice 2"; `Bytes` does it). The static generic `List.filled` had no precedent; CI round 1 showed that it works |
+| S7 | ✅ by reading: `mergeDecls` and the per-module split carry enums from std modules; confirmed in CI round 1 |
 | S9 | ✅ `spikes/i128.py`: PHP holds an `i128` as an int while it fits, else as a canonical decimal string. 4,000 pairs × 7 operations against Python: 0 wrong. `===`, the text and `Map` keys work on the value itself, without GMP or bcmath. A small add takes 98 ns, a large multiplication 3.9 µs, a large division 282 µs (digit by digit; improve it if a consumer divides large values in a loop) |
 | S11 | ✅ A read costs, in ns (raw / helper / inline): TS 0.90 / 1.71 / 0.87, PHP 52.8 / 103.2 / 39.2, Python 72.1 / 138.4 / 70.0. Inline is `xs[i] ?? fail()` on TS and PHP, and `xs[i] if i >= 0 else fail()` on Python. So the inline form is free, and no loop analysis is needed. `??` also fires on a `null` element, so a nullable or generic element type takes the helper; Python's inline form reads the index twice, so an index with effects does too |
 | S10 | ✅ The draft of `Fixed` ran as a user module and printed the same 41 lines on all four targets. `i64` units are enough: `mulDivRound` already computes the product in 128 bits |
@@ -119,7 +119,7 @@ no runner, `gh run rerun <id> --failed` publishes, as it did for v0.10.10 and v0
 | B4 | ✅ Built: the manifest key `indexCheck` (`"native"` on C#, `"rule"` elsewhere), .NET's own texts on every target. Python takes the helper unless receiver and index are plain names, because its inline form also tests the upper bound: that keeps the message the same. A store passes receiver, index and value to a helper, which checks after the value has run, as C# does. A compound store skips the second check when the value has no code of its own |
 | CI rounds 3 and 4 | 2026-12-28, both red. Python renames `__name` inside a class body, so `Fixed`'s methods did not find their helpers (the user-module draft had other names, so it had passed). PHP refuses to store through `(a ?? b)`. Nine unit tests quoted the unchecked index text |
 | Review of `7e8ad2c` | 2026-12-28: two findings in `Fixed`, both fixed (D20). Making it a class uncovered **#120**, new, fixed as D19 |
-| D1 | 🔨 Built: `i128`, `Math.bigMul`, seven refusals. The expected output comes from `spikes/i128_expected.py`, not from a target |
+| D1 | ✅ Built: `i128`, `Math.bigMul`, seven refusals. The expected output comes from `spikes/i128_expected.py`, not from a target |
 | S8 | ✅ Per call on TS: the `min` helper 6.1 ns, `Math.min` 5.9 ns; on `bigint` 26.6 ns against 30.0 ns for a bare comparison. The `typeof` test costs next to nothing |
 | C2 | ✅ SPEC §3, §4.1, §7.1, §7.2 and §9, the plugin guide, the C# and TS guides, the roadmap. SPEC §9 promised an opt-in strict-float mode that never existed; that claim is gone |
 
@@ -129,4 +129,4 @@ at the next `add`. It is O(n) there and O(1) on the other three. SPEC §4.1 says
 | | |
 |---|---|
 | CI round 1 | 2026-12-28: every new unit test passed, and every new conformance program except two on PHP: `round` on PHP before 8.4 (#116) and a `u64` literal above 2^63 (**#119**, new). Five older unit tests failed: two on the names of helper locals, three on facts this pull request changes (`std.math` now has code and gets a file). S6 and S7 are confirmed |
-| Draft pull request (#118) | opened 2026-12-28 so that CI can check the compiler slices; it is not ready for the queue until B4, D1, D2 and C2 are in |
+| Draft pull request (#118) | opened 2026-12-28 so that CI can check the compiler slices; B4, D1, D2 and C2 were added after that |
