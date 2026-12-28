@@ -114,7 +114,10 @@ no runner, `gh run rerun <id> --failed` publishes, as it did for v0.10.10 and v0
 | S7 | ✅ by reading: `mergeDecls` and the per-module split carry enums from std modules; CI confirms |
 | S9 | ✅ `spikes/i128.py`: PHP holds an `i128` as an int while it fits, else as a canonical decimal string. 4,000 pairs × 7 operations against Python: 0 wrong. `===`, the text and `Map` keys work on the value itself, without GMP or bcmath. A small add takes 98 ns, a large multiplication 3.9 µs, a large division 282 µs (digit by digit; improve it if a consumer divides large values in a loop) |
 | S11 | ✅ A read costs, in ns (raw / helper / inline): TS 0.90 / 1.71 / 0.87, PHP 52.8 / 103.2 / 39.2, Python 72.1 / 138.4 / 70.0. Inline is `xs[i] ?? fail()` on TS and PHP, and `xs[i] if i >= 0 else fail()` on Python. So the inline form is free, and no loop analysis is needed. `??` also fires on a `null` element, so a nullable or generic element type takes the helper; Python's inline form reads the index twice, so an index with effects does too |
-| S8, S10; B4, D1, D2, C2 | ⬜ B4 next. Writes need care: `xs[i] = v` checks after the value is evaluated, as C# does, and a compound `xs[i] += v` reads, checks and writes with the receiver and index evaluated once |
+| S10 | ✅ The draft of `Fixed` ran as a user module and printed the same 41 lines on all four targets. `i64` units are enough: `mulDivRound` already computes the product in 128 bits |
+| D2 | ✅ `Fixed` in `std.money`: `Fixed.parse`, `rescale`, `plus`, `minus`, `negated`, `times`, `div`, `compareTo`, `split`, `toText` |
+| B4 | 🔨 Built: the manifest key `indexCheck` (`"native"` on C#, `"rule"` elsewhere), .NET's own texts on every target. Python takes the helper unless receiver and index are plain names, because its inline form also tests the upper bound: that keeps the message the same. A store passes receiver, index and value to a helper, which checks after the value has run, as C# does. A compound store skips the second check when the value has no code of its own |
+| S8; D1, C2 | ⬜ |
 
 **PHP cost note (B1):** `removeLast` copies the array, as `removeAt` always has: `offsetUnset` of the last item leaves a hole
 at the next `add`. It is O(n) there and O(1) on the other three. SPEC must say so (C2).

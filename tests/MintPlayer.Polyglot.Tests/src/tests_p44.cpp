@@ -418,6 +418,15 @@ void c1MetaSetterHelpers() {
               has(err, "spec.modulePrivate is missing"),
           "P44 #103 (D14): a plugin without 'modulePrivate' is refused at load: " + err);
     err.clear();
+    bool f3 = false, f4 = false; // P45 D15 (#113): the same contract for the index check
+    check(!validateBackend(replacedOnce(tsManifest, "\"indexCheck\": \"rule\",", "", f3), err) && f3 &&
+              has(err, "spec.indexCheck is missing"),
+          "P45 #113 (D15): a plugin without 'indexCheck' is refused at load: " + err);
+    err.clear();
+    check(!validateBackend(replacedOnce(tsManifest, "\"indexCheck\": \"rule\",", "\"indexCheck\": \"none\",", f4), err) &&
+              f4 && has(err, "'indexCheck' must be"),
+          "P45 #113 (D15): 'indexCheck' is \"native\" or \"rule\": " + err);
+    err.clear();
     check(!validateBackend(replacedOnce(tsManifest, "\"decl.isModulePrivate\"", "\"decl.isPrelude\"", f2), err) && f2 &&
               has(err, "no rule reads 'decl.isModulePrivate'"),
           "P44 #103 (D14): \"fact\" with no rule reading the fact is refused at load: " + err);

@@ -99,6 +99,12 @@
     "rethrow": "throw __e;",
     "preludes": {
       "pgMinMax": "// Math.min / Math.max as .NET defines them: a NaN on either side gives NaN and -0 < +0, as JS's own do; a bigint\n// (i64/u64) has no native form\nfunction __pgMin(a: number, b: number): number;\nfunction __pgMin(a: bigint, b: bigint): bigint;\nfunction __pgMin<T extends number | bigint>(a: T, b: T): T;\nfunction __pgMin(a: any, b: any): any {\n    return typeof a === \"bigint\" ? (a <= b ? a : b) : Math.min(a, b);\n}\nfunction __pgMax(a: number, b: number): number;\nfunction __pgMax(a: bigint, b: bigint): bigint;\nfunction __pgMax<T extends number | bigint>(a: T, b: T): T;\nfunction __pgMax(a: any, b: any): any {\n    return typeof a === \"bigint\" ? (a >= b ? a : b) : Math.max(a, b);\n}\n",
+      "pgListOob": "// a List index outside 0..count throws, with .NET's own text (issue #113)\nfunction __pgListOob(): never {\n    throw new globalThis.Error(\"Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')\");\n}\n",
+      "pgListAt": "function __pgListAt<T>(__xs: readonly T[], __i: number): T {\n    if (__i >= 0 && __i < __xs.length) {\n        return __xs[__i]!;\n    }\n    return __pgListOob();\n}\n",
+      "pgListSet": "function __pgListSet<T>(__xs: T[], __i: number, __v: T): void {\n    if (__i >= 0 && __i < __xs.length) {\n        __xs[__i] = __v;\n        return;\n    }\n    __pgListOob();\n}\n",
+      "pgArrayOob": "// a T[] index outside 0..count throws, with .NET's own text (issue #113)\nfunction __pgArrayOob(): never {\n    throw new globalThis.Error(\"Index was outside the bounds of the array.\");\n}\n",
+      "pgArrayAt": "function __pgArrayAt<T>(__xs: readonly T[], __i: number): T {\n    if (__i >= 0 && __i < __xs.length) {\n        return __xs[__i]!;\n    }\n    return __pgArrayOob();\n}\n",
+      "pgArraySet": "function __pgArraySet<T>(__xs: T[], __i: number, __v: T): void {\n    if (__i >= 0 && __i < __xs.length) {\n        __xs[__i] = __v;\n        return;\n    }\n    __pgArrayOob();\n}\n",
       "pgRemoveAll": "// in place, so other references see it; no spread, which overflows the stack on a large list (issue #115)\nfunction __pgRemoveAll<T>(__xs: T[], __pred: (x: T) => boolean): void {\n    const __kept = __xs.filter(x => !__pred(x));\n    for (let i = 0; i < __kept.length; i++) {\n        __xs[i] = __kept[i]!;\n    }\n    __xs.length = __kept.length;\n}\n",
       "pgF32": "// an i64/u64 to the nearest f32, rounded once (issue #112). Through a double it would round twice, so above 2^53\n// the low bits collapse into one sticky bit first (round to odd).\nfunction __pgF32(x: bigint): number {\n    let n = x < 0n ? -x : x;\n    if (n > 9007199254740991n && (n & 2047n) !== 0n) {\n        n = (n | 2048n) & ~2047n;\n    }\n    const r = Math.fround(Number(n));\n    return x < 0n ? -r : r;\n}\n",
       "pgCk53": "// i53 (P42 R7): a checked integer on a JS number. Out of range throws .NET's own text, as C#'s checked long does;\n// `+ 0` turns a -0 (from `-x` or `%`) into the 0 that a long has.\nfunction __pgCk53(x: number): number {\n    if (!(x >= -9007199254740991 && x <= 9007199254740991)) {\n        throw new globalThis.Error(\"Arithmetic operation resulted in an overflow.\");\n    }\n    return x + 0;\n}\n",
@@ -110,6 +116,10 @@
       "pgBits": "// the float bit casts (P42 D4) through one scratch DataView\nconst __pgBitsView = new DataView(new ArrayBuffer(8));\nfunction __pgF32ToBits(x: number): number {\n    __pgBitsView.setFloat32(0, x);\n    return __pgBitsView.getInt32(0);\n}\nfunction __pgF32FromBits(b: number): number {\n    __pgBitsView.setInt32(0, b);\n    return __pgBitsView.getFloat32(0);\n}\nfunction __pgF64ToBits(x: number): bigint {\n    __pgBitsView.setFloat64(0, x);\n    return __pgBitsView.getBigInt64(0);\n}\nfunction __pgF64FromBits(b: bigint): number {\n    __pgBitsView.setBigInt64(0, b);\n    return __pgBitsView.getFloat64(0);\n}\n"
     },
     "preludeRequires": {
+      "pgListAt": ["pgListOob"],
+      "pgListSet": ["pgListOob"],
+      "pgArrayAt": ["pgArrayOob"],
+      "pgArraySet": ["pgArrayOob"],
       "pgBinRead": ["pgBits"]
     },
     "tables": {
@@ -219,6 +229,7 @@
     "typeOnlyImports": ["union", "interface"],
     "unboundImports": ["unionCase"],
     "assignmentOrder": "targetFirst",
+    "indexCheck": "rule",
     "modulePrivate": "fact",
     "exprStmt": { "parenIfStarts": ["{"] },
     "wrapAtom": {
@@ -435,62 +446,22 @@
     "Index": {
       "case": {
         "when": [
-          [
-            {
-              "eq": [
-                "node.receiverHasIndexer",
-                "true"
-              ]
-            },
-            {
-              "tmpl": [
-                {
-                  "emitChild": "node.receiver",
-                  "side": "recv"
-                },
-                ".get(",
-                {
-                  "map": "node.indices",
-                  "sep": ", "
-                },
-                ")"
-              ]
-            }
-          ]
+          [{"eq": ["node.receiverHasIndexer", "true"]}, {"tmpl": [{"emitChild": "node.receiver", "side": "recv"}, ".get(", {"map": "node.indices", "sep": ", "}, ")"]}],
+          [{"and": [{"eq": ["node.elementCheck", "list"]}, {"eq": ["node.elementNeverNull", "true"]}]}, {"tmpl": [{"fn": "require", "args": ["pgListOob"]}, "(", {"emitChild": "node.receiver", "side": "recv"}, "[", {"emit": "node.index"}, "] ?? ", "__pgListOob", "())"]}],
+          [{"and": [{"eq": ["node.elementCheck", "array"]}, {"eq": ["node.elementNeverNull", "true"]}]}, {"tmpl": [{"fn": "require", "args": ["pgArrayOob"]}, "(", {"emitChild": "node.receiver", "side": "recv"}, "[", {"emit": "node.index"}, "] ?? ", "__pgArrayOob", "())"]}],
+          [{"eq": ["node.elementCheck", "list"]}, {"tmpl": [{"fn": "require", "args": ["pgListAt"]}, "__pgListAt(", {"emit": "node.receiver"}, ", ", {"emit": "node.index"}, ")"]}],
+          [{"eq": ["node.elementCheck", "array"]}, {"tmpl": [{"fn": "require", "args": ["pgArrayAt"]}, "__pgArrayAt(", {"emit": "node.receiver"}, ", ", {"emit": "node.index"}, ")"]}]
         ],
-        "else": {
-          "tmpl": [
-            {
-              "emitChild": "node.receiver",
-              "side": "recv"
-            },
-            "[",
-            {
-              "emit": "node.index"
-            },
-            "]"
-          ]
-        }
+        "else": {"tmpl": [{"emitChild": "node.receiver", "side": "recv"}, "[", {"emit": "node.index"}, "]"]}
       }
     },
     "IndexAssign": {
-      "line": {
-        "tmpl": [
-          {
-            "emitChild": "stmt.receiver",
-            "side": "recv"
-          },
-          ".set(",
-          {
-            "map": "stmt.indices",
-            "sep": ", "
-          },
-          ", ",
-          {
-            "emit": "stmt.value"
-          },
-          ");"
-        ]
+      "case": {
+        "when": [
+          [{"eq": ["stmt.elementCheck", "list"]}, {"line": {"tmpl": [{"fn": "require", "args": ["pgListSet"]}, "__pgListSet(", {"emit": "stmt.receiver"}, ", ", {"map": "stmt.indices", "sep": ", "}, ", ", {"emit": "stmt.value"}, ");"]}}],
+          [{"eq": ["stmt.elementCheck", "array"]}, {"line": {"tmpl": [{"fn": "require", "args": ["pgArraySet"]}, "__pgArraySet(", {"emit": "stmt.receiver"}, ", ", {"map": "stmt.indices", "sep": ", "}, ", ", {"emit": "stmt.value"}, ");"]}}]
+        ],
+        "else": {"line": {"tmpl": [{"emitChild": "stmt.receiver", "side": "recv"}, ".set(", {"map": "stmt.indices", "sep": ", "}, ", ", {"emit": "stmt.value"}, ");"]}}
       }
     },
     "TupleLet": {

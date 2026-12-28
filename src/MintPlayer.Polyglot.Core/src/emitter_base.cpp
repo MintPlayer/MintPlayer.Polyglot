@@ -241,6 +241,12 @@ std::string IrExprCtx::get(const std::string& path) const {
         return static_cast<const ir::Cast&>(e_).convMethod;
     if (path == "node.receiverHasIndexer" && e_.kind == ir::ExprKind::Index)
         return static_cast<const ir::Index&>(e_).receiverHasIndexer ? "true" : "false";
+    if (e_.kind == ir::ExprKind::Index) { // P45 D15 (issue #113)
+        const auto& ix = static_cast<const ir::Index&>(e_);
+        if (path == "node.elementCheck")       return ix.elementCheck;
+        if (path == "node.elementNeverNull")   return ix.elementNeverNull ? "true" : "false";
+        if (path == "node.operandsRepeatable") return ix.operandsRepeatable ? "true" : "false";
+    }
     if (path == "node.insideOperator" && e_.kind == ir::ExprKind::This)
         return static_cast<const ir::This&>(e_).insideOperator ? "true" : "false";
     if (path == "node.insideEqOperator" && e_.kind == ir::ExprKind::This) // P37 C5 (TS static eq)
@@ -1905,6 +1911,7 @@ std::string StmtCtx::get(const std::string& path) const {
     if (s_.kind == ir::StmtKind::IndexAssign) {
         const auto& ia = static_cast<const ir::IndexAssign&>(s_);
         if (path == "stmt.indices.count") return std::to_string(ia.indices.size());
+        if (path == "stmt.elementCheck")  return ia.elementCheck; // P45 D15 (issue #113)
     }
     if (s_.kind == ir::StmtKind::Assign) { // P42 D11 SuperMemberSet: `super.p = v` (a property setter)
         const auto& a = static_cast<const ir::Assign&>(s_);

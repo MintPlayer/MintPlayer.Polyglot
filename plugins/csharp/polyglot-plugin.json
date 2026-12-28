@@ -158,6 +158,7 @@
     "nativeCompoundAssign": true,
     "nativeCoalesceAssign": true,
     "assignmentOrder": "targetFirst",
+    "indexCheck": "native",
     "modulePrivate": "fact",
     "exprStmt": { "discardPrefix": "_ = " },
     "literals": {

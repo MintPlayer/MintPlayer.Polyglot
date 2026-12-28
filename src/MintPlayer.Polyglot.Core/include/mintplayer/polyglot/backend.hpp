@@ -165,6 +165,8 @@ public:
     virtual bool nativeCoalesceAssign() const { return false; }
     // A plain `t = v` evaluates the value before the target's parts (BackendSpec::assignValueFirst, review r5 #23).
     virtual bool assignValueFirst() const { return false; }
+    // The plugin's rules check a `List<T>`/`T[]` index (BackendSpec::indexCheck "rule", P45 D15); else the target does.
+    virtual bool checksElements() const { return false; }
     // The emitted file's extension (plugin manifest `fileExtension`, e.g. ".cs") — the build driver is
     // target-agnostic; what a target's output is CALLED is its plugin's business.
     virtual std::string fileExtension() const { return ".txt"; }

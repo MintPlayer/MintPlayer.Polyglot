@@ -107,6 +107,7 @@ public:
     bool lateOperandReads() const override { return !spec_.operandSnapshot.empty(); }
     bool nativeCoalesceAssign() const override { return spec_.nativeCoalesceAssign; }
     bool assignValueFirst() const override { return spec_.assignValueFirst; }
+    bool checksElements() const override { return spec_.indexCheck == "rule"; }
     const std::unordered_map<std::string, StdBinding>& stdOverlays() const override { return overlays_; }
     std::string fileExtension() const override { return ext_; }
     bool crossDirImports() const override { return crossDirImports_; }
@@ -637,6 +638,23 @@ std::unique_ptr<LoadedBackend> buildBackend(const std::string& artifactJson, std
         for (const auto& kv : rules) reads = reads || readsPath(kv.second, "decl.isModulePrivate");
         if (!reads) {
             error = "plugin '" + name + "': spec.modulePrivate is \"fact\", but no rule reads 'decl.isModulePrivate'";
+            return nullptr;
+        }
+    }
+
+    // P45 D15 (#113): an index outside a list or an array must throw on every target, so a plugin says who checks it.
+    if (spec.spec.indexCheck.empty()) {
+        error = "plugin '" + name + "': spec.indexCheck is missing — say who throws on a list or array index outside "
+                "0..count: \"native\" (the target's own subscript) or \"rule\" (the Index and IndexAssign rules, which "
+                "read node.elementCheck and stmt.elementCheck; P45 D15)";
+        return nullptr;
+    }
+    if (spec.spec.indexCheck == "rule") {
+        const auto read = rules.find("Index"), store = rules.find("IndexAssign");
+        if (read == rules.end() || !readsPath(read->second, "node.elementCheck") || store == rules.end() ||
+            !readsPath(store->second, "stmt.elementCheck")) {
+            error = "plugin '" + name + "': spec.indexCheck is \"rule\", but the Index rule does not read "
+                    "'node.elementCheck' or the IndexAssign rule does not read 'stmt.elementCheck'";
             return nullptr;
         }
     }

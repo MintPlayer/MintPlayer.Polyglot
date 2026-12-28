@@ -288,6 +288,11 @@ struct Index : Expr { // element access `receiver[a]` or multi-arg indexer `rece
     // Precomputed in lowering (P19): the receiver's type declares an `operator fn get` — a target without
     // `[]` overloading (TS) emits `recv.get(a, b)` instead of a subscription.
     bool receiverHasIndexer = false;
+    // P45 D15 (issue #113): "list" (`List<T>`) or "array" (`T[]`) when the target's own subscript does not throw outside
+    // 0..count, so the Index rule must check (BackendSpec::indexCheck "rule"); "" when nothing is left to check.
+    std::string elementCheck;
+    bool elementNeverNull = false; // the element type has no null, so a null read can only mean a missing element
+    bool operandsRepeatable = false; // receiver and index are plain names or literals: a rule may read them twice
     Index(SourcePos p, Type t, ExprPtr r)
         : Expr(ExprKind::Index, p, std::move(t)), receiver(std::move(r)) {}
 };
@@ -440,6 +445,7 @@ struct IndexAssign : Stmt {
     ExprPtr receiver;
     std::vector<ExprPtr> indices;
     ExprPtr value;
+    std::string elementCheck; // P45 D15 (issue #113): "list" or "array", a store the rule must check; "" = a user indexer
     IndexAssign(SourcePos p) : Stmt(StmtKind::IndexAssign, p) {}
 };
 struct ExprStmt : Stmt {

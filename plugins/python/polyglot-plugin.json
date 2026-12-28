@@ -78,11 +78,23 @@
       "fstr": "def _pg_str(x):\n    if x is None:\n        return \"null\"\n    if builtins.isinstance(x, builtins.bool):\n        return \"true\" if x else \"false\"\n    if not builtins.isinstance(x, builtins.float):\n        return builtins.str(x)\n    if x != x:\n        return \"NaN\"\n    if x in (builtins.float(\"inf\"), builtins.float(\"-inf\")):\n        return \"Infinity\" if x > 0 else \"-Infinity\"\n    if x == 0:\n        return \"0\"\n    s = builtins.repr(x)\n    neg = s[0] == \"-\"\n    if neg:\n        s = s[1:]\n    m, _, e = s.partition(\"e\")\n    i, _, f = m.partition(\".\")\n    d = (i + f).lstrip(\"0\")\n    n = builtins.len(i) + (builtins.int(e) if e else 0) - (builtins.len(i) + builtins.len(f) - builtins.len(d))\n    d = d.rstrip(\"0\")\n    k = builtins.len(d)\n    if k <= n <= 21:\n        r = d + \"0\" * (n - k)\n    elif 0 < n <= 21:\n        r = d[:n] + \".\" + d[n:]\n    elif -6 < n <= 0:\n        r = \"0.\" + \"0\" * -n + d\n    else:\n        r = d[0] + (\".\" + d[1:] if k > 1 else \"\") + \"e\" + (\"+\" if n >= 1 else \"-\") + builtins.str(builtins.abs(n - 1))\n    return \"-\" + r if neg else r\n",
       "pgAbsent": "_PG_ABSENT = builtins.object()  # Map.remove's pop sentinel: never a stored value\n",
       "pgAscii": "_PG_UPPER = builtins.str.maketrans(\"abcdefghijklmnopqrstuvwxyz\", \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\")\n_PG_LOWER = builtins.str.maketrans(\"ABCDEFGHIJKLMNOPQRSTUVWXYZ\", \"abcdefghijklmnopqrstuvwxyz\")\n",
+      "pgListOob": "def _pg_list_oob():\n    # a List index outside 0..count throws, with .NET's own text (issue #113)\n    raise builtins.Exception(\"Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')\")\n",
+      "pgListAt": "def _pg_list_at(_xs, _i):\n    if 0 <= _i < builtins.len(_xs):\n        return _xs[_i]\n    _pg_list_oob()\n",
+      "pgListSet": "def _pg_list_set(_xs, _i, _v):\n    if 0 <= _i < builtins.len(_xs):\n        _xs[_i] = _v\n    else:\n        _pg_list_oob()\n",
+      "pgArrayOob": "def _pg_array_oob():\n    # a T[] index outside 0..count throws, with .NET's own text (issue #113)\n    raise builtins.Exception(\"Index was outside the bounds of the array.\")\n",
+      "pgArrayAt": "def _pg_array_at(_xs, _i):\n    if 0 <= _i < builtins.len(_xs):\n        return _xs[_i]\n    _pg_array_oob()\n",
+      "pgArraySet": "def _pg_array_set(_xs, _i, _v):\n    if 0 <= _i < builtins.len(_xs):\n        _xs[_i] = _v\n    else:\n        _pg_array_oob()\n",
       "pgBytes": "def _pg_bytes_new(n):\n    # std.binary Bytes (P42 R1): checked like C#'s byte[], with .NET's own texts (a bytearray would wrap -1)\n    if n < 0:\n        raise builtins.Exception(\"Arithmetic operation resulted in an overflow.\")\n    return builtins.bytearray(n)\ndef _pg_byte_at(b, i):\n    if 0 <= i < builtins.len(b):\n        return b[i]\n    raise builtins.Exception(\"Index was outside the bounds of the array.\")\ndef _pg_byte_set(b, i, v):\n    if 0 <= i < builtins.len(b):\n        b[i] = v\n        return\n    raise builtins.Exception(\"Index was outside the bounds of the array.\")\ndef _pg_bytes_fill(b, v):\n    b[:] = builtins.bytes((v,)) * builtins.len(b)\ndef _pg_bytes_copy(s, t, to, so, n):\n    # the source slice is a copy, so an overlapping copy within one buffer moves like memmove\n    t[to:to + n] = s[so:so + n]\n",
       "pgStruct": "_PG_STRUCT = __import__('struct')\n",
       "pgBinRead": "def _pg_bin_get(b, p, le, f):\n    # std.binary multi-byte reads (P42 R1): one struct read per value; the reader proved the range\n    return _PG_STRUCT.unpack_from(('<' if le else '>') + f, b, p)[0]\n"
     },
     "preludeRequires": {
+      "pgListOob": ["pyBuiltins"],
+      "pgListAt": ["pgListOob", "pyBuiltins"],
+      "pgListSet": ["pgListOob", "pyBuiltins"],
+      "pgArrayOob": ["pyBuiltins"],
+      "pgArrayAt": ["pgArrayOob", "pyBuiltins"],
+      "pgArraySet": ["pgArrayOob", "pyBuiltins"],
       "pgCk53": ["pyBuiltins"],
       "pgCodec": ["pgU16", "pyBuiltins"],
       "pgBytes": ["pyBuiltins"],
@@ -164,6 +176,7 @@
     "unboundImports": ["union", "unionCase"],
     "nativeCoalesceAssign": false,
     "assignmentOrder": "valueFirst",
+    "indexCheck": "rule",
     "modulePrivate": "underscore",
     "identifiers": {
       "keywords": [
@@ -427,62 +440,22 @@
     "Index": {
       "case": {
         "when": [
-          [
-            {
-              "eq": [
-                "node.receiverHasIndexer",
-                "true"
-              ]
-            },
-            {
-              "tmpl": [
-                {
-                  "emitChild": "node.receiver",
-                  "side": "recv"
-                },
-                ".get(",
-                {
-                  "map": "node.indices",
-                  "sep": ", "
-                },
-                ")"
-              ]
-            }
-          ]
+          [{"eq": ["node.receiverHasIndexer", "true"]}, {"tmpl": [{"emitChild": "node.receiver", "side": "recv"}, ".get(", {"map": "node.indices", "sep": ", "}, ")"]}],
+          [{"and": [{"eq": ["node.elementCheck", "list"]}, {"eq": ["node.operandsRepeatable", "true"]}]}, {"tmpl": [{"fn": "require", "args": ["pgListOob"]}, "(", {"emitChild": "node.receiver", "side": "recv"}, "[", {"emit": "node.index"}, "] if 0 <= ", {"emit": "node.index"}, " < builtins.len(", {"emit": "node.receiver"}, ") else ", "_pg_list_oob", "())"]}],
+          [{"and": [{"eq": ["node.elementCheck", "array"]}, {"eq": ["node.operandsRepeatable", "true"]}]}, {"tmpl": [{"fn": "require", "args": ["pgArrayOob"]}, "(", {"emitChild": "node.receiver", "side": "recv"}, "[", {"emit": "node.index"}, "] if 0 <= ", {"emit": "node.index"}, " < builtins.len(", {"emit": "node.receiver"}, ") else ", "_pg_array_oob", "())"]}],
+          [{"eq": ["node.elementCheck", "list"]}, {"tmpl": [{"fn": "require", "args": ["pgListAt"]}, "_pg_list_at(", {"emit": "node.receiver"}, ", ", {"emit": "node.index"}, ")"]}],
+          [{"eq": ["node.elementCheck", "array"]}, {"tmpl": [{"fn": "require", "args": ["pgArrayAt"]}, "_pg_array_at(", {"emit": "node.receiver"}, ", ", {"emit": "node.index"}, ")"]}]
         ],
-        "else": {
-          "tmpl": [
-            {
-              "emitChild": "node.receiver",
-              "side": "recv"
-            },
-            "[",
-            {
-              "emit": "node.index"
-            },
-            "]"
-          ]
-        }
+        "else": {"tmpl": [{"emitChild": "node.receiver", "side": "recv"}, "[", {"emit": "node.index"}, "]"]}
       }
     },
     "IndexAssign": {
-      "line": {
-        "tmpl": [
-          {
-            "emitChild": "stmt.receiver",
-            "side": "recv"
-          },
-          ".set(",
-          {
-            "map": "stmt.indices",
-            "sep": ", "
-          },
-          ", ",
-          {
-            "emit": "stmt.value"
-          },
-          ")"
-        ]
+      "case": {
+        "when": [
+          [{"eq": ["stmt.elementCheck", "list"]}, {"line": {"tmpl": [{"fn": "require", "args": ["pgListSet"]}, "_pg_list_set(", {"emit": "stmt.receiver"}, ", ", {"map": "stmt.indices", "sep": ", "}, ", ", {"emit": "stmt.value"}, ")"]}}],
+          [{"eq": ["stmt.elementCheck", "array"]}, {"line": {"tmpl": [{"fn": "require", "args": ["pgArraySet"]}, "_pg_array_set(", {"emit": "stmt.receiver"}, ", ", {"map": "stmt.indices", "sep": ", "}, ", ", {"emit": "stmt.value"}, ")"]}}]
+        ],
+        "else": {"line": {"tmpl": [{"emitChild": "stmt.receiver", "side": "recv"}, ".set(", {"map": "stmt.indices", "sep": ", "}, ", ", {"emit": "stmt.value"}, ")"]}}
       }
     },
     "TupleLet": {
