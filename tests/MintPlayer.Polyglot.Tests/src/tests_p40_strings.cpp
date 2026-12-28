@@ -147,7 +147,7 @@ void run_p40_strings() {
             EmitResult rphp = compileStd(rest, findTarget("php"));
             const std::string phpStr = moduleCode(rphp, "__polyglot_std_strings");
             check(rphp.ok && has(phpStr, "function __pg_chr8($c)") && has(phpStr, "__pg_chr8($cp)") &&
-                      has(phpStr, "strcmp($a, $b)") && !has(allCode(rphp), "<=>") &&
+                      has(phpStr, "strcmp($a, $b)") && !has(phpStr, "<=>") && !has(rphp.code, "<=>") && // (std.math has integer ones)
                       has(phpStr, "__pg_u16_split($self_, $separator)") && has(phpStr, "explode($sep, $s)"),
                   "P40 s8: PHP fromCodePoint via the UTF-8 encoder helper (requires), compareOrdinal via strcmp (never <=>); "
                   "split is explode unless a lone surrogate needs the UTF-16 view (review B2)");
