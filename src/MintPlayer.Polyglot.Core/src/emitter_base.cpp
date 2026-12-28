@@ -23,12 +23,13 @@ namespace {
 bool isIntTypeName(const TypeRef& t) {
     if (t.kind != TypeRef::Kind::Named) return false;
     const std::string& n = t.name;
-    return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" ||
+    return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i128" || n == "i64" ||
            n == "u8" || n == "u16" || n == "u32" || n == "u64";
 }
 bool isFloatTypeName(const TypeRef& t) {
     return t.kind == TypeRef::Kind::Named && (t.name == "f32" || t.name == "f64");
 }
+bool isInt128Name(const TypeRef& t) { return t.kind == TypeRef::Kind::Named && t.name == "i128"; }
 bool isInt64Name(const TypeRef& t) {
     return t.kind == TypeRef::Kind::Named && (t.name == "i64" || t.name == "u64");
 }
@@ -260,7 +261,8 @@ std::string IrExprCtx::get(const std::string& path) const {
     // fact; the per-target part is only which predicate a rule consults.
     if (path == "node.typeIsInt")      return isIntTypeName(e_.type) ? "true" : "false";
     if (path == "node.typeIsSmallInt") // 32-bit-or-narrower (i64/u64 ride BigInt on JS, not bitwise ops; i53 is wider)
-        return isIntTypeName(e_.type) && e_.type.name != "i64" && e_.type.name != "u64" && e_.type.name != "i53"
+        return isIntTypeName(e_.type) && e_.type.name != "i64" && e_.type.name != "u64" && e_.type.name != "i53" &&
+                       e_.type.name != "i128"
                    ? "true" : "false";
     if (path == "node.typeIsFloat") return isFloatTypeName(e_.type) ? "true" : "false";
     if (path == "node.typeIsInt64") return isInt64Name(e_.type) ? "true" : "false";
@@ -502,6 +504,16 @@ std::string IrExprCtx::get(const std::string& path) const {
     if (path == "spec.nullLit")  return spec_.nullLit;
     if (path == "spec.trueLit")  return spec_.trueLit;
     if (path == "spec.falseLit") return spec_.falseLit;
+    // P45 D13: an i128 literal the target has no literal for. `node.i128Decimal`: its decimal text when it is above the
+    // i64 range; `node.i128Hi`/`node.i128Lo`: its two unsigned 64-bit halves when it is above the u64 range; else "".
+    if (path.rfind("node.i128", 0) == 0 && e_.kind == ir::ExprKind::Int && e_.type.kind == TypeRef::Kind::Named &&
+        e_.type.name == "i128") {
+        UInt128 v;
+        if (!parseUInt128(static_cast<const ir::IntLit&>(e_).text, v)) return "";
+        if (path == "node.i128Decimal") return v.hi || v.lo > 9223372036854775807ull ? decimalText(v) : std::string();
+        if (path == "node.i128Hi")      return v.hi ? std::to_string(v.hi) : std::string();
+        if (path == "node.i128Lo")      return v.hi ? std::to_string(v.lo) : std::string();
+    }
     // P45 (issue #119): a u64 literal above the i64 range, as the bitwise complement of its value, which always fits an
     // i64. A target that keeps a u64's bit pattern in a signed 64-bit int spells the literal `~<this>`; "" otherwise.
     if (path == "node.u64Complement" && e_.kind == ir::ExprKind::Int && e_.type.kind == TypeRef::Kind::Named &&
@@ -535,6 +547,7 @@ std::string IrExprCtx::get(const std::string& path) const {
         static const std::pair<const char*, bool (*)(const TypeRef&)> kChildTypeFacts[] = {
             {".typeIsBool", isBoolTypeName},   {".typeIsFloat", isFloatTypeName},
             {".typeIsInt", isIntTypeName},     {".typeIsInt64", isInt64Name},
+            {".typeIsInt128", isInt128Name}, // P45 D13: C# formats one by a helper of its own (.NET 7 and later)
             {".typeIsString", isStringTypeName}, {".typeIsChar", isCharTypeName}, // P40 A3/A6: hole forms
         };
         for (const auto& [suffix, pred] : kChildTypeFacts) {
@@ -951,7 +964,7 @@ std::string TypeRefCtx::get(const std::string& path) const {
     }
     if (path == "type.isValueType") { // the value-scalar family (C# `T?` = Nullable<T> only for these)
         const std::string& n = t_.name;
-        bool v = n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" || n == "u8" || n == "u16" ||
+        bool v = n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i128" || n == "i64" || n == "u8" || n == "u16" ||
                  n == "u32" || n == "u64" || n == "f32" || n == "f64" || n == "bool" || n == "char";
         return v ? "true" : "false";
     }

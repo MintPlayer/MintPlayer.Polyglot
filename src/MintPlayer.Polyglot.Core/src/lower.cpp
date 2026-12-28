@@ -20,12 +20,12 @@ namespace {
 // Strip a numeric literal's width suffix (`100u8`, `0i64`, `1.5f32`) — the type rides on the expr; the
 // backends re-add a target-appropriate suffix (C# `L`/`UL`, TS BigInt `n`) from that type.
 bool isPrimitiveTypeName(const std::string& n) {
-    return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" || n == "u8" || n == "u16" || n == "u32" ||
+    return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i128" || n == "i64" || n == "u8" || n == "u16" || n == "u32" ||
            n == "u64" || n == "f32" || n == "f64" || n == "bool" || n == "char" || n == "string";
 }
 
 std::string stripNumericSuffix(const std::string& text) {
-    static const char* intSfx[] = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64"};
+    static const char* intSfx[] = {"i8", "i16", "i32", "i53", "i128", "i64", "u8", "u16", "u32", "u64"};
     static const char* fltSfx[] = {"f32", "f64", "f", "d"};
     auto strip = [&](const char* const* sfx, std::size_t count) -> std::string {
         for (std::size_t i = 0; i < count; ++i) {

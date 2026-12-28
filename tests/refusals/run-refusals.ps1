@@ -250,6 +250,14 @@ $cases = [ordered]@{
     "typeparam_complement.pg"        = @("unary '~' on the type parameter 'T' has no form that is faithful on every target")
     "typeparam_compound.pg"          = @("'+=' on the type parameter 'T' has no form that is faithful on every target")
     "i53_bitwise.pg"                 = @("'&' is not supported on 'i53', a checked integer type", "cast to 'i64' or 'u64' for bit operations")
+    # --- P45 D13 (issue #111): the checked i128 ---
+    "i128_bitwise.pg"                = @("'&' is not supported on 'i128', a checked integer type")
+    "i128_range.pg"                  = @("a range over 'i128' is not supported")
+    "i128_default.pg"                = @("the parameter 'n' of type 'i128' cannot have a default")
+    "i128_pattern.pg"                = @("a literal pattern on an 'i128' is not supported")
+    "i128_f32.pg"                    = @("a cast from 'i128' to 'f32' is not supported")
+    "i128_inumber.pg"                = @("requires a numeric argument", "'i128' has the operators, but no generic numeric function")
+    "i128_literal.pg"                = @("the integer literal 170141183460469231731687303715884105728 does not fit 'i128'")
     # --- P43 (issues #85–#99) ---
     "reserved_word_param.pg"         = @("expected a parameter name, but 'actual' is a reserved word")
     "if_arms_no_common_type.pg"      = @("the arms of this 'if' have types 'i64' and 'u64', and no type holds both without loss")

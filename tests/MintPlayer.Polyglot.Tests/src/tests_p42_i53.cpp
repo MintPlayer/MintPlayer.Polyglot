@@ -28,12 +28,12 @@ std::string replaceOnce(std::string s, const std::string& from, const std::strin
     return s;
 }
 
-// The manifest with its whole `"checkInt": { … },` block cut out (the block's single entry holds no "},").
+// The manifest with its whole `"checkInt": { … },` block cut out (up to the brace that closes it).
 std::string withoutCheckInt(std::string m, bool& found) {
     const std::size_t at = m.find("\"checkInt\": {");
-    const std::size_t end = at == std::string::npos ? at : m.find("},", at);
+    const std::size_t end = at == std::string::npos ? at : m.find("\n    },", at);
     found = end != std::string::npos;
-    if (found) m.erase(at, end + 2 - at);
+    if (found) m.erase(at, end + 7 - at);
     return m;
 }
 

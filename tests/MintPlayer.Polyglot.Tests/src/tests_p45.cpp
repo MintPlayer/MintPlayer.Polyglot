@@ -133,6 +133,30 @@ void c1Money() {
         "#74 F1: std.money Fixed");
 }
 
+// #111 (D13): the 128-bit literal arithmetic the compiler does itself, and what each target prints for a literal.
+void d1Int128() {
+    UInt128 v;
+    check(parseUInt128("170141183460469231731687303715884105727i128", v) && v.hi == 0x7FFFFFFFFFFFFFFFull && v.lo == ~0ull,
+          "#111: 2^127 - 1 parses into its halves");
+    check(decimalText(v) == "170141183460469231731687303715884105727", "#111: and prints back");
+    check(parseUInt128("0x1_0000_0000_0000_0000", v) && v.hi == 1 && v.lo == 0, "#111: a hex literal with underscores");
+    check(literalFitsI128("170141183460469231731687303715884105727") && !literalFitsI128("170141183460469231731687303715884105728") &&
+              !parseUInt128("340282366920938463463374607431768211456", v),
+          "#111: 2^127 does not fit an i128, and 2^128 does not fit 128 bits");
+    const std::string src = "let a: i128 = 5\nlet b: i128 = 18446744073709551616\nfn f(x: i128, y: i64): i128 => x * y + a - b\n";
+    EmitResult cs = compileStd(src, findTarget("csharp")), ts = compileStd(src, findTarget("typescript")),
+               py = compileStd(src, findTarget("python")), php = compileStd(src, findTarget("php"));
+    check(cs.ok && has(cs.code, "((global::System.Int128)5)") && has(cs.code, "new global::System.Int128(1UL, 0UL)") &&
+              has(cs.code, "__PgRt.Mul128("),
+          "#111: C# spells an i128 literal by its halves above 64 bits and multiplies checked");
+    check(ts.ok && has(ts.code, "18446744073709551616n") && has(ts.code, "__pgCk128("), "#111: TS holds an i128 as a bigint");
+    check(py.ok && has(py.code, "18446744073709551616") && has(py.code, "_pg_ck128("), "#111: Python checks the range");
+    check(php.ok && has(php.code, "'18446744073709551616'") && has(php.code, "__pg_x128_mul("),
+          "#111: PHP holds a large i128 as decimal text");
+    EmitResult none = compileStd("fn f(x: i64): i64 => x + 1\n", findTarget("csharp"));
+    check(none.ok && !has(none.code, "Int128"), "#111: a program without an i128 does not need .NET 7's Int128");
+}
+
 } // namespace
 
 void run_p45() {
@@ -150,4 +174,5 @@ void run_p45() {
     b5ExpressionBodies();
     std::cout << "\n[P45 #74 std.money]\n";
     c1Money();
+    d1Int128();
 }

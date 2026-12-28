@@ -385,6 +385,8 @@ extern class Math {
     let m = if a - t >= 0.5 { t + 1.0 } else { t }
     return if x < 0.0 { -m } else { m }
   }
+  // The exact product of two i64 values, which never overflows (P45 D13).
+  static fn bigMul(a: i64, b: i64): i128 => (i128)a * (i128)b
   // The sign of a * b - c * d, exactly, although each product may need 128 bits (P45 D10). |a| / |d| is compared with
   // |c| / |b| as continued fractions: only `/` and `%`, so no intermediate is larger than an operand.
   static fn compareProducts(a: i64, b: i64, c: i64, d: i64): i32 {
@@ -1783,6 +1785,23 @@ extern class i53 {
     return (i53)v
   }
 }
+// P45 D13: checked like i53, ±(2^127−1). Its text is decimal only.
+extern class i128 {
+  static fn __pgParse(s: string): i128 {
+  }
+  static fn parse(s: string): i128 {
+    if !__pgText.isInt(s, "170141183460469231731687303715884105727", "170141183460469231731687303715884105727") {
+      throw Error("i128.parse: '${s}' is not a valid i128")
+    }
+    return i128.__pgParse(s)
+  }
+  static fn tryParse(s: string): i128? {
+    if !__pgText.isInt(s, "170141183460469231731687303715884105727", "170141183460469231731687303715884105727") {
+      return null
+    }
+    return i128.__pgParse(s)
+  }
+}
 extern class u8 {
   static fn __pgParse(s: string): u8 {
   }
@@ -2202,7 +2221,7 @@ const char* stdSequencesSource() {
         };
         std::string s = "import \"std.collections\"\nimport { Math } from \"std.math\"\n";
         for (const char* recv : {"List<T>", "T[]"}) s += fill(STD_SEQUENCES_GENERIC, recv, "", "");
-        const char* numeric[] = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64"};
+        const char* numeric[] = {"i8", "i16", "i32", "i53", "i128", "i64", "u8", "u16", "u32", "u64", "f32", "f64"};
         for (const char* e : numeric) {
             const std::string elem = e;
             const std::string nan = elem[0] == 'f' ? STD_SEQUENCES_NAN_TEST : "";
@@ -2857,7 +2876,7 @@ private:
     }
 
     static bool builtinType(const std::string& n) {
-        static const std::set<std::string> b = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+        static const std::set<std::string> b = {"i8", "i16", "i32", "i53", "i128", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
                                                 "bool", "string", "char", "unit"};
         return b.count(n) != 0;
     }
@@ -3266,7 +3285,7 @@ void mergeUnshadowed(CompilationUnit& unit, CompilationUnit& staging) {
     for (const auto& d : staging.interfaces) known.insert(d.name);
     for (const auto& d : staging.enums)      known.insert(d.name);
     for (const auto& d : staging.unions)     known.insert(d.name);
-    static const std::set<std::string> builtin = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+    static const std::set<std::string> builtin = {"i8", "i16", "i32", "i53", "i128", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
                                                   "bool", "string", "char", "unit"};
     auto concrete = [&](auto& self, const TypeRef& t) -> bool {
         for (const auto& a : t.args) {
@@ -3570,7 +3589,7 @@ private:
     int file_ = 0;                                          // the user module being walked
 
     static bool builtin(const std::string& n) {
-        static const std::set<std::string> b = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+        static const std::set<std::string> b = {"i8", "i16", "i32", "i53", "i128", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
                                                 "bool", "string", "char", "unit"};
         return b.count(n) != 0;
     }

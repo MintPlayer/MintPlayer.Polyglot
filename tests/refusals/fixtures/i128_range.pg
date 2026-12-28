@@ -1,0 +1,5 @@
+fn f(n: i128) {
+  for i in 0i128..n {
+    print(i)
+  }
+}

@@ -8,6 +8,7 @@ Run on 2026-12-28 with the released 0.10.11 CLI, Node 24, Python 3.13, PHP 8.5 a
 | `redgreen.mjs` | Runs the new conformance programs on four targets, as committed (`red`) or over the polyfills (`polyfill`). |
 | `stress.py`, `stress-run.mjs` | S1, S2: random values against Python's unbounded integers. |
 | `helpers.py` | S4, S5: the native helpers per target against C#. |
+| `i128_expected.py` | The expected output of the `i128_checked` test, computed apart from the implementation. |
 | `i128.py` | S9: an `i128` on PHP without an extension, against Python's unbounded integers. |
 | `bench.mjs`, `bench2.mjs` | The V8 measurements in ANALYSIS C. |
 

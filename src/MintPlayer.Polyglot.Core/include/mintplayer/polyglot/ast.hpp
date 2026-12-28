@@ -52,14 +52,65 @@ inline TypeRef namedType(std::string n) {
 }
 
 // P42 R7 (D15): the CHECKED integer types. Arithmetic on one throws (.NET's overflow text, on every target) outside the
-// type's range instead of wrapping (§3.C), and so does a narrowing cast into it. `i53` (±(2^53−1)) is the only one: a
-// plain number on JS, so handles and Map keys skip `bigint`. Each target plugin declares the check as data
+// type's range instead of wrapping (§3.C), and so does a narrowing cast into it. `i53` (±(2^53−1)) is a plain number on
+// JS, so handles and Map keys skip `bigint`; `i128` (±(2^127−1), P45 D13) holds the product of two i64 values. Each target plugin declares the check as data
 // (spec.checkInt), and the loader refuses a plugin that lacks one.
-inline constexpr const char* kCheckedIntTypes[] = {"i53"};
+inline constexpr const char* kCheckedIntTypes[] = {"i53", "i128"};
 inline bool isCheckedIntName(const std::string& n) {
     for (const char* c : kCheckedIntTypes)
         if (n == c) return true;
     return false;
+}
+
+// The magnitude of an integer literal of up to 128 bits (P45 D13): decimal, 0x or 0b, underscores and a width suffix
+// dropped. No compiler type holds one portably (MSVC has no __int128), so it is two 64-bit halves.
+struct UInt128 {
+    unsigned long long hi = 0, lo = 0;
+};
+inline bool parseUInt128(const std::string& text, UInt128& out) {
+    std::size_t i = 0;
+    unsigned base = 10;
+    if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) { base = 16; i = 2; }
+    else if (text.size() > 2 && text[0] == '0' && (text[1] == 'b' || text[1] == 'B')) { base = 2; i = 2; }
+    unsigned long long limb[4] = {0, 0, 0, 0}; // 32 bits each, the lowest first
+    bool any = false;
+    for (; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '_') continue;
+        if (c == 'i' || c == 'u') break; // the width suffix (no digit is either)
+        const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
+        if (d >= static_cast<int>(base)) return false;
+        unsigned long long carry = static_cast<unsigned long long>(d);
+        for (unsigned long long& l : limb) {
+            l = l * base + carry;
+            carry = l >> 32;
+            l &= 0xFFFFFFFFull;
+        }
+        if (carry != 0) return false;
+        any = true;
+    }
+    out.hi = limb[3] << 32 | limb[2];
+    out.lo = limb[1] << 32 | limb[0];
+    return any;
+}
+inline std::string decimalText(UInt128 v) {
+    unsigned long long limb[4] = {v.lo & 0xFFFFFFFFull, v.lo >> 32, v.hi & 0xFFFFFFFFull, v.hi >> 32};
+    std::string s;
+    do {
+        unsigned long long rest = 0;
+        for (int i = 3; i >= 0; --i) {
+            const unsigned long long t = rest << 32 | limb[i];
+            limb[i] = t / 10;
+            rest = t % 10;
+        }
+        s.insert(s.begin(), static_cast<char>('0' + rest));
+    } while (limb[0] | limb[1] | limb[2] | limb[3]);
+    return s;
+}
+// Does a literal's magnitude fit an i128? The type is symmetric, so its negation fits as well.
+inline bool literalFitsI128(const std::string& text) {
+    UInt128 v;
+    return parseUInt128(text, v) && v.hi <= 0x7FFFFFFFFFFFFFFFull;
 }
 
 // Collapse a TypeRef to the scalar lattice for the MVP checker; non-scalar/named types are Unknown.
