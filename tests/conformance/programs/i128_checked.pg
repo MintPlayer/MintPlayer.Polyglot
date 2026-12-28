@@ -106,7 +106,7 @@ fn main() {
   print((u8)mixed)
   print((i16)-mixed)
   print((i64)over)
-  print((u64)(b - 1) == high - 1)
+  print((u64)(b - 1) == high - 1u64)
   print((f64)max)
   print((f64)mixed)
   print((f64)-c)
