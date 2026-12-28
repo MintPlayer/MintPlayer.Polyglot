@@ -1,0 +1,92 @@
+// Spike S3: the proposed List members, written over what 0.10.11 has. The checks and their messages are the design; the
+// real members end in one native call per target instead of these loops. HashMap has no module here: a generic .pg
+// wrapper cannot return Map.get's `V?` ("'V' may be a value type"), so it has to be an extern binding, and
+// redgreen.mjs stands Map in for it.
+import { List } from "std.collections"
+
+extension fn List<T>.removeAtChecked(index: i32) {
+  let n = this.count
+  if index < 0 || index >= n {
+    throw Error("removeAt: index ${index} is out of range for length ${n}")
+  }
+  this.removeAt(index)
+}
+
+extension fn List<T>.removeLast(): T {
+  let n = this.count
+  if n == 0 {
+    throw Error("removeLast: the list is empty")
+  }
+  let last = this[n - 1]
+  this.removeAt(n - 1)
+  return last
+}
+
+extension fn List<T>.insert(index: i32, item: T) {
+  let n = this.count
+  if index < 0 || index > n {
+    throw Error("insert: index ${index} is out of range for length ${n}")
+  }
+  this.add(item)
+  var i = n
+  while i > index {
+    this[i] = this[i - 1]
+    i = i - 1
+  }
+  this[index] = item
+}
+
+extension fn List<T>.addAll(items: List<T>) {
+  let n = items.count
+  for i in 0..n {
+    this.add(items[i])
+  }
+}
+
+extension fn List<T>.removeRange(start: i32, count: i32) {
+  let n = this.count
+  if start < 0 || count < 0 || start > n - count {
+    throw Error("removeRange: ${count} item(s) from index ${start} is out of range for length ${n}")
+  }
+  for i in 0..count {
+    this.removeAt(start)
+  }
+}
+
+extension fn List<T>.indexWhere(pred: (T) => bool): i32 {
+  for i in 0..this.count {
+    if pred(this[i]) {
+      return i
+    }
+  }
+  return -1
+}
+
+extension fn List<i32>.indexOf(value: i32): i32 {
+  for i in 0..this.count {
+    if this[i] == value {
+      return i
+    }
+  }
+  return -1
+}
+
+extension fn List<string>.indexOf(value: string): i32 {
+  for i in 0..this.count {
+    if this[i] == value {
+      return i
+    }
+  }
+  return -1
+}
+
+fn filledList<T>(n: i32, value: T): List<T> {
+  if n < 0 {
+    throw Error("filled: ${n} is not a valid length")
+  }
+  let out = List<T>()
+  for i in 0..n {
+    out.add(value)
+  }
+  return out
+}

@@ -3787,3 +3787,14 @@ parentheses. #103 is size only. The maintainer allowed a split into two or three
 
 Evidence is in `ANALYSIS.md`, decisions D1–D10 in `PRD.md`, and spikes S1–S4, slices and the test matrix in its
 `PLAN.md`.
+
+## P45 — The same result on every target: #112, #111, #74 F1 — 📐 designed, red tests in (2026-12-28; PRD `docs/prd/issue-112-111-74-batch/`, 4-agent investigation, D1–D12 proposed, spikes S1–S5 run)
+
+One pull request, branch `issue-112-111-74-batch`:
+- **#112:** an explicit `(f32)` cast rounds on every target, and an `i64`/`u64` rounds once.
+- **#111:** `HashMap`, `List` members with one bounds rule, `List.filled`, `min`/`max` that agree on NaN and −0,
+  `Math.roundHalfAwayFromZero` and `Math.compareProducts`. `unchecked`, `struct` and `i128` are not built (D10–D12).
+- **#74 F1:** `std.money` (`divRound`, `mulDivRound`, `allocate`), exact past 2^63.
+
+The investigation also found bugs nobody had filed: `removeAt(-1)` removes the last item on three targets, `removeAll`
+overflows the stack on TS for a large list, and Python and PHP mishandle the edges of `floor`/`ceil`/`trunc`/`round`.

@@ -1,0 +1,130 @@
+// Spike S1: the proposed body of std.money, as a user module. Exact on every target without a 128-bit type:
+// no intermediate leaves the i64 range, so C# and TS never wrap and PHP never promotes to float.
+import { List } from "std.collections"
+import "std.sequences"
+
+enum Rounding { HalfEven, HalfAwayFromZero, TowardZero, AwayFromZero }
+
+fn magnitude(x: i64, what: string): i64 {
+  if x >= 0i64 {
+    return x
+  }
+  let m = 0i64 - x
+  if m <= 0i64 || x < -9223372036854775807i64 {
+    throw Error("${what}: the smallest i64 is out of range")
+  }
+  return m
+}
+
+// (floor(a * n / d), a * n mod d) for a, n >= 0 and d > 0.
+fn mulDiv(a: i64, n: i64, d: i64, what: string): (i64, i64) {
+  let max = 9223372036854775807i64
+  if n == 0i64 || a <= max / n {
+    let p = a * n
+    return (p / d, p % d)
+  }
+  // Double-and-add over the bits of n, keeping q * d + r equal to a * (the bits of n read so far).
+  let qa = a / d
+  let ra = a % d
+  var q = 0i64
+  var r = 0i64
+  var bit = 4611686018427387904i64
+  while bit > 0i64 {
+    var carry = 0i64
+    if r >= d - r {
+      r = r - (d - r)
+      carry = 1i64
+    } else {
+      r = r + r
+    }
+    if q > (max - carry) / 2i64 {
+      throw Error("${what}: the result is out of range")
+    }
+    q = q + q + carry
+    if (n / bit) % 2i64 == 1i64 {
+      carry = 0i64
+      if ra > 0i64 && r >= d - ra {
+        r = r - (d - ra)
+        carry = 1i64
+      } else {
+        r = r + ra
+      }
+      if q > max - qa - carry {
+        throw Error("${what}: the result is out of range")
+      }
+      q = q + qa + carry
+    }
+    bit = bit / 2i64
+  }
+  return (q, r)
+}
+
+fn roundedQuotient(a: i64, num: i64, den: i64, mode: Rounding, what: string): i64 {
+  if den == 0i64 {
+    throw Error("${what}: division by zero")
+  }
+  let d = magnitude(den, what)
+  let (q, r) = mulDiv(magnitude(a, what), magnitude(num, what), d, what)
+  var up = false
+  if r != 0i64 {
+    let rest = d - r
+    up = match mode {
+      Rounding.TowardZero => false,
+      Rounding.AwayFromZero => true,
+      Rounding.HalfAwayFromZero => r >= rest,
+      Rounding.HalfEven => r > rest || (r == rest && q % 2i64 == 1i64)
+    }
+  }
+  if up && q == 9223372036854775807i64 {
+    throw Error("${what}: the result is out of range")
+  }
+  let m = if up { q + 1i64 } else { q }
+  let negative = ((a < 0i64) != (num < 0i64)) != (den < 0i64)
+  return if negative { 0i64 - m } else { m }
+}
+
+fn divRound(a: i64, b: i64, mode: Rounding): i64 => roundedQuotient(a, 1i64, b, mode, "divRound")
+
+fn mulDivRound(a: i64, num: i64, den: i64, mode: Rounding): i64 => roundedQuotient(a, num, den, mode, "mulDivRound")
+
+// Largest remainder: the parts always sum to `total`; equal remainders favour the lower index.
+fn allocate(total: i64, weights: List<i64>): List<i64> {
+  var sum = 0i64
+  for w in weights {
+    if w < 0i64 {
+      throw Error("allocate: a weight is negative")
+    }
+    if sum > 9223372036854775807i64 - w {
+      throw Error("allocate: the sum of the weights is out of range")
+    }
+    sum = sum + w
+  }
+  if sum == 0i64 {
+    throw Error("allocate: the weights sum to zero")
+  }
+  let t = magnitude(total, "allocate")
+  let parts = List<i64>()
+  let rests = List<i64>()
+  let order = List<i32>()
+  var left = t
+  for i in 0..weights.count {
+    let (q, r) = mulDiv(t, weights[i], sum, "allocate")
+    parts.add(q)
+    rests.add(r)
+    order.add(i)
+    left = left - q
+  }
+  let ranked = order.sortWith((x, y) => if rests[x] > rests[y] { -1 } else { if rests[x] < rests[y] { 1 } else { 0 } })
+  var k = 0
+  while left > 0i64 {
+    parts[ranked[k]] = parts[ranked[k]] + 1i64
+    left = left - 1i64
+    k = k + 1
+  }
+  if total < 0i64 {
+    for i in 0..parts.count {
+      parts[i] = 0i64 - parts[i]
+    }
+  }
+  return parts
+}
