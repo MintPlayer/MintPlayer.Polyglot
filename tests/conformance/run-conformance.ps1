@@ -357,7 +357,7 @@ function Invoke-ProgramWorker {
             $out = Format-Golden $rr.Stdout
             if ($rr.ExitCode -ne 0) {
                 if ($t -eq 'php') { $lines.Add("[FAIL] $name : generated PHP crashed at runtime (exit $($rr.ExitCode)): $out") }
-                else { $lines.Add("[FAIL] $name : generated $label crashed at runtime (exit $($rr.ExitCode))") }
+                else { $lines.Add("[FAIL] $name : generated $label crashed at runtime (exit $($rr.ExitCode)): $(Format-Golden $rr.Stderr)") }
                 return (& $result $false)
             }
             $outputs[$t] = $out

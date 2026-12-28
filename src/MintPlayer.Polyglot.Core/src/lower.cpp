@@ -436,7 +436,26 @@ public:
         std::vector<const Expr*> ast{recv};
         if (args) for (const auto& a : *args) ast.push_back(a.get());
         pickArm(*b, arms, ast);
+        if (b->receiver) markStoredThrough(*b->receiver);
         return b;
+    }
+    // P45 D15 (#113): the element reads a store goes through (Index::storedThrough), from the store's receiver inwards.
+    static void markStoredThrough(ir::Expr& receiver) {
+        for (ir::Expr* e = &receiver; e;) {
+            if (e->kind == ir::ExprKind::Index) {
+                auto& ix = static_cast<ir::Index&>(*e);
+                ix.storedThrough = true;
+                e = ix.receiver.get();
+            } else if (e->kind == ir::ExprKind::Member) {
+                e = static_cast<ir::Member&>(*e).object.get();
+            } else {
+                return;
+            }
+        }
+    }
+    static std::unique_ptr<ir::Assign> makeAssign(SourcePos pos, ir::ExprPtr target, std::string op, ir::ExprPtr value) {
+        markStoredThrough(*target);
+        return std::make_unique<ir::Assign>(pos, std::move(target), std::move(op), std::move(value));
     }
 
     // P42: may this LOWERED operand be spelled twice in a template? A local or temp, `this`, a literal, or a
@@ -553,7 +572,12 @@ public:
             rec.attrLines = renderAttrLines(r.attributes, &rec.attrImports);
             rec.generics = generics(r.generics);
             for (const auto& b : r.bases) rec.bases.push_back(b);
-            for (const auto& f : r.fields) rec.fields.push_back({f.name, f.type});
+            for (const auto& f : r.fields) {
+                const std::string t = f.type.kind == TypeRef::Kind::Named ? f.type.name : std::string();
+                rec.fields.push_back({f.name, f.type, userEqTypes_.count(t)   ? "userEq"
+                                                      : recordNames_.count(t) ? "record"
+                                                      : unionCases_.count(t)  ? "union" : ""});
+            }
             for (const auto& mem : r.members)
                 if (mem.kind == MemberKind::Method || mem.kind == MemberKind::Operator || mem.kind == MemberKind::Property) {
                     rec.methods.push_back(method(mem));
@@ -1392,6 +1416,7 @@ private:
                     b->opOwner = e.lhs->viaBound.name; // P43 D10: a bounded T's operator is its bound's
                     b->lhsIsUnion = unionCases_.count(ln) != 0;   // #57: structural `==` over union cases
                     b->lhsHasUserEq = userEqTypes_.count(ln) != 0; // #49: user `operator fn eq` wins
+                    b->operandsMayBeNull = eff(*e.lhs).nullable || eff(*e.rhs).nullable; // P45 (#120)
                 }
                 if (e.text != "&&" && e.text != "||" && e.text != "??" && !rereadable(*e.rhs))
                     b->snapshotLhs = lateVariable(*b->lhs);
@@ -1734,7 +1759,7 @@ private:
                         return ia;
                     }
                     if (!elementCheckOf(*s.target).empty()) return elementStore(s.pos, expr(*s.target), std::move(b));
-                    return std::make_unique<ir::Assign>(s.pos, expr(*s.target), "=", std::move(b));
+                    return makeAssign(s.pos, expr(*s.target), "=", std::move(b));
                 }
                 // P40: a compound op on a built-in scalar slot (local, field, static, element) is the binary
                 // op plus a store — `t op= v` means `t = t op v` with t's receiver/indices evaluated once. On
@@ -1759,9 +1784,9 @@ private:
                     std::vector<const Expr*> hoisted = valueFirstHoist(s);
                     auto target = expr(*s.target);
                     for (const Expr* p : hoisted) evalOnce_.erase(p);
-                    return std::make_unique<ir::Assign>(s.pos, std::move(target), s.op, expr(*s.value));
+                    return makeAssign(s.pos, std::move(target), s.op, expr(*s.value));
                 }
-                return std::make_unique<ir::Assign>(s.pos, expr(*s.target), s.op, expr(*s.value));
+                return makeAssign(s.pos, expr(*s.target), s.op, expr(*s.value));
             }
             case StmtKind::ExprStmt: {
                 if (s.value->kind == ExprKind::Call && s.value->nullSafeCall) { // r5 item 20: `r?.run()`
@@ -1967,7 +1992,7 @@ private:
         if (!elementCheckOf(*s.target).empty() && !provedByRead(s, *write))
             node->thenBody.push_back(elementStore(s.pos, std::move(write), expr(*s.value)));
         else
-            node->thenBody.push_back(std::make_unique<ir::Assign>(s.pos, std::move(write), "=", expr(*s.value)));
+            node->thenBody.push_back(makeAssign(s.pos, std::move(write), "=", expr(*s.value)));
         return node;
     }
 
@@ -2034,6 +2059,7 @@ private:
         for (const auto& a : s.target->args) ast.push_back(a.get());
         ast.push_back(s.value.get());
         pickArm(*b, *set->arms, ast);
+        markStoredThrough(*b->receiver);
         for (const Expr* p : hoisted) evalOnce_.erase(p);
         return std::make_unique<ir::ExprStmt>(s.pos, std::move(b));
     }
@@ -2060,7 +2086,7 @@ private:
         if (valueImpure) b->snapshotLhs = lateVariable(*b->lhs);
         const bool element = !elementCheckOf(t).empty(); // P45 D15 (#113)
         if (element && !provedByRead(s, *write)) return elementStore(s.pos, std::move(write), std::move(b));
-        auto a = std::make_unique<ir::Assign>(s.pos, std::move(write), "=", std::move(b));
+        auto a = makeAssign(s.pos, std::move(write), "=", std::move(b));
         a->compoundOp = s.op;
         a->keepExpanded = element || (lateOperands_ && valueImpure); // folded back, `t op= v` would skip the read's check
         return a;

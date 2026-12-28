@@ -2,6 +2,8 @@
 import { List } from "std.collections"
 import { Fixed, Rounding } from "std.money"
 
+record Line(name: string, total: Fixed)
+
 fn attempt(f: () => string) {
   try {
     print(f())
@@ -48,6 +50,23 @@ fn main() {
   print(Fixed.parse("1.0", 1).rescale(2, Rounding.TowardZero) == Fixed.parse("1.00", 2))
   print(Fixed.parse("92233720368547758.07", 2).toText())
 
+  print(Line("a", Fixed.parse("1.50", 2)) == Line("a", Fixed(150i64, 2)))
+  print(Line("a", Fixed.parse("1.50", 2)) == Line("a", Fixed(150i64, 1)))
+
+  // A divisor that leaves the i64 range once the scales are lined up: the quotient is below 1, not out of range.
+  let big = Fixed.parse("9000000000000.000000", 6)
+  let bigger = Fixed.parse("20000000000000", 0)
+  print(big.div(bigger, 6, Rounding.HalfEven).toText())
+  for mode in [Rounding.HalfEven, Rounding.HalfAwayFromZero, Rounding.TowardZero, Rounding.AwayFromZero] {
+    let under = big.div(bigger, 0, mode).toText()
+    let tie = big.div(Fixed.parse("18000000000000", 0), 0, mode).toText()
+    let above = big.negated().div(Fixed.parse("10000000000000", 0), 0, mode).toText()
+    let zero = Fixed(0i64, 6).div(bigger, 0, mode).toText()
+    print("${under} ${tie} ${above} ${zero}")
+  }
+
+  attempt(() => Fixed(1999i64, -1).toText())
+  attempt(() => Fixed(1999i64, 25).toText())
   attempt(() => Fixed.parse("1.234", 2).toText())
   attempt(() => Fixed.parse("1,5", 2).toText())
   attempt(() => Fixed.parse("", 2).toText())

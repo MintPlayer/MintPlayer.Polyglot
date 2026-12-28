@@ -197,6 +197,7 @@ std::string IrExprCtx::get(const std::string& path) const {
         if (path == "node.lhsIsRecord")   return b.lhsIsRecord ? "true" : "false";
         if (path == "node.lhsIsUserType") return b.lhsIsUserType ? "true" : "false";
         if (path == "node.lhsIsUnion")    return b.lhsIsUnion ? "true" : "false";     // #57
+        if (path == "node.operandsMayBeNull") return b.operandsMayBeNull ? "true" : "false"; // P45 (#120)
         if (path == "node.lhsHasUserEq")  return b.lhsHasUserEq ? "true" : "false";   // #49
         if (path == "node.lhsTypeName" && b.lhs) // P37 C5: static-on-type dispatch (P43 D10: on the bound for a T)
             return b.opOwner.empty() ? b.lhs->type.name : b.opOwner;
@@ -245,6 +246,7 @@ std::string IrExprCtx::get(const std::string& path) const {
         const auto& ix = static_cast<const ir::Index&>(e_);
         if (path == "node.elementCheck")       return ix.elementCheck;
         if (path == "node.elementNeverNull")   return ix.elementNeverNull ? "true" : "false";
+        if (path == "node.storedThrough")      return ix.storedThrough ? "true" : "false";
         if (path == "node.operandsRepeatable") return ix.operandsRepeatable ? "true" : "false";
     }
     if (path == "node.insideOperator" && e_.kind == ir::ExprKind::This)
@@ -1318,6 +1320,9 @@ std::string RecordDeclCtx::get(const std::string& path) const {
         if (i < r_.fields.size() && dot != std::string::npos) {
             const std::string rest = sub.substr(dot + 1);
             if (rest == "name") return r_.fields[i].name;
+            if (rest == "equality")     return r_.fields[i].equality; // P45 (issue #120)
+            if (rest == "typeName")     return r_.fields[i].type.name;
+            if (rest == "typeNullable") return r_.fields[i].type.nullable ? "true" : "false";
             if (rest == "typeIsRecord")
                 return isRecord_ && isRecord_(r_.fields[i].type) ? "true" : "false";
             if (rest == "typeIsRefCollection") { // List<T>/T[]/Map<K,V> fields compare by REFERENCE in record equality

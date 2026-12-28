@@ -23,6 +23,15 @@ true
 false
 true
 92233720368547758.07
+true
+false
+0.450000
+0 0 -1 0
+0 1 -1 0
+0 0 0 0
+1 1 -1 0
+Fixed: a scale must be between 0 and 18
+Fixed: a scale must be between 0 and 18
 Fixed.parse: '1.234' has more than 2 decimals
 Fixed.parse: '1,5' is not a decimal number
 Fixed.parse: '' is not a decimal number

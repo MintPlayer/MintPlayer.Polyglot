@@ -38,7 +38,20 @@ fn checkedSum(a: i64, b: i64, what: string): i64 {
 // An exact decimal: `units` * 10^-scale, so Fixed(1999, 2) is 19.99. The scale is chosen at run time (0, 2 or 3
 // decimals per currency). Nothing rounds unless a Rounding is passed, and a result that does not fit is an Error.
 // `==` compares units and scale: 1.0 and 1.00 differ until one is rescaled.
-record Fixed(units: i64, scale: i32) {
+// A class, not a record: its constructor refuses a scale that the operations could not work with.
+class Fixed {
+  let units: i64
+  let scale: i32
+
+  constructor(units: i64, scale: i32) {
+    checkScale(scale, "Fixed")
+    this.units = units
+    this.scale = scale
+  }
+
+  operator fn eq(other: Fixed): bool => this.units == other.units && this.scale == other.scale
+  operator fn hash(): i32 => (i32)(this.units % 1000003i64) * 31 + this.scale
+
   // `[+-]digits[.digits]`, with at most `digits` decimals. Anything else is an Error, never a rounding.
   static fn parse(text: string, digits: i32): Fixed {
     checkScale(digits, "Fixed.parse")
@@ -122,8 +135,30 @@ record Fixed(units: i64, scale: i32) {
     if shift >= 0 {
       return Fixed(roundedQuotient(this.units, power10(shift, "div"), other.units, mode, "div"), digits)
     }
-    let den = roundedQuotient(other.units, power10(0 - shift, "div"), 1i64, mode, "div")
-    return Fixed(roundedQuotient(this.units, 1i64, den, mode, "div"), digits)
+    let p = power10(0 - shift, "div")
+    let b = magnitude(other.units, "div")
+    let max = 9223372036854775807i64
+    if b <= max / p {
+      return Fixed(roundedQuotient(this.units, 1i64, other.units * p, mode, "div"), digits)
+    }
+    // The divisor is beyond the i64 range, so the quotient lies between -1 and 1 and only its rounding is left:
+    // compare |units| with half of |divisor|. (p is even here: at p = 1 the divisor fits.)
+    if this.units == 0i64 {
+      return Fixed(0i64, digits)
+    }
+    let half = p / 2i64
+    let a = magnitude(this.units, "div")
+    let fits = b <= max / half
+    let above = fits && a > b * half
+    let tie = fits && a == b * half
+    let up = match mode {
+      Rounding.TowardZero => false,
+      Rounding.AwayFromZero => true,
+      Rounding.HalfAwayFromZero => above || tie,
+      Rounding.HalfEven => above
+    }
+    let sign = if (this.units < 0i64) != (other.units < 0i64) { -1i64 } else { 1i64 }
+    return Fixed(if up { sign } else { 0i64 }, digits)
   }
 
   fn compareTo(other: Fixed): i32 {

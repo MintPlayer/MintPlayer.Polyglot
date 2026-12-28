@@ -2227,9 +2227,10 @@ import { List } from "std.collections"
 import "std.sequences"
 import "std.strings"
 
+// (The helpers start with one underscore: Python renames `__name` inside a class body, and Fixed's methods call them.)
 enum Rounding { HalfEven, HalfAwayFromZero, TowardZero, AwayFromZero }
 
-fn __pgMagnitude(x: i64, what: string): i64 {
+fn _pg_magnitude(x: i64, what: string): i64 {
   if x >= 0i64 {
     return x
   }
@@ -2241,7 +2242,7 @@ fn __pgMagnitude(x: i64, what: string): i64 {
 }
 
 // (floor(a * n / d), a * n mod d) for a, n >= 0 and d > 0.
-fn __pgMulDiv(a: i64, n: i64, d: i64, what: string): (i64, i64) {
+fn _pg_mulDiv(a: i64, n: i64, d: i64, what: string): (i64, i64) {
   let max = 9223372036854775807i64
   if n == 0i64 || a <= max / n {
     let p = a * n
@@ -2283,12 +2284,12 @@ fn __pgMulDiv(a: i64, n: i64, d: i64, what: string): (i64, i64) {
   return (q, r)
 }
 
-fn __pgRoundedQuotient(a: i64, num: i64, den: i64, mode: Rounding, what: string): i64 {
+fn _pg_roundedQuotient(a: i64, num: i64, den: i64, mode: Rounding, what: string): i64 {
   if den == 0i64 {
     throw Error("${what}: division by zero")
   }
-  let d = __pgMagnitude(den, what)
-  let (q, r) = __pgMulDiv(__pgMagnitude(a, what), __pgMagnitude(num, what), d, what)
+  let d = _pg_magnitude(den, what)
+  let (q, r) = _pg_mulDiv(_pg_magnitude(a, what), _pg_magnitude(num, what), d, what)
   var up = false
   if r != 0i64 {
     let rest = d - r
@@ -2307,9 +2308,9 @@ fn __pgRoundedQuotient(a: i64, num: i64, den: i64, mode: Rounding, what: string)
   return if negative { 0i64 - m } else { m }
 }
 
-fn divRound(a: i64, b: i64, mode: Rounding): i64 => __pgRoundedQuotient(a, 1i64, b, mode, "divRound")
+fn divRound(a: i64, b: i64, mode: Rounding): i64 => _pg_roundedQuotient(a, 1i64, b, mode, "divRound")
 
-fn mulDivRound(a: i64, num: i64, den: i64, mode: Rounding): i64 => __pgRoundedQuotient(a, num, den, mode, "mulDivRound")
+fn mulDivRound(a: i64, num: i64, den: i64, mode: Rounding): i64 => _pg_roundedQuotient(a, num, den, mode, "mulDivRound")
 
 // Largest remainder: the parts always sum to `total`; equal remainders favour the lower index.
 fn allocate(total: i64, weights: List<i64>): List<i64> {
@@ -2326,13 +2327,13 @@ fn allocate(total: i64, weights: List<i64>): List<i64> {
   if sum == 0i64 {
     throw Error("allocate: the weights sum to zero")
   }
-  let t = __pgMagnitude(total, "allocate")
+  let t = _pg_magnitude(total, "allocate")
   let parts = List<i64>()
   let rests = List<i64>()
   let order = List<i32>()
   var left = t
   for i in 0..weights.count {
-    let (q, r) = __pgMulDiv(t, weights[i], sum, "allocate")
+    let (q, r) = _pg_mulDiv(t, weights[i], sum, "allocate")
     parts.add(q)
     rests.add(r)
     order.add(i)
@@ -2353,13 +2354,13 @@ fn allocate(total: i64, weights: List<i64>): List<i64> {
   return parts
 }
 
-fn __pgCheckScale(scale: i32, what: string) {
+fn _pg_checkScale(scale: i32, what: string) {
   if scale < 0 || scale > 18 {
     throw Error("${what}: a scale must be between 0 and 18")
   }
 }
 
-fn __pgPower10(n: i32, what: string): i64 {
+fn _pg_power10(n: i32, what: string): i64 {
   if n > 18 {
     throw Error("${what}: the scales are more than 18 digits apart")
   }
@@ -2370,14 +2371,14 @@ fn __pgPower10(n: i32, what: string): i64 {
   return p
 }
 
-fn __pgSameScale(a: i32, b: i32, what: string) {
+fn _pg_sameScale(a: i32, b: i32, what: string) {
   if a != b {
     throw Error("${what}: the scales differ (${a} and ${b}); rescale one first")
   }
 }
 
 // a + b, checked before it is computed.
-fn __pgCheckedSum(a: i64, b: i64, what: string): i64 {
+fn _pg_checkedSum(a: i64, b: i64, what: string): i64 {
   let max = 9223372036854775807i64
   if (b > 0i64 && a > max - b) || (b < 0i64 && a < 0i64 - max - b) {
     throw Error("${what}: the result is out of range")
@@ -2388,10 +2389,23 @@ fn __pgCheckedSum(a: i64, b: i64, what: string): i64 {
 // An exact decimal: `units` * 10^-scale, so Fixed(1999, 2) is 19.99. The scale is chosen at run time (0, 2 or 3
 // decimals per currency). Nothing rounds unless a Rounding is passed, and a result that does not fit is an Error.
 // `==` compares units and scale: 1.0 and 1.00 differ until one is rescaled.
-record Fixed(units: i64, scale: i32) {
+// A class, not a record: its constructor refuses a scale that the operations could not work with.
+class Fixed {
+  let units: i64
+  let scale: i32
+
+  constructor(units: i64, scale: i32) {
+    _pg_checkScale(scale, "Fixed")
+    this.units = units
+    this.scale = scale
+  }
+
+  operator fn eq(other: Fixed): bool => this.units == other.units && this.scale == other.scale
+  operator fn hash(): i32 => (i32)(this.units % 1000003i64) * 31 + this.scale
+
   // `[+-]digits[.digits]`, with at most `digits` decimals. Anything else is an Error, never a rounding.
   static fn parse(text: string, digits: i32): Fixed {
-    __pgCheckScale(digits, "Fixed.parse")
+    _pg_checkScale(digits, "Fixed.parse")
     let n = text.len()
     let negative = n > 0 && text.codePointAt(0) == 45
     var i = if negative || (n > 0 && text.codePointAt(0) == 43) { 1 } else { 0 }
@@ -2425,59 +2439,81 @@ record Fixed(units: i64, scale: i32) {
     if fraction > digits {
       throw Error("Fixed.parse: '${text}' has more than ${digits} decimals")
     }
-    let sized = __pgRoundedQuotient(total, __pgPower10(digits - fraction, "Fixed.parse"), 1i64, Rounding.TowardZero, "Fixed.parse")
+    let sized = _pg_roundedQuotient(total, _pg_power10(digits - fraction, "Fixed.parse"), 1i64, Rounding.TowardZero, "Fixed.parse")
     return Fixed(if negative { 0i64 - sized } else { sized }, digits)
   }
 
   // The same value with another number of decimals.
   fn rescale(digits: i32, mode: Rounding): Fixed {
-    __pgCheckScale(digits, "rescale")
+    _pg_checkScale(digits, "rescale")
     if digits >= this.scale {
-      return Fixed(__pgRoundedQuotient(this.units, __pgPower10(digits - this.scale, "rescale"), 1i64, mode, "rescale"), digits)
+      return Fixed(_pg_roundedQuotient(this.units, _pg_power10(digits - this.scale, "rescale"), 1i64, mode, "rescale"), digits)
     }
-    return Fixed(__pgRoundedQuotient(this.units, 1i64, __pgPower10(this.scale - digits, "rescale"), mode, "rescale"), digits)
+    return Fixed(_pg_roundedQuotient(this.units, 1i64, _pg_power10(this.scale - digits, "rescale"), mode, "rescale"), digits)
   }
 
   fn plus(other: Fixed): Fixed {
-    __pgSameScale(this.scale, other.scale, "plus")
-    return Fixed(__pgCheckedSum(this.units, other.units, "plus"), this.scale)
+    _pg_sameScale(this.scale, other.scale, "plus")
+    return Fixed(_pg_checkedSum(this.units, other.units, "plus"), this.scale)
   }
 
   fn minus(other: Fixed): Fixed {
-    __pgSameScale(this.scale, other.scale, "minus")
-    __pgMagnitude(other.units, "minus")
-    return Fixed(__pgCheckedSum(this.units, 0i64 - other.units, "minus"), this.scale)
+    _pg_sameScale(this.scale, other.scale, "minus")
+    _pg_magnitude(other.units, "minus")
+    return Fixed(_pg_checkedSum(this.units, 0i64 - other.units, "minus"), this.scale)
   }
 
   fn negated(): Fixed {
-    __pgMagnitude(this.units, "negated")
+    _pg_magnitude(this.units, "negated")
     return Fixed(0i64 - this.units, this.scale)
   }
 
   // this * other with `digits` decimals, rounded once.
   fn times(other: Fixed, digits: i32, mode: Rounding): Fixed {
-    __pgCheckScale(digits, "times")
+    _pg_checkScale(digits, "times")
     let drop = this.scale + other.scale - digits
     if drop >= 0 {
-      return Fixed(__pgRoundedQuotient(this.units, other.units, __pgPower10(drop, "times"), mode, "times"), digits)
+      return Fixed(_pg_roundedQuotient(this.units, other.units, _pg_power10(drop, "times"), mode, "times"), digits)
     }
-    let exact = __pgRoundedQuotient(this.units, other.units, 1i64, mode, "times")
-    return Fixed(__pgRoundedQuotient(exact, __pgPower10(0 - drop, "times"), 1i64, mode, "times"), digits)
+    let exact = _pg_roundedQuotient(this.units, other.units, 1i64, mode, "times")
+    return Fixed(_pg_roundedQuotient(exact, _pg_power10(0 - drop, "times"), 1i64, mode, "times"), digits)
   }
 
   // this / other with `digits` decimals, rounded once.
   fn div(other: Fixed, digits: i32, mode: Rounding): Fixed {
-    __pgCheckScale(digits, "div")
+    _pg_checkScale(digits, "div")
     let shift = digits + other.scale - this.scale
     if shift >= 0 {
-      return Fixed(__pgRoundedQuotient(this.units, __pgPower10(shift, "div"), other.units, mode, "div"), digits)
+      return Fixed(_pg_roundedQuotient(this.units, _pg_power10(shift, "div"), other.units, mode, "div"), digits)
     }
-    let den = __pgRoundedQuotient(other.units, __pgPower10(0 - shift, "div"), 1i64, mode, "div")
-    return Fixed(__pgRoundedQuotient(this.units, 1i64, den, mode, "div"), digits)
+    let p = _pg_power10(0 - shift, "div")
+    let b = _pg_magnitude(other.units, "div")
+    let max = 9223372036854775807i64
+    if b <= max / p {
+      return Fixed(_pg_roundedQuotient(this.units, 1i64, other.units * p, mode, "div"), digits)
+    }
+    // The divisor is beyond the i64 range, so the quotient lies between -1 and 1 and only its rounding is left:
+    // compare |units| with half of |divisor|. (p is even here: at p = 1 the divisor fits.)
+    if this.units == 0i64 {
+      return Fixed(0i64, digits)
+    }
+    let half = p / 2i64
+    let a = _pg_magnitude(this.units, "div")
+    let fits = b <= max / half
+    let above = fits && a > b * half
+    let tie = fits && a == b * half
+    let up = match mode {
+      Rounding.TowardZero => false,
+      Rounding.AwayFromZero => true,
+      Rounding.HalfAwayFromZero => above || tie,
+      Rounding.HalfEven => above
+    }
+    let sign = if (this.units < 0i64) != (other.units < 0i64) { -1i64 } else { 1i64 }
+    return Fixed(if up { sign } else { 0i64 }, digits)
   }
 
   fn compareTo(other: Fixed): i32 {
-    __pgSameScale(this.scale, other.scale, "compareTo")
+    _pg_sameScale(this.scale, other.scale, "compareTo")
     return if this.units < other.units { -1 } else { if this.units > other.units { 1 } else { 0 } }
   }
 
@@ -2492,7 +2528,7 @@ record Fixed(units: i64, scale: i32) {
 
   // `-12.30`: always `scale` decimals, never an exponent, a group separator or a culture.
   fn toText(): string {
-    var digits = "${__pgMagnitude(this.units, "toText")}"
+    var digits = "${_pg_magnitude(this.units, "toText")}"
     while digits.len() <= this.scale {
       digits = "0" + digits
     }

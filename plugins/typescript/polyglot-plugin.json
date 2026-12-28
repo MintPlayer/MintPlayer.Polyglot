@@ -105,6 +105,7 @@
       "pgArrayOob": "// a T[] index outside 0..count throws, with .NET's own text (issue #113)\nfunction __pgArrayOob(): never {\n    throw new globalThis.Error(\"Index was outside the bounds of the array.\");\n}\n",
       "pgArrayAt": "function __pgArrayAt<T>(__xs: readonly T[], __i: number): T {\n    if (__i >= 0 && __i < __xs.length) {\n        return __xs[__i]!;\n    }\n    return __pgArrayOob();\n}\n",
       "pgArraySet": "function __pgArraySet<T>(__xs: T[], __i: number, __v: T): void {\n    if (__i >= 0 && __i < __xs.length) {\n        __xs[__i] = __v;\n        return;\n    }\n    __pgArrayOob();\n}\n",
+      "pgNullEq": "// == on two values of which either may be null (issue #120); `__eq` compares two that are not\nfunction __pgNullEq<T>(__a: T | null, __b: T | null, __eq: (a: T, b: T) => boolean): boolean {\n    return __a === null || __b === null ? __a === __b : __eq(__a, __b);\n}\n",
       "pgRemoveAll": "// in place, so other references see it; no spread, which overflows the stack on a large list (issue #115)\nfunction __pgRemoveAll<T>(__xs: T[], __pred: (x: T) => boolean): void {\n    const __kept = __xs.filter(x => !__pred(x));\n    for (let i = 0; i < __kept.length; i++) {\n        __xs[i] = __kept[i]!;\n    }\n    __xs.length = __kept.length;\n}\n",
       "pgF32": "// an i64/u64 to the nearest f32, rounded once (issue #112). Through a double it would round twice, so above 2^53\n// the low bits collapse into one sticky bit first (round to odd).\nfunction __pgF32(x: bigint): number {\n    let n = x < 0n ? -x : x;\n    if (n > 9007199254740991n && (n & 2047n) !== 0n) {\n        n = (n | 2048n) & ~2047n;\n    }\n    const r = Math.fround(Number(n));\n    return x < 0n ? -r : r;\n}\n",
       "pgCk53": "// i53 (P42 R7): a checked integer on a JS number. Out of range throws .NET's own text, as C#'s checked long does;\n// `+ 0` turns a -0 (from `-x` or `%`) into the 0 that a long has.\nfunction __pgCk53(x: number): number {\n    if (!(x >= -9007199254740991 && x <= 9007199254740991)) {\n        throw new globalThis.Error(\"Arithmetic operation resulted in an overflow.\");\n    }\n    return x + 0;\n}\n",
@@ -2583,6 +2584,10 @@
                             "item": {
                               "case": {
                                 "when": [
+                                  [{"and": [{"eq": ["item.equality", "userEq"]}, {"eq": ["item.typeNullable", "true"]}]}, {"tmpl": ["(", "this.", {"fn": "ident", "args": [{"get": "item.name"}]}, " === null || ", "other.", {"fn": "ident", "args": [{"get": "item.name"}]}, " === null ? ", "this.", {"fn": "ident", "args": [{"get": "item.name"}]}, " === ", "other.", {"fn": "ident", "args": [{"get": "item.name"}]}, " : ", {"fn": "ident", "args": [{"get": "item.typeName"}]}, ".eq(", "this.", {"fn": "ident", "args": [{"get": "item.name"}]}, ", ", "other.", {"fn": "ident", "args": [{"get": "item.name"}]}, ")", ")"]}],
+                                  [{"and": [{"eq": ["item.equality", "record"]}, {"eq": ["item.typeNullable", "true"]}]}, {"tmpl": ["(", "this.", {"fn": "ident", "args": [{"get": "item.name"}]}, " === null || ", "other.", {"fn": "ident", "args": [{"get": "item.name"}]}, " === null ? ", "this.", {"fn": "ident", "args": [{"get": "item.name"}]}, " === ", "other.", {"fn": "ident", "args": [{"get": "item.name"}]}, " : ", "this.", {"fn": "ident", "args": [{"get": "item.name"}]}, ".equals(", "other.", {"fn": "ident", "args": [{"get": "item.name"}]}, ")", ")"]}],
+                                  [{"eq": ["item.equality", "userEq"]}, {"tmpl": [{"fn": "ident", "args": [{"get": "item.typeName"}]}, ".eq(", "this.", {"fn": "ident", "args": [{"get": "item.name"}]}, ", ", "other.", {"fn": "ident", "args": [{"get": "item.name"}]}, ")"]}],
+                                  [{"eq": ["item.equality", "union"]}, {"tmpl": [{"fn": "require", "args": ["unionEq"]}, "__pgUnionEq(", "this.", {"fn": "ident", "args": [{"get": "item.name"}]}, ", ", "other.", {"fn": "ident", "args": [{"get": "item.name"}]}, ")"]}],
                                   [
                                     {
                                       "eq": [
@@ -4190,6 +4195,8 @@
     "Binary": {
       "case": {
         "when": [
+          [{"and": [{"or": [{"eq": ["node.op", "=="]}, {"eq": ["node.op", "!="]}]}, {"eq": ["node.operandsMayBeNull", "true"]}, {"eq": ["node.lhsHasUserEq", "true"]}]}, {"tmpl": [{"fn": "require", "args": ["pgNullEq"]}, {"case": {"when": [[{"eq": ["node.op", "!="]}, "!"]]}}, "__pgNullEq(", {"emit": "node.lhs"}, ", ", {"emit": "node.rhs"}, ", (a, b) => ", {"fn": "ident", "args": [{"get": "node.lhsTypeName"}]}, ".eq(", "a", ", ", "b", ")", ")"]}],
+          [{"and": [{"or": [{"eq": ["node.op", "=="]}, {"eq": ["node.op", "!="]}]}, {"eq": ["node.operandsMayBeNull", "true"]}, {"eq": ["node.lhsIsRecord", "true"]}]}, {"tmpl": [{"fn": "require", "args": ["pgNullEq"]}, {"case": {"when": [[{"eq": ["node.op", "!="]}, "!"]]}}, "__pgNullEq(", {"emit": "node.lhs"}, ", ", {"emit": "node.rhs"}, ", (a, b) => ", "a", ".equals(", "b", ")", ")"]}],
           [
             {
               "and": [

@@ -147,6 +147,9 @@ struct Binary : Expr {
     // equality on every target (TS/Py/PHP call `.eq(...)`; C# emits the user eq as `override Equals`).
     bool lhsIsUnion = false;
     bool lhsHasUserEq = false;
+    // P45 (issue #120): an operand's type is nullable, so a rule that calls into the left operand (`.equals`, a user
+    // `eq`) must answer for a null itself: two nulls are equal, a null and a value are not.
+    bool operandsMayBeNull = false;
     // P40 review r4 #9: the left operand is a variable and the right operand may have side effects, on a
     // target that reads a variable operand late (BackendSpec::operandSnapshot) — the emitter snapshots it.
     bool snapshotLhs = false;
@@ -292,6 +295,9 @@ struct Index : Expr { // element access `receiver[a]` or multi-arg indexer `rece
     // 0..count, so the Index rule must check (BackendSpec::indexCheck "rule"); "" when nothing is left to check.
     std::string elementCheck;
     bool elementNeverNull = false; // the element type has no null, so a null read can only mean a missing element
+    // Something is stored through this element (`xs[i].n = v`, a bound member whose template may write): the read must
+    // stay a form the target can write through. PHP refuses `(a ?? b)->n = v` but takes `f()->n = v`.
+    bool storedThrough = false;
     bool operandsRepeatable = false; // receiver and index are plain names or literals: a rule may read them twice
     Index(SourcePos p, Type t, ExprPtr r)
         : Expr(ExprKind::Index, p, std::move(t)), receiver(std::move(r)) {}
@@ -630,6 +636,9 @@ struct Function {
 struct RecordField {
     std::string name;
     Type type;
+    // P45 (issue #120): how a record's `==` compares this field, as the C# oracle does: "userEq" (the type declares
+    // `operator fn eq`), "record" or "union" (structurally); "" = the target's own `==` or identity.
+    std::string equality;
 };
 enum class MethodKind { Method, Operator, Property };
 struct Method {

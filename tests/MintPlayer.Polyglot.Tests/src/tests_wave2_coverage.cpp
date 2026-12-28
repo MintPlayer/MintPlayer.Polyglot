@@ -217,16 +217,16 @@ void run_wave2_coverage() {
                           has(ts.code, "f += 0.5;") && has(ts.code, "t += \"y\";") && has(ts.code, "p.s += \"z\";") &&
                           has(ts.code, "p.big = BigInt.asIntN(64, p.big + 1n);"),
                       "P40: TS integer compounds wrap like the binary op; float/string compounds fold back to `op=`");
-                check(ts.ok && has(ts.code, "const __c0 = at(0);") && has(ts.code, "xs[__c0] = (xs[__c0] + 1 | 0);") &&
+                check(ts.ok && has(ts.code, "const __c0 = at(0);") && has(ts.code, "xs[__c0] = ((xs[__c0] ?? __pgListOob()) + 1 | 0);") &&
                           has(ts.code, "const __c1 = pick(p);") && has(ts.code, "__c1.n = Math.imul(__c1.n, 2);"),
                       "P40: an impure index/receiver of a compound target is evaluated once into a temp");
                 check(py.ok && has(py.code, "a = ((((a + 2)") && has(py.code, "_pg_idiv(a, 2)") &&
                           has(py.code, "b = ((b - 2) & 0xff)") && has(py.code, "t += \"y\"") &&
-                          has(py.code, "xs[__c0] = ((((xs[__c0] + 1)"),
+                          has(py.code, "xs[__c0] = ((((" "(xs[__c0] if 0 <= __c0 < builtins.len(xs) else _pg_list_oob()) + 1)"),
                       "P40: Python integer compounds wrap and floor-free divide like the binary op");
                 check(php.ok && has(php.code, "$a = (((($a + 2)") && has(php.code, "$t = $t . \"y\";") &&
                           has(php.code, "$p->s = $p->s . \"z\";") && !has(php.code, "+= \"") &&
-                          has(php.code, "$xs[$__c0] = (((($xs[$__c0] + 1)"),
+                          has(php.code, "$xs[$__c0] = (((" "(($xs[$__c0] ?? __pg_list_oob()) + 1)"),
                       "P40: PHP string compounds concatenate with `.` (a `+=` on a string is a TypeError)");
                 // P41 (issue #76) D1/D2: the `__c` allocator is PER BODY and shared with the plugin `fresh`
                 // temps — a second function of the same shape restarts at `__c0`/`__c1`, never `__c2`/`__c3`.

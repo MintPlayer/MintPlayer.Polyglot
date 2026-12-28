@@ -257,7 +257,8 @@ void b1WidenComparedReads() {
     check(has(ts.code, "(c.items.length as number) === 0"), "P44 #104: TS widens a std-bound read (List.count)");
     check(has(ts.code, "(c.size as number) === 0"), "P44 #104: TS widens a computed property");
     check(has(ts.code, "(Cursor.hits as number) === 0"), "P44 #104: TS widens a static `var`");
-    check(has(ts.code, "(xs[0] as number) === 3"), "P44 #104: TS widens an element read");
+    // P45 D15 (#113): the checked read is no reference expression, so tsc cannot narrow it and nothing is widened.
+    check(has(ts.code, "(xs[0] ?? __pgListOob()) === 3"), "P44 #104: a checked element read needs no widening on TS");
     check(has(ts.code, "(code as number) === 100") && has(ts.code, "(code as number) === 200"),
           "P44 #104: TS widens a local some lambda assigns (the maintainer's S3 row)");
     check(has(ts.code, "c.fixed === 7") && has(ts.code, "p.x === 1") && has(ts.code, "Cursor.ZERO === 0") &&

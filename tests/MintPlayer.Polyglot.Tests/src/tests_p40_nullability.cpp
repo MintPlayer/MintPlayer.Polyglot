@@ -41,7 +41,7 @@ void run_p40_nullability() {
         EmitResult ets0 = compileStd("fn f(n: i32): i32 => n + 1\n", findTarget("typescript"));
         check(ets0.ok && !has(ets0.code, "__pgNullAssert"), "P40 s5: the TS helper is emitted only when a `!` reaches it");
         EmitResult epy = compileStd("fn f(n: i32?): i32 => n!\nfn g(xs: List<i32?>): i32 => xs[0]!\n", findTarget("python"));
-        check(epy.ok && has(epy.code, "(n if n is not None else _pg_fail(\"") && has(epy.code, ":= xs[0]) is not None else _pg_fail(") &&
+        check(epy.ok && has(epy.code, "(n if n is not None else _pg_fail(\"") && has(epy.code, ":= (xs[0] if 0 <= 0 < builtins.len(xs) else _pg_list_oob())) is not None else _pg_fail(") &&
                   has(epy.code, "def _pg_fail(at):"),
               "P40 s5: Python inlines the check — a name directly, any other operand through a walrus (S9)");
         EmitResult ephp = compileStd("fn f(n: i32?): i32 => n!\n", findTarget("php"));
