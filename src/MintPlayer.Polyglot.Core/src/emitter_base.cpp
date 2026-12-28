@@ -403,6 +403,8 @@ std::string IrExprCtx::get(const std::string& path) const {
         const auto& mc = static_cast<const ir::MakeCase&>(e_);
         if (path == "node.caseName")     return mc.caseName;
         if (path == "node.fields.count") return std::to_string(mc.fields.size());
+        if (path == "node.isBareArm") // P46 D5: a payload-free case of a generic union, as the value of an arm
+            return mc.isArm && mc.fields.empty() && !mc.type.args.empty() ? "true" : "false";
         if (path.rfind("node.fields.", 0) == 0 && path.size() > 5 && path.rfind(".name") == path.size() - 5) {
             const std::size_t i = static_cast<std::size_t>(std::stoul(path.substr(12)));
             if (i < mc.fields.size()) return mc.fields[i].name;

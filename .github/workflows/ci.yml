@@ -151,6 +151,23 @@ jobs:
           - leg: library
             node: 22
             run: pwsh -NoProfile -File tests/library/run-library.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" -InstallTypeScript
+
+          # P46: the legs that used to run only in the local full tier. Nobody ran that tier, and the library leg had gone
+          # stale there unnoticed. The parser round-trip, the samples, the nullable annotations, the number texts and the
+          # hostile-culture smoke are short, so they share a job; the floor gate compiles the whole corpus.
+          - leg: samples-nullable-numfmt-culture
+            dotnet: 10.0.x
+            node: 22
+            run: |
+              pwsh -NoProfile -File tests/fidelity/run-roundtrip.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
+              pwsh -NoProfile -File tests/samples/run-emit.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
+              pwsh -NoProfile -File tests/nullable/run-nullable.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
+              pwsh -NoProfile -File tests/numfmt/run-numfmt.ps1
+              pwsh -NoProfile -File tests/conformance/run-conformance.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" -Targets csharp -Cultures pg-hostile -Only "$(tr -d '\r\n' < tests/conformance/culture/fast-programs.txt)"
+
+          - leg: floor
+            dotnet: 10.0.x
+            run: pwsh -NoProfile -File tests/floor/run-floor.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -183,8 +200,8 @@ jobs:
   # legs. Each generates the T8.1 fixture (an ACadSharp-shaped library) at 400 and 800 modules, one top and 50 tops,
   # and builds it with the Release CLI: the one-top fixture cold, unchanged and with one file touched, the 50-top
   # fixture cold. It fails when an 800-module cold build takes more than 60 s (30 s with 50 tops, which compile
-  # together since P43 slice 14) or cold(800)/cold(400) exceeds 2.3
-  # (tests/scale/run-scale.ps1). Issue #83's acceptance is <= 30 s per target; the table in the log shows it.
+  # together since P43 slice 14), or when the INSTRUCTIONS of a build grow by more than 2.3 while the work doubles
+  # (P46 D8, #124: a ratio of seconds depended on the runner) (tests/scale/run-scale.ps1). Issue #83's acceptance is <= 30 s per target; the table in the log shows it.
   scale:
     needs: build
     runs-on: ubuntu-22.04
@@ -211,8 +228,16 @@ jobs:
       - name: Test the scale verdict
         run: pwsh -NoProfile -File tests/scale/test-scale-verdict.ps1
 
+      # `apt-get update` costs ~17 s, so only when the image's package lists are too old.
+      - name: Install valgrind
+        run: |
+          sudo apt-get install -y -q --no-install-recommends valgrind || {
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends valgrind
+          }
+
       - name: Build the scale fixture and check the gates
-        run: pwsh -NoProfile -File tests/scale/run-scale.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" -Target ${{ matrix.target }} -Work /tmp/polyglot-scale
+        run: pwsh -NoProfile -File tests/scale/run-scale.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" -Target ${{ matrix.target }} -Work /tmp/polyglot-scale -CountInstructions
 
   # P42 slice 3 (T2.10, S12): std.encoding's code-page tables and the encoding goldens are GENERATED from .NET 10.
   # `-Verify` regenerates both in memory from this runner's .NET 10 and fails on any difference from the committed

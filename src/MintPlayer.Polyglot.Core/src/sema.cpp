@@ -3453,6 +3453,74 @@ private:
         return j;
     }
 
+    static bool sameTy(const TypeRef& a, const TypeRef& b) {
+        if (a.kind != b.kind || a.name != b.name || a.nullable != b.nullable || a.args.size() != b.args.size() ||
+            a.ret.size() != b.ret.size())
+            return false;
+        for (std::size_t i = 0; i < a.args.size(); ++i) if (!sameTy(a.args[i], b.args[i])) return false;
+        for (std::size_t i = 0; i < a.ret.size(); ++i) if (!sameTy(a.ret[i], b.ret[i])) return false;
+        return true;
+    }
+    // A payload-free union case without a slot, or an `if`/`match` of nothing else: its type arguments are the
+    // declaration's own parameters, so it says nothing about them.
+    bool isBareCase(const Expr& e) const {
+        if (e.kind == ExprKind::Name) {
+            auto ctor = unionCtors_.find(e.text);
+            return ctor != unionCtors_.end() && ctor->second.params.empty() && sameTy(e.type, ctor->second.result);
+        }
+        if (e.kind == ExprKind::IfExpr) return e.rhs && e.extra && isBareCase(*e.rhs) && isBareCase(*e.extra);
+        if (e.kind != ExprKind::Match || e.arms.empty()) return false;
+        for (const auto& a : e.arms) if (a.bodyIsBlock || !a.body || !isBareCase(*a.body)) return false;
+        return true;
+    }
+    void stampUnion(ExprPtr& slot, const TypeRef& u) {
+        if (!slot || slot->type.kind != TypeRef::Kind::Named || slot->type.name != u.name) return;
+        if (slot->kind == ExprKind::IfExpr) { stampUnion(slot->rhs, u); stampUnion(slot->extra, u); }
+        if (slot->kind == ExprKind::Match) for (auto& a : slot->arms) if (!a.bodyIsBlock) stampUnion(a.body, u);
+        const bool nullable = slot->type.nullable;
+        slot->type = u;
+        slot->type.nullable = nullable;
+    }
+    // P46 D6 (#126): the arms of a `match` or an `if` that all build one generic union agree on its type arguments:
+    // `match x { 2 => Just("two"), _ => Nothing }` is a `Maybe<string>`, and its `Nothing` is one too. The last arm's
+    // type used to win, so a trailing `Nothing` left the declaration's own `T` in the value: C# got `new Nothing<T>()`,
+    // and a type parameter bound to the value stayed unknown. An argument no arm fixes is left as it was (a slot may
+    // still fix it), and so are arms that disagree. Returns the joined type (non-null).
+    std::optional<TypeRef> joinUnionArms(const std::vector<ExprPtr*>& arms) {
+        std::optional<TypeRef> j;
+        const std::vector<std::string>* params = nullptr;
+        std::vector<bool> fixed;
+        for (ExprPtr* a : arms) {
+            if (!a || !*a) return std::nullopt;
+            const TypeRef& t = (*a)->type;
+            if (t.kind != TypeRef::Kind::Named || t.args.empty()) return std::nullopt;
+            if (!j) {
+                auto cases = unionAllCases_.find(t.name);
+                if (cases == unionAllCases_.end() || cases->second.empty()) return std::nullopt;
+                auto ctor = unionCtors_.find(cases->second.front());
+                if (ctor == unionCtors_.end()) return std::nullopt;
+                params = &ctor->second.generics;
+                j = t;
+                j->nullable = false;
+                fixed.assign(t.args.size(), false);
+            }
+            if (t.name != j->name || t.args.size() != fixed.size() || params->size() != fixed.size()) return std::nullopt;
+            if (isBareCase(**a)) continue;
+            for (std::size_t i = 0; i < fixed.size(); ++i) {
+                const TypeRef& arg = t.args[i];
+                const bool open = arg.kind == TypeRef::Kind::Named && (arg.name.empty() ||
+                                  (arg.name == (*params)[i] && arg.args.empty() && !genericsInScope_.count(arg.name)));
+                if (open) continue;
+                if (fixed[i] && !sameTy(j->args[i], arg)) return std::nullopt;
+                j->args[i] = arg;
+                fixed[i] = true;
+            }
+        }
+        if (std::find(fixed.begin(), fixed.end(), true) == fixed.end()) return std::nullopt;
+        for (ExprPtr* a : arms) stampUnion(*a, *j);
+        return j;
+    }
+
     bool intLiteralFits(const Expr& slot, const TypeRef& target, const std::string& ctx) {
         // P43: a nullable slot holds its base type's range too (`let x: u8? = 300` was accepted; C# CS0266).
         if (target.kind != TypeRef::Kind::Named) return true;
@@ -5205,6 +5273,11 @@ private:
                     r.nullable = e.rhs->type.nullable || e.extra->type.nullable;
                     return r;
                 }
+                if (auto j = joinUnionArms({&e.rhs, &e.extra})) { // P46 D6
+                    TypeRef r = *j;
+                    r.nullable = e.rhs->type.nullable || e.extra->type.nullable;
+                    return r;
+                }
                 // P40 A4 (S7 hole): a `null` branch makes the expression nullable — `if c { 1 } else { null }`
                 // is `i32?`, not `i32` (the type comes from the non-null branch).
                 if (t.kind == TypeRef::Kind::Named && t.name.empty() && t.nullable) { t = f; t.nullable = true; }
@@ -6510,6 +6583,12 @@ private:
             } else diags_.error(e.pos, "type '" + recv.name + "' has no member '" + e.text + "'");
         } else if (recv.kind == TypeRef::Kind::Function) { // P40 review r3 item 6: was accepted, emitted verbatim
             diags_.error(e.pos, "a function value of type '" + showTy(recv) + "' has no member '" + e.text + "'");
+        } else if (recv.kind == TypeRef::Kind::Named && scalarTyOf(recv) != Ty::Unknown) {
+            // P46 (#127): a string, bool or char has methods (std.strings) but no properties; `s.length` was emitted
+            // verbatim, which only JavaScript accepts. (A number is a known type, reported above.)
+            diags_.error(e.pos, "type '" + recv.name + "' has no member '" + e.text + "'" +
+                                    (recv.name == "string" && e.text == "length"
+                                         ? " — call 'len()', from \"std.strings\"" : ""));
         }
         if (e.flag) result.nullable = true; // null-safe `?.`
         return result;
@@ -7237,6 +7316,10 @@ private:
         if (auto j = unifyArms(armBodies, "arms of this 'match'")) {
             const bool nullable = result.nullable;
             result = *j;
+            result.nullable = nullable;
+        } else if (auto u = joinUnionArms(armBodies)) { // P46 D6
+            const bool nullable = result.nullable;
+            result = *u;
             result.nullable = nullable;
         }
         return result;

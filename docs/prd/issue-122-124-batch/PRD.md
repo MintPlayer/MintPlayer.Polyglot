@@ -1,12 +1,11 @@
 # P46 — The generated TypeScript type-checks, and a scale check that doesn't guess: #122–#126 (PRD)
 
-> **GitHub:** #122, #123, #124, plus #125 and #126, which the investigation found. #127 was also found; whether it joins is
-> question 2 in §6.
+> **GitHub:** #122, #123, #124, plus #125, #126 and #127, which the investigation found.
 > **Maintainer request (2026-12-28):** a team investigation, then a PRD and plan with spikes and red/green tests.
 >
 > Evidence is in [ANALYSIS.md](./ANALYSIS.md); slices, spikes and tests are in [PLAN.md](./PLAN.md).
 
-- **Status:** v1.0, 2026-12-28. Investigated, red tests written. The compiler work has not started.
+- **Status:** v1.1, 2026-12-28. The maintainer answered the three questions with yes (§6), and the slices are built.
 - **Branch:** `issue-122-124-batch`, from `7f54fb4` (= v0.11.0). One pull request.
 
 ## 1. Problem
@@ -36,11 +35,13 @@ Node pass and 2,100 in its browser pass. It had two stale checks of its own as w
 | D2 | #125 | **An integer rounds to itself, exactly, on every target.** TS returns a `bigint` as it is, Python and PHP return an int as it is. **Rejected:** refusing an integer argument, because a `T: INumber` function could then not call `round`. |
 | D3 | #125 | **C# calls a generic helper: `__PgRt.Round<float>(x)`** (the maintainer's suggestion, 2026-12-28). .NET's own `Math.Round` is not generic, so the plugin emits the helper, for all six functions. It tests `typeof(T)`, which is a constant for a value type: spike S1 measured native speed and no allocation. It needs no `where` clause, so it compiles inside a user's generic function, and no .NET 7 `INumber<T>`. |
 | D4 | #123 | **The seven file functions go through one typed helper, `__pgFs()`.** It declares the part of Node's `fs` that it uses, so it type-checks with and without `@types/node`. In a browser it throws `std.io: file access needs Node.js 20.16 or later` instead of `Cannot read properties of undefined`. **Rejected:** `(globalThis as any).process`, which is shorter but keeps the `any` and the unclear error. |
-| D5 | #126 | **On TS, a `match` that builds a union states its result type:** `((): Maybe<string> => { … })()`. This needs one new template property, `node.typeIsUnion`, for every union and not just `Option`. Every other `match` prints as before. |
-| D6 | #126 | **The checker takes a payload-free case's type argument from the other arms.** `match x { 2 => Just("two"), _ => Nothing }` is a `Maybe<string>`. If no arm fixes the argument, the checker reports it instead of emitting `Nothing<T>`. |
+| D5 | #126 | **On TS, a payload-free case that is the value of an arm prints as `{ tag: "None" } as { tag: "None" }`.** `tsc` merges plain object literals into one shape with an optional `value`, and infers `T \| undefined` from it; an asserted type stays apart. One new template property, `node.isBareArm`. **Changed while building:** the first design annotated the `match` with its result type. That would name types the module may never have imported (`Maybe<Line>` where `Line` was only inferred), and it missed the same fault in an `if`. |
+| D6 | #126 | **The arms of a `match` or an `if` agree on a union's type arguments.** `match x { 2 => Just("two"), _ => Nothing }` is a `Maybe<string>`; each arm fixes the arguments it knows. The last arm's type used to win. An argument that no arm fixes stays open, because a slot may still fix it later. So a `Nothing` that nothing ever fixes is **still not reported**; only `print` refuses one today. |
 | D7 | #122, #123 | **`tests/library` joins CI as a leg, and covers every std module.** A new CLI flag, `--list-std`, names the modules, so a new one cannot be forgotten: a hand-written module without a member program fails the leg. No program is exempt from the browser pass any more. |
 | D8 | #124 | **The growth verdict counts instructions instead of seconds.** Cachegrind (`--cache-sim=no`) builds the 200- and 400-module fixtures. Its count repeats to within 0.01 %, where the time ratio moves by up to 10 %. The limit stays **2.3**. Details in §3. |
 | D9 | #124 | **The verdict is a pure function** (`tests/scale/scale-verdict.ps1`) with its own test, fed with the real timings of `be9e40c` and with compilers that grow too fast. |
+| D10 | #127 | **An unknown property on a `string`, `bool` or `char` is an error,** as on every other type. For `length` the message names `len()` and `std.strings`. **Breaking** for a TypeScript-only project that uses `s.length`. |
+| D11 | — | **Every leg of the full tier runs in CI:** fidelity, samples, nullable, numfmt and the culture smoke share a job, and the floor gate has its own. |
 
 ## 3. The scale check (D8)
 
@@ -52,7 +53,8 @@ Node pass and 2,100 in its browser pass. It had two stale checks of its own as w
 - **What it catches:** any quadratic share above roughly 9 % of the work at 200 modules, every time. Today's check catches a
   10 % share about 69 % of the time, and fails a good compiler in about 8 % of the runs at P45's level (estimates).
 - **What it cannot see:** time lost to cache misses or disk. The time limits remain for that.
-- **On Windows** there is no cachegrind. The runner prints the time ratio there and doesn't judge it.
+- **On Windows** there is no cachegrind. `run-scale.ps1` judges the growth only with `-CountInstructions`, which CI passes; it always
+  prints the ratio of the seconds, without judging it.
 
 **If the CI spike (S3) shows it does not fit,** the fallback is five rounds, the median per size, and a limit of 2.4 for C#. That
 fails a good compiler in about 0.2 % of the runs (estimate), so it meets the issue's first acceptance point only nearly.
@@ -62,7 +64,7 @@ fails a good compiler in about 0.2 % of the runs (estimate), so it meets the iss
 - **SPEC, `std.math`:** an integer rounds to itself; the six functions accept a `T: INumber`.
 - **SPEC, `std.io`:** the file functions need Node 20.16 (or 22.3) on TS, and throw a clear error in a browser.
 - **SPEC, unions:** how a payload-free case gets its type argument.
-- **docs/plugin-authoring.md:** `node.typeIsUnion`. **README or the CLI help:** `--list-std`.
+- **docs/plugin-authoring.md:** `node.isBareArm`. **The CLI help:** `--list-std`.
 - **CLAUDE.md:** the instrument table gains "does the TypeScript type-check?", with the library leg as the answer.
 
 ## 5. Out of scope
@@ -72,15 +74,13 @@ fails a good compiler in about 0.2 % of the runs (estimate), so it meets the iss
 - The message for two roots with different PHP namespaces says "route them to different output directories". Within one
   build that does not help, because the shared std file goes to their common parent. Noted, not filed.
 
-## 6. Questions for the maintainer
+## 6. The maintainer's answers (2026-12-28)
 
-1. **#124: instruction counts (D8), or more rounds and a higher limit?** Recommended: instruction counts. It is the only option
-   that gives the same verdict every time, and it leaves your 2.3 (P42 D17) alone. It does add valgrind to the CI job.
-2. **Does #127 join this pull request?** `s.bogus` on a string is not reported. Recommended: yes, it is a small change in the
-   checker. It is **breaking** for a TypeScript-only project that uses `s.length`, which happens to work today.
-3. **Six more legs run only locally:** fidelity, samples, nullable, floor, numfmt and culture. The library leg had rotted in the
-   same situation. Recommended: put them in CI in this pull request if spike S4 finds them green or cheap to repair;
-   otherwise an issue.
+"Yes to all":
+
+1. **#124:** instruction counts (D8). The limit of 2.3 (P42 D17) stays.
+2. **#127** joins this pull request (D10).
+3. **The six local-only legs** go into CI (D11).
 
 ## 7. Risks
 
@@ -88,5 +88,6 @@ fails a good compiler in about 0.2 % of the runs (estimate), so it meets the iss
 |---|---|
 | The library leg breaks the five-minute wall | S2 measures it in CI. It runs beside conformance, not in it. Fallback: transpile in parallel, as conformance does. |
 | Cachegrind is too slow on a runner | S3 measures it. The builds are about 25 times slower and run side by side. Fallback in §3. |
-| D6 changes the type of programs that compile today | Only a case whose argument was unknown changes. The conformance goldens pin the rest. |
+| D6 changes the type of programs that compile today | Arms that disagree, and arms that fix nothing, keep the old rule. The conformance goldens pin the rest. |
+| A leg that joins CI turns out to be red | Repair it here if it is cheap, else file an issue and say so in the pull request. |
 | A user's own function is called `__pgSign` or `__pgFs` | Names starting with `__` are reserved for the compiler. |

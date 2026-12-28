@@ -502,7 +502,7 @@ void run_lsp_modules() {
         check(cs.ok && has(cs.code, "new Some<int>(v)") && has(cs.code, "new None<int>()"),
               "P14: core Option — Some/None construct in C# (None typed from context)");
         EmitResult ts = compileStd(prog, findTarget("typescript"));
-        check(ts.ok && has(ts.code, "{ tag: \"Some\" as const, value: v }") && has(ts.code, "{ tag: \"None\" as const }"),
+        check(ts.ok && has(ts.code, "{ tag: \"Some\" as const, value: v }") && has(ts.code, "{ tag: \"None\" } as { tag: \"None\" }"),
               "P14: core Option — Some/None construct in TS");
     }
 

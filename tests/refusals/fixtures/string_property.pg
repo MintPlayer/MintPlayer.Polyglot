@@ -1,0 +1,10 @@
+// REFUSED (P46, #127): a string has methods, from std.strings, but no properties. `s.length` used to be emitted verbatim,
+// which only JavaScript accepts.
+import "std.io"
+
+fn a(s: string): i32 => s.length
+fn b(s: string): i32 => s.bogus
+
+fn main() {
+  print(a("x") + b("y"))
+}

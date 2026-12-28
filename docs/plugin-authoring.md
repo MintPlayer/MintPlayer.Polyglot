@@ -550,6 +550,10 @@ That's the whole catalog — 18 names. Any other `{"fn": …}` fails the load.
 
 ### 4.4 Which construct is which flavor
 
+Fact added in P46: **`node.isBareArm`** (`MakeCase`) is `"true"` for a payload-free case of a generic union that is the
+value of a `match` or `if` arm. TypeScript merges the object literals of several arms into one shape and infers a type
+parameter as `T | undefined` from it, so its rule prints `{ tag: "None" } as { tag: "None" }` there (issue #126).
+
 Facts added in P45, each of which a rule may need for a faithful result:
 
 | Path | Meaning |

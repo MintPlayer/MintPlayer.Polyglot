@@ -3802,12 +3802,14 @@ One pull request, branch `issue-112-111-74-batch`:
 The investigation also found bugs nobody had filed (#114–#117): `removeAt(-1)` removes the last item on three targets, `removeAll`
 overflows the stack on TS for a large list, and Python and PHP mishandle the edges of `floor`/`ceil`/`trunc`/`round`.
 
-## P46 — The generated TypeScript type-checks, and a scale check that doesn't guess: #122–#126 — 📝 designed (2026-12-28; PRD `docs/prd/issue-122-124-batch/`, 3-agent investigation, D1–D9, spikes S1–S7)
+## P46 — The generated TypeScript type-checks, and a scale check that doesn't guess: #122–#127 — 🔨 built (2026-12-28; PRD `docs/prd/issue-122-124-batch/`, 3-agent investigation, D1–D11, spikes S1–S7)
 
 One pull request, branch `issue-122-124-batch`:
 - **#122, #125:** typed `std.math` helpers on TS, generic ones on C#, and an integer that rounds to itself.
 - **#123:** `std.io` type-checks in a browser project.
 - **#126:** a `match` that builds a generic union keeps its type.
+- **#127:** an unknown property on a string is an error.
 - **#124:** the scale verdict counts instructions instead of seconds.
 
-No workflow ran `tests/library`, the only leg that type-checks the emitted TypeScript. It joins CI and covers every std module.
+No workflow ran `tests/library`, the only leg that type-checks the emitted TypeScript. It joins CI and covers every std module, and so do the
+six other legs that only the local full tier ran.

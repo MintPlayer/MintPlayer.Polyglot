@@ -46,10 +46,10 @@ pwsh tests/scale/test-scale-verdict.ps1
 | S1 | Can one generic C# helper serve every numeric type, without `INumber<T>` and without a cost? | `spikes/GenericRound.cs`, .NET 10, 50 M calls | ✅ Every value right, `9007199254740993`, NaN and −0 included. 1.24 ns against 1.21 ns native, no allocation → D3 |
 | S2 | How long does the library leg take in CI? | The first CI run | ⏳ Locally: 20 s to transpile 302 programs, six at a time, and 10–14 s per `tsc` pass. The runner transpiles one at a time. **If the leg takes more than 3 minutes,** transpile in parallel → D7 |
 | S3 | Is cachegrind repeatable, and fast enough on a runner? | `spikes/count_instructions.sh` | ✅ repeatable: three fixtures counted twice, within 0.01 %. ⏳ Time on a runner: locally about 25 times slower than a plain build, which suggests about a minute for the largest build (estimate). **If the scale job takes more than 4 minutes,** use 100 and 200 modules → D8 |
-| S4 | Are the six other local-only legs still green? | Run each once in CI, on the branch | ⏳ Only if question 3 is a yes |
+| S4 | Are the six other local-only legs still green? | Their first CI run, on the pull request | ⏳ → D11 |
 | S5 | Do the manifest fixes clear *every* type error? | `spikes/typecheck_sweep.py` | ✅ 28 and 2,100 errors → 0 and 0 → D1, D4, D5 |
-| S6 | Does `node.typeIsUnion` have the information it needs? | Read first: the emitter must know which named types are unions, and the type alias must be in scope in each file that names it | ⏳ `Option` works through `node.type`. Fallback: lowering marks the `ir::Match` → D5 |
-| S7 | Where does the checker lose the type argument? | Read `checkMatch` (sema.cpp:7127) and `unifyArms` (sema.cpp:3413) | ⏳ Expected: `unifyArms` meets `Maybe<string>` and `Maybe<T>` and does not join them → D6 |
+| S6 | Which TS form keeps the arms apart, without naming a type that may not be imported? | `tsc` over a `match` and an `if`, each with a control that fails | ✅ An assertion on the payload-free case. It also holds for a payload of function type → D5 |
+| S7 | Where does the checker lose the type argument? | Read `checkMatch` and `joinArmType` | ✅ `joinArmType` keeps the last arm's type, and `unifyArms` handles numbers only → D6 |
 
 ## Slices (dependency order)
 
@@ -60,14 +60,15 @@ pwsh tests/scale/test-scale-verdict.ps1
 | A3 | **Generic C# helpers (D3).** The `pgMath` prelude and six templates. Checked at C# 11, .NET 8, nullable, warnings as errors. | #125 | csharp :90, :4360–4371 | S |
 | A4 | **`std.io` (D4).** The `pgFs` prelude and seven templates. `tests_lsp_modules.cpp:270` quotes `readFileSync(path`, which stays true. | #123 | typescript :4906–4912 | S |
 | B1 | **The checker joins the arms (D6).** S7 first. | #126 | sema.cpp:3413, :7127; lower.cpp:1319 | M |
-| B2 | **`node.typeIsUnion` (D5).** S6 first. | #126 | emitter_base.cpp:262–269; typescript :1334 | S |
+| B2 | **`node.isBareArm` (D5).** S6 first. Lowering marks the arms of `match` and `if`. | #126 | lower.cpp `markArm`; emitter_base.cpp; typescript `MakeCase` | S |
 | C1 | **`--list-std` (D7).** Both registries: the hand-written modules and the generated code pages. Handled before the plugins load, next to `--version`. | #122 | compiler.cpp:2566; std_generated.hpp:15; main.cpp `run` | S |
 | C2 | **The library leg in CI (D7).** Already on the branch: the `ci.yml` entry, the std stage, two repaired checks, and `package.json` in the path filter. S2 decides whether it must transpile in parallel. | #122, #123 | ci.yml; run-library.ps1 | S |
 | D1 | **The verdict on instruction counts (D8, D9).** Install valgrind in the scale job; build 200 and 400 modules under cachegrind, one and 50 tops, side by side; keep the 800-module cold builds for the time limits; drop the extra rounds. | #124 | scale-verdict.ps1, run-scale.ps1, ci.yml | M |
-| E1 | **An unknown string property (#127),** if question 2 is a yes, with a test in `tests/refusals`. | #127 | sema.cpp:6500 | S |
+| C3 | **The other local-only legs in CI (D11).** Two new jobs. | — | ci.yml | S |
+| E1 | **An unknown string property (#127, D10),** with a test in `tests/refusals`. | #127 | sema.cpp `checkMember` | S |
 | E2 | **Documents and close-out.** PRD §4, the roadmap, the status in CLAUDE.md. | — | docs | S |
 
-A1–A4 are independent. B2 follows B1, C2 follows C1. The pull request body: `Closes #122 #123 #124 #125 #126`.
+A1–A4 are independent. B2 follows B1, C2 follows C1. The pull request body closes #122 to #127.
 
 ## Acceptance
 
@@ -82,8 +83,8 @@ A1–A4 are independent. B2 follows B1, C2 follows C1. The pull request body: `C
 
 ## Release
 
-As in P45: push, read CI, and the maintainer queues. These are fixes, so the next patch version is enough, unless #127 joins: that one is
-breaking for a TypeScript-only project, and a `release:minor` label is the maintainer's to add.
+As in P45: push, read CI, and the maintainer queues. Most of this fixes bugs, but #127 is breaking for a
+TypeScript-only project that uses `s.length`. A `release:minor` label is the maintainer's to add.
 
 ## Status
 
@@ -93,5 +94,6 @@ breaking for a TypeScript-only project, and a `release:minor` label is the maint
 | New bugs filed | ✅ #125, #126, #127 |
 | Red tests | ✅ on the branch. All were seen red, except `tests_p46.cpp`, which needs a build |
 | S1, S5, and the repeatability half of S3 | ✅ 2026-12-28 |
-| PRD §6, three questions | ⏳ |
-| Slices A1–E2 | ⏳ not started, apart from the parts of C2 named above |
+| PRD §6, three questions | ✅ yes to all, 2026-12-28 |
+| Slices A1–E2 | ✅ built 2026-12-28. A1–A4 ran for real as manifest edits (table above); B1, B2, C1 and E1 are compiler code, which only CI builds |
+| D1, the verdict | ✅ `test-scale-verdict.ps1` is 9 × green locally. The counting itself needs Linux and runs in CI |

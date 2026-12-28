@@ -2,6 +2,8 @@
 // The types themselves are checked by tsc (tests/library) and the run-time values by conformance programs
 // (math_generic, match_builds_union). The checks here pin the emitted text, so a red run names the cause.
 
+#include <algorithm>
+
 #include "test_support.hpp"
 
 namespace {
@@ -63,9 +65,39 @@ void b1MatchBuildsUnion() {
     check(cs.ok && has(cs.code, "new Nothing<string>()") && !has(cs.code, "new Nothing<T>()"),
           "P46 #126: C# gives a payload-free case the match's type argument");
     EmitResult ts = compileStd(src, findTarget("typescript"));
-    check(ts.ok && has(ts.code, "((): Maybe<string> =>"), "P46 #126: TS states the result type of a match that builds a union");
-    EmitResult plain = compileStd("fn f(x: i32): i32 => match x { 1 => 2, _ => 3 }\n", findTarget("typescript"));
-    check(plain.ok && has(plain.code, "(() => { const _m"), "P46 #126: a match with a plain result prints as before");
+    check(ts.ok && has(ts.code, "{ tag: \"Nothing\" } as { tag: \"Nothing\" }"),
+          "P46 #126: TS keeps the arms' object types apart, so U is not inferred as string | undefined");
+    EmitResult plain = compileStd("fn f(): Option<i32> => None\n", findTarget("typescript"));
+    check(plain.ok && has(plain.code, "{ tag: \"None\" as const }"), "P46 #126: a case outside an arm prints as before");
+    // The same for an `if`, whichever branch comes first, and for a union of two parameters fixed by different arms.
+    EmitResult cond = compileStd(
+        "import { List } from \"std.collections\"\n"
+        "import \"std.sequences\"\n"
+        "union Maybe<T> { Just(value: T), Nothing }\n"
+        "union Either<L, R> { Left(l: L), Right(r: R) }\n"
+        "fn a(xs: List<i32>): i32 => xs.map((x) => if x > 1 { Nothing } else { Just(\"a\") }).count\n"
+        "fn b(xs: List<i32>): i32 => xs.map((x) => if x > 1 { Left(x) } else { Right(\"a\") }).count\n",
+        findTarget("csharp"));
+    check(cond.ok && has(cond.code, "new Nothing<string>()"), "P46 #126: an if whose first branch is payload-free");
+    check(cond.ok && has(cond.code, "new Left<int, string>(") && has(cond.code, "new Right<int, string>("),
+          "P46 #126: each arm fixes the type argument it knows");
+}
+
+void c1StringMembers() {
+    // #127: a property on a string was emitted verbatim.
+    check(has(typeErr("fn f(s: string): i32 => s.bogus\n"), "type 'string' has no member 'bogus'"),
+          "P46 #127: an unknown property on a string is refused");
+    check(has(typeErr("fn f(s: string): i32 => s.length\n"), "call 'len()', from \"std.strings\""),
+          "P46 #127: s.length names len()");
+    check(has(typeErr("fn f(b: bool): i32 => b.size\n"), "type 'bool' has no member 'size'"),
+          "P46 #127: so is one on a bool");
+}
+
+void d1ListStd() {
+    const std::vector<std::string> mods = Compiler::stdModules();
+    auto listed = [&](const char* m) { return std::find(mods.begin(), mods.end(), m) != mods.end(); };
+    check(listed("std.io") && listed("std.math") && listed("std.encoding.cp1252") && !listed("std.core"),
+          "P46 #122: the std module list has the hand-written and the generated modules, not the prelude");
 }
 
 } // namespace
@@ -79,4 +111,8 @@ void run_p46() {
     a3GenericCSharp();
     std::cout << "\n[P46 #126 a match that builds a union]\n";
     b1MatchBuildsUnion();
+    std::cout << "\n[P46 #127 properties on a string]\n";
+    c1StringMembers();
+    std::cout << "\n[P46 std module list]\n";
+    d1ListStd();
 }

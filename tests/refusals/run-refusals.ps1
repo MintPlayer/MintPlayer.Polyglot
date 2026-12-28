@@ -266,6 +266,8 @@ $cases = [ordered]@{
     "ref_param_nullable_arg.pg"      = @("a nullable argument is refused, since 'T' is a reference type parameter")
     "typeparam_member_unbounded.pg"  = @("'T' is a type parameter with no bound, so it has no member 'count'")
     "typeparam_member_ambiguous.pg"  = @("'tag' is declared by both 'IA' and 'IB', bounds of 'T'")
+    # --- P46 (issue #127) ---
+    "string_property.pg"             = @("type 'string' has no member 'length'", "call 'len()'", "type 'string' has no member 'bogus'")
 }
 
 foreach ($fx in $cases.Keys) {

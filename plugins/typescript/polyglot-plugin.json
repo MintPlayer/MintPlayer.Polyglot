@@ -100,7 +100,12 @@
     },
     "rethrow": "throw __e;",
     "preludes": {
-      "pgMinMax": "// Math.min / Math.max as .NET defines them: a NaN on either side gives NaN and -0 < +0, as JS's own do; a bigint\n// (i64/u64) has no native form\nfunction __pgMin(a: number, b: number): number;\nfunction __pgMin(a: bigint, b: bigint): bigint;\nfunction __pgMin<T extends number | bigint>(a: T, b: T): T;\nfunction __pgMin(a: any, b: any): any {\n    return typeof a === \"bigint\" ? (a <= b ? a : b) : Math.min(a, b);\n}\nfunction __pgMax(a: number, b: number): number;\nfunction __pgMax(a: bigint, b: bigint): bigint;\nfunction __pgMax<T extends number | bigint>(a: T, b: T): T;\nfunction __pgMax(a: any, b: any): any {\n    return typeof a === \"bigint\" ? (a >= b ? a : b) : Math.max(a, b);\n}\n",
+      "pgFs": "// Node's fs without @types/node (a browser project has none). process.getBuiltinModule: Node 20.16 / 22.3 on\ninterface __pgFsApi {\n    readFileSync(path: string, encoding: \"utf8\"): string;\n    readFileSync(path: string): Uint8Array;\n    writeFileSync(path: string, data: string | Uint8Array): void;\n    appendFileSync(path: string, data: string): void;\n    existsSync(path: string): boolean;\n    unlinkSync(path: string): void;\n}\nfunction __pgFs(): __pgFsApi {\n    const p = (globalThis as { process?: { getBuiltinModule?: (id: \"fs\") => unknown } }).process;\n    if (!p?.getBuiltinModule) {\n        throw new globalThis.Error(\"std.io: file access needs Node.js 20.16 or later\");\n    }\n    return p.getBuiltinModule(\"fs\") as __pgFsApi;\n}\n",
+      "pgRound": "// to nearest, halfway to even, as .NET's Math.Round; an integer is its own\nfunction __pgRound(x: number): number;\nfunction __pgRound(x: bigint): bigint;\nfunction __pgRound<T>(x: T): T;\nfunction __pgRound(x: any): any {\n    if (typeof x === \"bigint\") {\n        return x;\n    }\n    const f = Math.floor(x);\n    return x - f === 0.5 ? (f % 2 === 0 ? f : (f + 1 || -0)) : Math.round(x);\n}\n",
+      "pgClamp": "function __pgClamp(x: number, lo: number, hi: number): number;\nfunction __pgClamp(x: bigint, lo: bigint, hi: bigint): bigint;\nfunction __pgClamp<T>(x: T, lo: T, hi: T): T;\nfunction __pgClamp(x: any, lo: any, hi: any): any {\n    return x < lo ? lo : (x > hi ? hi : x);\n}\n",
+      "pgAbs": "function __pgAbs(a: number): number;\nfunction __pgAbs(a: bigint): bigint;\nfunction __pgAbs<T>(a: T): T;\nfunction __pgAbs(a: any): any {\n    return a < a - a ? -a : a;\n}\n",
+      "pgSign": "function __pgSign(a: number): number;\nfunction __pgSign(a: bigint): bigint;\nfunction __pgSign<T>(a: T): T;\nfunction __pgSign(a: any): any {\n    const o = typeof a === \"bigint\" ? 1n : 1;\n    return a > a - a ? o : (a < a - a ? -o : a - a);\n}\n",
+      "pgMinMax": "// Math.min / Math.max as .NET defines them: a NaN on either side gives NaN and -0 < +0, as JS's own do; a bigint\n// (i64/u64) has no native form\nfunction __pgMin(a: number, b: number): number;\nfunction __pgMin(a: bigint, b: bigint): bigint;\nfunction __pgMin<T>(a: T, b: T): T;\nfunction __pgMin(a: any, b: any): any {\n    return typeof a === \"bigint\" ? (a <= b ? a : b) : Math.min(a, b);\n}\nfunction __pgMax(a: number, b: number): number;\nfunction __pgMax(a: bigint, b: bigint): bigint;\nfunction __pgMax<T>(a: T, b: T): T;\nfunction __pgMax(a: any, b: any): any {\n    return typeof a === \"bigint\" ? (a >= b ? a : b) : Math.max(a, b);\n}\n",
       "pgListOob": "// a List index outside 0..count throws, with .NET's own text (issue #113)\nfunction __pgListOob(): never {\n    throw new globalThis.Error(\"Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')\");\n}\n",
       "pgListAt": "function __pgListAt<T>(__xs: readonly T[], __i: number): T {\n    if (__i >= 0 && __i < __xs.length) {\n        return __xs[__i]!;\n    }\n    return __pgListOob();\n}\n",
       "pgListSet": "function __pgListSet<T>(__xs: T[], __i: number, __v: T): void {\n    if (__i >= 0 && __i < __xs.length) {\n        __xs[__i] = __v;\n        return;\n    }\n    __pgListOob();\n}\n",
@@ -662,7 +667,7 @@
             }
           ]
         },
-        " as const",
+        { "case": { "when": [[ { "eq": ["node.isBareArm", "true"] }, { "tmpl": [" } as { tag: ", { "fn": "quoted", "args": ["string", { "get": "node.caseName" }] }] } ]], "else": " as const" } },
         {
           "map": "node.fields",
           "sep": "",
@@ -4903,13 +4908,13 @@
     },
     "std.io": {
       "print": "console.log(String(x))",
-      "readText": "globalThis.process.getBuiltinModule('fs').readFileSync(path, 'utf8')",
-      "writeText": "globalThis.process.getBuiltinModule('fs').writeFileSync(path, content)",
-      "appendText": "globalThis.process.getBuiltinModule('fs').appendFileSync(path, content)",
-      "fileExists": "globalThis.process.getBuiltinModule('fs').existsSync(path)",
-      "deleteFile": "globalThis.process.getBuiltinModule('fs').unlinkSync(path)",
-      "readBytes": "new Uint8Array(globalThis.process.getBuiltinModule('fs').readFileSync(path))",
-      "writeBytes": "globalThis.process.getBuiltinModule('fs').writeFileSync(path, data)"
+      "readText": { "template": "__pgFs().readFileSync(path, 'utf8')", "requires": ["pgFs"] },
+      "writeText": { "template": "__pgFs().writeFileSync(path, content)", "requires": ["pgFs"] },
+      "appendText": { "template": "__pgFs().appendFileSync(path, content)", "requires": ["pgFs"] },
+      "fileExists": { "template": "__pgFs().existsSync(path)", "requires": ["pgFs"] },
+      "deleteFile": { "template": "__pgFs().unlinkSync(path)", "requires": ["pgFs"] },
+      "readBytes": { "template": "new Uint8Array(__pgFs().readFileSync(path))", "requires": ["pgFs"] },
+      "writeBytes": { "template": "__pgFs().writeFileSync(path, data)", "requires": ["pgFs"] }
     },
     "std.binary": {
       "Bytes.type": "Uint8Array",
@@ -4961,10 +4966,10 @@
       "Math.ceil": "Math.ceil($0)",
       "Math.min": { "template": "__pgMin($0, $1)", "requires": ["pgMinMax"] },
       "Math.max": { "template": "__pgMax($0, $1)", "requires": ["pgMinMax"] },
-      "Math.abs": "((a) => (a < (a - a) ? -a : a))($0)",
-      "Math.sign": "((a: any): any => { const o = typeof a === 'bigint' ? 1n : 1; return a > a - a ? o : (a < a - a ? -o : a - a); })($0)",
-      "Math.clamp": "(<T extends number | bigint>(x: T, lo: T, hi: T): T => x < lo ? lo : (x > hi ? hi : x))($0, $1, $2)",
-      "Math.round": "((__x: number) => { const __f = Math.floor(__x); return __x - __f === 0.5 ? (__f % 2 === 0 ? __f : (__f + 1 || -0)) : Math.round(__x); })($0)"
+      "Math.abs": { "template": "__pgAbs($0)", "requires": ["pgAbs"] },
+      "Math.sign": { "template": "__pgSign($0)", "requires": ["pgSign"] },
+      "Math.clamp": { "template": "__pgClamp($0, $1, $2)", "requires": ["pgClamp"] },
+      "Math.round": { "template": "__pgRound($0)", "requires": ["pgRound"] }
     },
     "std.strings": {
       "string.isEmpty": "($this.length === 0)",

@@ -6,30 +6,28 @@
 # It prints one table row per build and FAILS (exit 1) when a gate is crossed, for every top count measured:
 #   - a cold build at the largest size takes more than -LimitSeconds (60 s, D17; every cold build must pass) — with
 #     more than one top, -ManyTopsLimitSeconds (30 s, P43 slice 14: the tops compile together, compileMany), or
-#   - best(largest) / best(smallest), scaled to the work, exceeds -MaxRatio (2.3, D17; the sizes double, so a linear
-#     build reads ~2). "best" is the fastest build measured at that size, over every phase and round: every phase
-#     is a full build (the CLI keeps nothing across processes), and the minimum steadies the ratio against runner
-#     noise. One timing per size moved the 50-top ratio by more than 10 % between runs (2.03-2.23 scaled), so
-#     the many-tops shape runs -ManyTopsRounds (2) interleaved rounds: 400, 800, 400, 800.
+#   - the instructions of a build grow faster than the work: more than -MaxRatio (2.3, D17) when the work doubles. Only
+#     with -CountInstructions, which needs valgrind and so Linux; CI passes it. scale-verdict.ps1 has the rule, and why
+#     it counts instructions instead of dividing seconds (P46 D8, issue #124).
 # Acceptance for issue #83 is <= 30 s per target (PLAN slice 8): the table shows it, the gate stays at 60 s.
 #
 # The work is the source lines the roots compile: for every root (a file no other file imports, the CLI's own rule),
 # the lines of every user module in its import closure, summed (the ClosureLines column). With one root that is the
 # whole project, and it doubles with N. With many roots it grows faster than N, because each top's closure covers a
-# larger share of a larger project (400 -> 800 at 50 tops: x2.16), so the raw time ratio measures the fixture as much
-# as the compiler. The gated ratio is the raw ratio times (largest / smallest) / (work ratio): what the time would
-# have grown by had the work grown exactly with N. Both are printed.
+# larger share of a larger project (400 -> 800 at 50 tops: x2.16), so a raw ratio measures the fixture as much as the
+# compiler.
 #
-# `-Phases` picks the phases per top count: `-Phases cold,nochange,touch -ManyTopsPhases cold` is CI's shape (the
-# 50-top fixture is timed cold, which is what its gates read; its rebuild phases would add no sample the second
-# round does not, at the same cost).
+# The instructions are cachegrind's, over -CountSizes (200 and 400 modules: a counted build is about 25 times slower),
+# all builds side by side after the timed ones. The ratio of the seconds is printed too, but it decides nothing.
+#
+# `-Phases` picks the phases per top count: `-Phases cold,nochange,touch -ManyTopsPhases cold` is CI's shape.
 #
 # `-NuGet <feed dir>` (csharp only) times the same phases through the MSBuild package instead of the bare CLI: the
 # fixture becomes a class library referencing MintPlayer.Polyglot.MSBuild <-NuGetVersion> from that local feed (pack
 # one with tests/msbuild/run-nuget.ps1 or take a release's .nupkg), and each phase is a `dotnet build`. It is a local
 # measurement aid; the CI legs time the CLI on the build artifact.
 #
-# Usage: pwsh tests/scale/run-scale.ps1 -Cli build/polyglot -Target typescript [-Sizes 400,800] [-Tops 1,50]
+# Usage: pwsh tests/scale/run-scale.ps1 -Cli build/polyglot -Target typescript [-Sizes 400,800] [-Tops 1,50] [-CountInstructions]
 param(
     [Parameter(Mandatory)] [string]$Cli,
     [Parameter(Mandatory)] [ValidateSet('typescript', 'csharp')] [string]$Target,
@@ -37,7 +35,8 @@ param(
     [string[]]$Tops = @('1', '50'),
     [string[]]$Phases = @('cold', 'nochange', 'touch'),
     [string[]]$ManyTopsPhases = @('cold'),
-    [int]$ManyTopsRounds = 2,
+    [switch]$CountInstructions,
+    [string[]]$CountSizes = @('200', '400'),
     [double]$LimitSeconds = 60,
     [double]$ManyTopsLimitSeconds = 30,
     [double]$MaxRatio = 2.3,
@@ -54,6 +53,12 @@ foreach ($p in $Phases + $ManyTopsPhases) {
     if ($p -notin @('cold', 'nochange', 'touch')) { throw "unknown phase '$p' (cold, nochange, touch)" }
 }
 $Sizes = @($Sizes | ForEach-Object { $_ -split ',' } | Where-Object { $_ } | ForEach-Object { [int]$_ } | Sort-Object -Unique)
+$CountSizes = @($CountSizes | ForEach-Object { $_ -split ',' } | Where-Object { $_ } | ForEach-Object { [int]$_ } | Sort-Object -Unique)
+if ($CountInstructions) {
+    if ($NuGet) { throw "-CountInstructions counts the CLI, not the MSBuild package: drop -NuGet" }
+    if ($CountSizes.Count -ne 2) { throw "-CountSizes takes two sizes" }
+    if (-not (Get-Command valgrind -ErrorAction SilentlyContinue)) { throw "-CountInstructions needs valgrind on PATH" }
+}
 $Tops = @($Tops | ForEach-Object { $_ -split ',' } | Where-Object { $_ } | ForEach-Object { [int]$_ } | Sort-Object -Unique)
 if ($NuGet) {
     if ($Target -ne 'csharp') { throw "-NuGet times the MSBuild package, which builds C#: use -Target csharp" }
@@ -141,10 +146,8 @@ function New-NuGetProject([string]$proj) {
 
 foreach ($t in $Tops) {
     $phasesHere = if ($t -gt 1) { $ManyTopsPhases } else { $Phases }
-    $rounds = if ($t -gt 1) { [math]::Max(1, $ManyTopsRounds) } else { 1 }
     $sizeWork = @{} # not $work: PowerShell names ignore case, and -Work is the work directory
-    # Rounds interleave the sizes (400, 800, 400, 800), so a slow stretch of the runner lands on both sides.
-    for ($round = 1; $round -le $rounds; $round++) {
+    foreach ($round in 1) {
         foreach ($n in $Sizes) {
             $proj = Join-Path $Work "n$n-t$t"
             if (-not $sizeWork.ContainsKey($n)) {
@@ -173,6 +176,7 @@ foreach ($t in $Tops) {
                     Target = $Target; N = $n; Tops = $t; Round = $round; Phase = $phase
                     Seconds = [math]::Round($r.Seconds, 2); Rc = $r.Rc; Files = $files; Lines = $sizeWork[$n].Lines
                     ClosureLines = $sizeWork[$n].ClosureLines; GenSeconds = [math]::Round($sizeWork[$n].Gen, 1)
+                    Instructions = [long]0
                 })
                 if ($phase -eq 'cold' -and -not $NuGet) {
                     # P43 S1: where a cold build's time goes, phase by phase.
@@ -189,7 +193,45 @@ foreach ($t in $Tops) {
     }
 }
 
-$rows | Format-Table Target, N, Tops, Round, Phase, Seconds, Rc, Files, Lines, ClosureLines, GenSeconds -AutoSize |
+if ($CountInstructions) {
+    # Beside each other: a count does not depend on what else the machine does.
+    $jobs = foreach ($t in @(@(1) + $Tops | Sort-Object -Unique)) { # the many-tops verdict subtracts the one-top build
+        foreach ($n in $CountSizes) {
+            $proj = Join-Path $Work "count-n$n-t$t"
+            & $gen -N $n -Tops $t -Out $proj | Out-Null
+            $lines, $closureLines = Get-ProjectWork $proj
+            [pscustomobject]@{ N = $n; Tops = $t; Proj = $proj; Lines = $lines; ClosureLines = $closureLines }
+        }
+    }
+    $counts = $jobs | ForEach-Object -ThrottleLimit 4 -Parallel {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $j = $_
+        $log = Join-Path $j.Proj "count.log"
+        Set-Location $j.Proj
+        $inputs = @(Get-ChildItem -Path src -Filter *.pg | Sort-Object Name | ForEach-Object { "src/$($_.Name)" })
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        & valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null `
+            $using:Cli build @inputs --out out --root . --only $using:Target *> $log
+        $rc = $LASTEXITCODE
+        $m = Select-String -Path $log -Pattern 'I\s+refs:\s+([\d,]+)' | Select-Object -Last 1
+        $count = if ($m) { [long]($m.Matches[0].Groups[1].Value -replace ',', '') } else { [long]0 }
+        [pscustomobject]@{
+            Target = $using:Target; N = $j.N; Tops = $j.Tops; Round = 1; Phase = 'count'
+            Seconds = [math]::Round($sw.Elapsed.TotalSeconds, 2); Rc = $rc; Files = 0; Lines = $j.Lines
+            ClosureLines = $j.ClosureLines; GenSeconds = 0; Instructions = $count; Log = $log
+        }
+    }
+    foreach ($c in $counts | Sort-Object Tops, N) {
+        $rows.Add($c)
+        if ($c.Rc -ne 0 -or $c.Instructions -le 0) {
+            $failed = $true
+            Write-Host "[FAIL] $Target N=$($c.N) tops=$($c.Tops): no instruction count (exit $($c.Rc)); the log's tail:"
+            Get-Content $c.Log -Tail 30 | ForEach-Object { Write-Host "    $_" }
+        }
+    }
+}
+
+$rows | Format-Table Target, N, Tops, Round, Phase, Seconds, Rc, Files, Lines, ClosureLines, GenSeconds, Instructions -AutoSize |
     Out-String -Width 200 | Write-Host
 
 # The gates, per top count.
@@ -210,9 +252,19 @@ foreach ($t in $Tops) {
     } else {
         Write-Host "[PASS] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s$slowest (limit $limit s)"
     }
-    # The growth verdict is a pure function of the rows (test-scale-verdict.ps1 tests it without a compiler).
-    $verdict = Get-GrowthVerdict -Rows $rows -Tops $t -Small $small -Large $large -MaxRatio $MaxRatio
-    if ($verdict) {
+    $best = { param($n) ($rows | Where-Object { $_.Tops -eq $t -and $_.N -eq $n -and $_.Rc -eq 0 -and $_.Phase -ne 'count' } |
+            Measure-Object -Property Seconds -Minimum).Minimum }
+    if ($large -gt $small -and (& $best $small)) {
+        Write-Host "[INFO] $Target tops=$t`: best($large)/best($small) = $([math]::Round((& $best $large) / (& $best $small), 2)) in seconds"
+    }
+    if ($CountInstructions) {
+        # A pure function of the rows (test-scale-verdict.ps1 tests it without a compiler).
+        $verdict = Get-GrowthVerdict -Rows $rows -Tops $t -Small $CountSizes[0] -Large $CountSizes[1] -MaxRatio $MaxRatio
+        if (-not $verdict) {
+            $failed = $true
+            Write-Host "[FAIL] $Target tops=$t`: no growth verdict, because an instruction count is missing"
+            continue
+        }
         if (-not $verdict.Pass) { $failed = $true }
         Write-Host "[$(if ($verdict.Pass) { 'PASS' } else { 'FAIL' })] $Target tops=$t`: $($verdict.Why)"
     }

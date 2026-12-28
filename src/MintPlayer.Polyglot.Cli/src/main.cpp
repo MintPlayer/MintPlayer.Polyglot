@@ -77,6 +77,7 @@ void printUsage() {
         << "\n"
         << "Usage:\n"
         << "  polyglot --version\n"
+        << "  polyglot --list-std\n"
         << "  polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>] [--root <dir>]\n"
         << "                            [--lib <a,b>] [--target-option <target>.<name>=<value>]\n"
         << "                            [--origin-info] [--check] [--watch] [--timings]\n"
@@ -2938,6 +2939,10 @@ static int run(const std::vector<std::string>& args, const char* argv0) {
     }
     if (args[0] == "--version" || args[0] == "-v") {
         std::cout << Compiler::version() << "\n";
+        return 0;
+    }
+    if (args[0] == "--list-std") { // P46 D7: one std module per line, for checks that must cover all of them
+        for (const auto& m : Compiler::stdModules()) std::cout << m << "\n";
         return 0;
     }
     loadPluginsNextToExe(argv0);
