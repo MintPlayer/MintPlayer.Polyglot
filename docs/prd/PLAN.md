@@ -3797,7 +3797,7 @@ One pull request, branch `issue-112-111-74-batch`:
   `struct` are declined on measurements (D11, D12).
 - **#74 F1:** `std.money` (`divRound`, `mulDivRound`, `allocate`, and the decimal `Fixed`), exact past 2^63.
 - **#113:** a list or array index outside `0..count` throws on every target (manifest key `indexCheck`).
-- **#119, #120:** a high `u64` on PHP, and `==` on record fields and nulls.
+- **#119–#121:** a high `u64` on PHP, `==` on record fields and nulls, and a large literal beside an `i64` on TS.
 
 The investigation also found bugs nobody had filed (#114–#117): `removeAt(-1)` removes the last item on three targets, `removeAll`
 overflows the stack on TS for a large list, and Python and PHP mishandle the edges of `floor`/`ceil`/`trunc`/`round`.

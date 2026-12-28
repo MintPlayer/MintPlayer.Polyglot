@@ -745,7 +745,7 @@ void run_p40_manifest() {
         check(wcs.ok && has(wcs.code, "for (var j = ") && has(wcs.code, "; j < a; j++)"),
               "P40 s4: a parameter end stays readable (re-read, not hoisted)");
         EmitResult wts = compile(wide, findTarget("typescript"));
-        check(wts.ok && has(wts.code, "for (let k = BigInt(0), __end0 = BigInt.asIntN(64, a + b); k < __end0; k++)"),
+        check(wts.ok && has(wts.code, "for (let k = 0n, __end0 = BigInt.asIntN(64, a + b); k < __end0; k++)"),
               "P40 s4: TS hoists with `let` (same shape)");
         EmitResult wphp = compile(wide, findTarget("php"));
         check(wphp.ok && has(wphp.code, ", $__end0 = $a + $b; $k < $__end0; $k++)"), "P40 s4: PHP hoists with a comma init");

@@ -3514,8 +3514,11 @@ private:
     bool reconcileNumeric(Expr& e, const TypeRef& lt, const TypeRef& rt, TypeRef& common) {
         if (!isNumericTypeName(lt) || !isNumericTypeName(rt)) return false;
         if (sameNamedType(lt, rt)) { common = lt; return true; }
-        if (isLosslessWiden(lt, rt)) { coerce(e.lhs, rt); common = rt; return true; }
-        if (isLosslessWiden(rt, lt)) { coerce(e.rhs, lt); common = lt; return true; }
+        // P45 (issue #121): an unsuffixed literal takes the wider type itself, as in any other slot. A cast around it
+        // converts a literal the target may not hold: TS rounds `BigInt(9007199254740993)`, C# has no 128-bit literal.
+        auto widen = [&](ExprPtr& side, const TypeRef& to) { if (!retypeIntLiteral(side, to)) coerce(side, to); };
+        if (isLosslessWiden(lt, rt)) { widen(e.lhs, rt); common = rt; return true; }
+        if (isLosslessWiden(rt, lt)) { widen(e.rhs, lt); common = lt; return true; }
         return false;
     }
 

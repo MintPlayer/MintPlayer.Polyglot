@@ -153,6 +153,13 @@ void d1Int128() {
     check(py.ok && has(py.code, "18446744073709551616") && has(py.code, "_pg_ck128("), "#111: Python checks the range");
     check(php.ok && has(php.code, "'18446744073709551616'") && has(php.code, "__pg_x128_mul("),
           "#111: PHP holds a large i128 as decimal text");
+    // #121: a literal beside a wider operand is a literal of that type, never a converted i32.
+    const std::string beside = "fn f(x: i64, y: i128): bool => x == 9007199254740993 && y < 170141183460469231731687303715884105727\n";
+    EmitResult bcs = compileStd(beside, findTarget("csharp")), bts = compileStd(beside, findTarget("typescript"));
+    check(bts.ok && has(bts.code, "x === 9007199254740993n") && !has(bts.code, "BigInt(9"),
+          "#121: TS spells a literal beside an i64 as a bigint, not as a rounded number in BigInt()");
+    check(bcs.ok && has(bcs.code, "x == 9007199254740993L") && has(bcs.code, "new global::System.Int128(9223372036854775807UL, 18446744073709551615UL)"),
+          "#121: C# spells a literal beside an i128 by its halves");
     EmitResult none = compileStd("fn f(x: i64): i64 => x + 1\n", findTarget("csharp"));
     check(none.ok && !has(none.code, "Int128"), "#111: a program without an i128 does not need .NET 7's Int128");
 }

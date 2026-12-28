@@ -1,0 +1,35 @@
+// An unsuffixed literal next to a wider operand is a value of that operand's type, not an i32 that is converted: TS
+// printed BigInt(9007199254740993), which rounds to ...992 before BigInt sees it.
+fn main() {
+  let x: i64 = 9007199254740993
+  print("${x == 9007199254740993} ${x != 9007199254740993} ${9007199254740993 == x} ${x == 9007199254740992}")
+  print("${x <= 9007199254740992} ${x > 9007199254740992} ${-x == -9007199254740993}")
+  print(x - 9007199254740993)
+  print(9007199254740995 - x)
+  print(x + 9007199254740993)
+  print(x * 3 - 1)
+  print(x / 2 % 1000)
+  print(x & 9007199254740993)
+  print(x ^ 1)
+  var y = x
+  y += 9007199254740993
+  print(y)
+
+  for k in 9007199254740992..x {
+    print(k)
+  }
+  for k in 9007199254740992..=x {
+    print(k)
+  }
+
+  let h: i53 = 9007199254740991
+  print("${h == 9007199254740991} ${h - 9007199254740990} ${1 - h}")
+
+  let w: i128 = 170141183460469231731687303715884105727
+  print("${w == 170141183460469231731687303715884105727} ${w - 170141183460469231731687303715884105726} ${0 < w}")
+  print(w - 18446744073709551616)
+
+  // Next to a float, and as a shift count, nothing changes.
+  let f: f64 = 2.5
+  print("${f + 1} ${f > 2} ${x >> 1}")
+}
