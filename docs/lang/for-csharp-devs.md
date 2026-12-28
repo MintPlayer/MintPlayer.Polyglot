@@ -41,7 +41,11 @@ Widths map 1:1 by name — the whole C# numeric model carries over:
 | `u8 u16 u32 u64` | `byte ushort uint ulong` | `number` / `bigint` for `u64` |
 | `f32` / `f64` | `float` / `double` | `number` |
 | `i53` | `long`, **checked** to ±(2⁵³−1): a result outside throws `Arithmetic operation resulted in an overflow.` | `number` (exact, no `bigint`) |
+| `i128` | `System.Int128`, **checked** to ±(2¹²⁷−1); `Math.bigMul(a, b)` is the exact product of two `i64` values | `bigint` |
 | `42`, `42i64`, `255u8`, `2.0f` | literal suffixes; default int is `i32`, default float is `f64` | |
+
+A `Dictionary<K, V>` is a `HashMap<K, V>`, which cannot be enumerated because the targets disagree on the order; `Map<K, V>` keeps
+insertion order. For money, `std.money` has `Fixed` (a decimal with a scale chosen at run time) in place of `decimal`.
 
 Reach for `i53` where C# code uses `long` for counts, offsets and handles that never leave ±2⁵³: it stays a plain
 `number` on TS, where `i64` is a `bigint`. It refuses the bitwise operators and shifts; cast to `i64` or `u64` for

@@ -1,0 +1,152 @@
+// #111: i128 is a CHECKED integer of ±(2^127 − 1), exact on every target: C# Int128, a TS bigint, a Python int, and on
+// PHP an int that becomes a decimal string above 2^63. A result outside the range throws, with one message.
+import { List, Map } from "std.collections"
+import { Math } from "std.math"
+import "std.sequences"
+
+record Total(amount: i128, note: string)
+
+class Ledger {
+  var sum: i128 = 0
+  fn add(x: i64) {
+    this.sum += x
+  }
+}
+
+fn attempt(what: string, f: () => i128) {
+  try {
+    print("${what} = ${f()}")
+  } catch (e: Error) {
+    print("${what} threw: ${e.message}")
+  }
+}
+
+fn orZero(x: i128? = null): i128 => x ?? 0
+
+fn power(base: i128, n: i32): i128 {
+  var r: i128 = 1
+  for i in 0..n {
+    r *= base
+  }
+  return r
+}
+
+fn main() {
+  let big: i64 = 9223372036854775807
+  let low: i64 = -9223372036854775808
+  let high: u64 = 18446744073709551615
+  let max: i128 = 170141183460469231731687303715884105727
+  let min: i128 = -170141183460469231731687303715884105727
+
+  // Literals, in and above the 64-bit ranges, and in hex.
+  print(max)
+  print(min)
+  print(5i128)
+  print(-9223372036854775808i128)
+  print(9223372036854775808i128)
+  print(18446744073709551616i128)
+  print(0xFFFFFFFFFFFFFFFFi128)
+  print(0x10000000000000000i128)
+
+  // The product of two i64 values.
+  print(Math.bigMul(big, big))
+  print(Math.bigMul(low, low))
+  print(Math.bigMul(low, big))
+  print(Math.bigMul(3, -4))
+
+  // Widening: every integer type, u64 included.
+  let a: i128 = big
+  let b: i128 = high
+  let c: i128 = 7
+  print(a + 1)
+  print(b + 1)
+  print(b + a)
+  print(c - b)
+  print(a * b)
+
+  // Division truncates toward zero, and the remainder takes the dividend's sign.
+  let p = power(10, 38)
+  print(p)
+  print(p / 7)
+  print(p % 7)
+  print(-p / 7)
+  print(-p % 7)
+  print(p / 12345678901234567890i128)
+  print(p % 12345678901234567890i128)
+  print(-p / -12345678901234567890i128)
+  print(c / p)
+  print(c % p)
+  print(max / 9999999)
+  print(max % 9999999)
+
+  // The edges.
+  attempt("max - 1 + 1", () => max - 1 + 1)
+  attempt("max + 1", () => max + 1)
+  attempt("min - 1", () => min - 1)
+  attempt("-max", () => -max)
+  attempt("min + max", () => min + max)
+  attempt("max * 2", () => max * 2)
+  attempt("max * -1", () => max * -1)
+  attempt("2^64 * 2^63", () => power(2, 64) * power(2, 63))
+  attempt("2^126 + (2^126 - 1)", () => power(2, 126) + (power(2, 126) - 1))
+
+  // Comparison and equality, across the point where PHP changes its form.
+  let edge: i128 = 9223372036854775807
+  let over = edge + 1
+  print("${edge < over} ${over > edge} ${over <= edge} ${over - 1 == edge} ${over == edge} ${-over < -edge}")
+  print("${max > min} ${min < 0} ${max == 170141183460469231731687303715884105727} ${over != 9223372036854775808}")
+  print("${p > big} ${c < high} ${99999999999999999999i128 < 100000000000000000000i128}")
+
+  // Casts out keep the low bits, as C#'s do; into i53 and from a float they are checked.
+  let mixed = power(2, 100) + 0x89ABCDEF01234567i128
+  print((i64)mixed)
+  print((i64)-mixed)
+  print((i32)mixed)
+  print((u32)mixed)
+  print((u8)mixed)
+  print((i16)-mixed)
+  print((i64)over)
+  print((u64)(b - 1) == high - 1u64)
+  print((f64)max)
+  print((f64)mixed)
+  print((f64)-c)
+  print((i53)(c * 1000))
+  try {
+    print((i53)over)
+  } catch (e: Error) {
+    print(e.message)
+  }
+  print((i128)1e30)
+  print((i128)-2.9)
+  print((i128)9223372036854775808.0)
+  attempt("from 2^127", () => (i128)170141183460469231731687303715884105728.0)
+  attempt("from NaN", () => (i128)(0.0 / Math.floor(0.5)))
+
+  // Text.
+  print(i128.parse("-170141183460469231731687303715884105727") == min)
+  print(i128.parse("+00012"))
+  print(i128.parse("-0"))
+  print(i128.parse("9223372036854775808"))
+  print(i128.tryParse("170141183460469231731687303715884105728") == null)
+  print(i128.tryParse("12x") == null)
+  attempt("parse", () => i128.parse("1e3"))
+
+  // As a field, a key, an element, a nullable and a compound target.
+  let l = Ledger()
+  for i in 0..3 {
+    l.add(big)
+  }
+  print(l.sum)
+  print(Total(over, "a") == Total(edge + 1, "a"))
+  print(Total(over, "a") == Total(edge, "a"))
+  let m = Map<i128, string>()
+  m.set(over, "over")
+  m.set(5, "five")
+  m.set(edge + 1, "again")
+  print("${m.count} ${m.get(9223372036854775808) ?? "-"} ${m.get(5) ?? "-"} ${m.get(6) ?? "-"}")
+  let xs: List<i128> = [1, over, max]
+  xs[0] -= 2
+  print("${xs[0]} ${xs.contains(max)} ${xs.max()} ${xs.min()}")
+  attempt("sum", () => xs.sum())
+  print("${orZero()} ${orZero(over)}")
+}

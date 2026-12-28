@@ -257,7 +257,8 @@ void b1WidenComparedReads() {
     check(has(ts.code, "(c.items.length as number) === 0"), "P44 #104: TS widens a std-bound read (List.count)");
     check(has(ts.code, "(c.size as number) === 0"), "P44 #104: TS widens a computed property");
     check(has(ts.code, "(Cursor.hits as number) === 0"), "P44 #104: TS widens a static `var`");
-    check(has(ts.code, "(xs[0] as number) === 3"), "P44 #104: TS widens an element read");
+    // P45 D15 (#113): the checked read is no reference expression, so tsc cannot narrow it and nothing is widened.
+    check(has(ts.code, "(xs[0] ?? __pgListOob()) === 3"), "P44 #104: a checked element read needs no widening on TS");
     check(has(ts.code, "(code as number) === 100") && has(ts.code, "(code as number) === 200"),
           "P44 #104: TS widens a local some lambda assigns (the maintainer's S3 row)");
     check(has(ts.code, "c.fixed === 7") && has(ts.code, "p.x === 1") && has(ts.code, "Cursor.ZERO === 0") &&
@@ -417,6 +418,15 @@ void c1MetaSetterHelpers() {
     check(!validateBackend(replacedOnce(tsManifest, "\"modulePrivate\": \"fact\",", "", f1), err) && f1 &&
               has(err, "spec.modulePrivate is missing"),
           "P44 #103 (D14): a plugin without 'modulePrivate' is refused at load: " + err);
+    err.clear();
+    bool f3 = false, f4 = false; // P45 D15 (#113): the same contract for the index check
+    check(!validateBackend(replacedOnce(tsManifest, "\"indexCheck\": \"rule\",", "", f3), err) && f3 &&
+              has(err, "spec.indexCheck is missing"),
+          "P45 #113 (D15): a plugin without 'indexCheck' is refused at load: " + err);
+    err.clear();
+    check(!validateBackend(replacedOnce(tsManifest, "\"indexCheck\": \"rule\",", "\"indexCheck\": \"none\",", f4), err) &&
+              f4 && has(err, "'indexCheck' must be"),
+          "P45 #113 (D15): 'indexCheck' is \"native\" or \"rule\": " + err);
     err.clear();
     check(!validateBackend(replacedOnce(tsManifest, "\"decl.isModulePrivate\"", "\"decl.isPrelude\"", f2), err) && f2 &&
               has(err, "no rule reads 'decl.isModulePrivate'"),

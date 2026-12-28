@@ -1,0 +1,2 @@
+import { Math } from "std.math"
+fn f(n: i128): i128 => Math.max(n, n)

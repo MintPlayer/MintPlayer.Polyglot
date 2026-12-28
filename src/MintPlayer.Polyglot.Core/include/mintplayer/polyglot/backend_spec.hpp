@@ -234,6 +234,12 @@ struct BackendSpec {
     //   "public"     — no visibility hides a member from the API while the module's other classes still call it, so
     //                  it stays public under its reserved `_pg_` name (PHP: a module's classes are siblings).
     std::string modulePrivate;
+    // P45 D15 (issue #113): who throws on a `List<T>`/`T[]` index outside 0..count. Required of every plugin
+    // (backend.cpp, anti-silent-drop):
+    //   "native" — the target's own subscript throws, for reads and writes (C#);
+    //   "rule"   — it does not (JS yields undefined, Python counts from the end, PHP warns), so the Index and IndexAssign
+    //              rules check, on `node.elementCheck` and `stmt.elementCheck` (load-time checked).
+    std::string indexCheck;
     // P40 review r4 item 17: the target has a native `t ??= v` (store only when `t` is null). Off (Python), lowering
     // expands it to `if t == null { t = v }`, the target's receiver and indices evaluated once.
     bool nativeCoalesceAssign = false;

@@ -20,12 +20,12 @@ namespace {
 // Strip a numeric literal's width suffix (`100u8`, `0i64`, `1.5f32`) — the type rides on the expr; the
 // backends re-add a target-appropriate suffix (C# `L`/`UL`, TS BigInt `n`) from that type.
 bool isPrimitiveTypeName(const std::string& n) {
-    return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" || n == "u8" || n == "u16" || n == "u32" ||
+    return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i128" || n == "i64" || n == "u8" || n == "u16" || n == "u32" ||
            n == "u64" || n == "f32" || n == "f64" || n == "bool" || n == "char" || n == "string";
 }
 
 std::string stripNumericSuffix(const std::string& text) {
-    static const char* intSfx[] = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64"};
+    static const char* intSfx[] = {"i8", "i16", "i32", "i53", "i128", "i64", "u8", "u16", "u32", "u64"};
     static const char* fltSfx[] = {"f32", "f64", "f", "d"};
     auto strip = [&](const char* const* sfx, std::size_t count) -> std::string {
         for (std::size_t i = 0; i < count; ++i) {
@@ -104,11 +104,16 @@ public:
             lateOperands_ = b->lateOperandReads();
             nativeCoalesceAssign_ = b->nativeCoalesceAssign();
             assignValueFirst_ = b->assignValueFirst();
+            checksElements_ = b->checksElements();
         }
         // Names that denote a constructible type, so `Name(args)` lowers to a construction, not a call.
         // (Error/Iterable arrive as core-prelude `extern class`es in unit.classes — no special-case here.)
         for (const auto& r : unit.records) typeNames_.insert(r.name);
         for (const auto& c : unit.classes) typeNames_.insert(c.name);
+        neverNullNames_ = typeNames_;
+        for (const auto& e : unit.enums) neverNullNames_.insert(e.name);
+        for (const auto& u : unit.unions) neverNullNames_.insert(u.name);
+        for (const auto& i : unit.interfaces) neverNullNames_.insert(i.name);
         for (const auto& e : unit.enums) for (const auto& c : e.cases) enumCases_[e.name].insert(c.name);
         for (const auto& u : unit.unions)
             for (const auto& c : u.cases) {
@@ -234,7 +239,7 @@ public:
         for (const auto& c : unit.classes) {
             if (!c.isExtern) continue;
             for (const auto& mem : c.members) {
-                if (mem.kind != MemberKind::Method || !mem.bindings.empty() || mem.body.empty()) continue; // block bodies (free fns emit blocks)
+                if (mem.kind != MemberKind::Method || !mem.bindings.empty() || (mem.body.empty() && !mem.exprBody)) continue;
                 bool isStatic = false;
                 for (const auto& mod : mem.modifiers) if (mod == "static") isStatic = true;
                 const std::string fn = "_pg_" + c.name + "__" + mem.name;
@@ -431,7 +436,26 @@ public:
         std::vector<const Expr*> ast{recv};
         if (args) for (const auto& a : *args) ast.push_back(a.get());
         pickArm(*b, arms, ast);
+        if (b->receiver) markStoredThrough(*b->receiver);
         return b;
+    }
+    // P45 D15 (#113): the element reads a store goes through (Index::storedThrough), from the store's receiver inwards.
+    static void markStoredThrough(ir::Expr& receiver) {
+        for (ir::Expr* e = &receiver; e;) {
+            if (e->kind == ir::ExprKind::Index) {
+                auto& ix = static_cast<ir::Index&>(*e);
+                ix.storedThrough = true;
+                e = ix.receiver.get();
+            } else if (e->kind == ir::ExprKind::Member) {
+                e = static_cast<ir::Member&>(*e).object.get();
+            } else {
+                return;
+            }
+        }
+    }
+    static std::unique_ptr<ir::Assign> makeAssign(SourcePos pos, ir::ExprPtr target, std::string op, ir::ExprPtr value) {
+        markStoredThrough(*target);
+        return std::make_unique<ir::Assign>(pos, std::move(target), std::move(op), std::move(value));
     }
 
     // P42: may this LOWERED operand be spelled twice in a template? A local or temp, `this`, a literal, or a
@@ -548,7 +572,12 @@ public:
             rec.attrLines = renderAttrLines(r.attributes, &rec.attrImports);
             rec.generics = generics(r.generics);
             for (const auto& b : r.bases) rec.bases.push_back(b);
-            for (const auto& f : r.fields) rec.fields.push_back({f.name, f.type});
+            for (const auto& f : r.fields) {
+                const std::string t = f.type.kind == TypeRef::Kind::Named ? f.type.name : std::string();
+                rec.fields.push_back({f.name, f.type, userEqTypes_.count(t)   ? "userEq"
+                                                      : recordNames_.count(t) ? "record"
+                                                      : unionCases_.count(t)  ? "union" : ""});
+            }
             for (const auto& mem : r.members)
                 if (mem.kind == MemberKind::Method || mem.kind == MemberKind::Operator || mem.kind == MemberKind::Property) {
                     rec.methods.push_back(method(mem));
@@ -659,7 +688,9 @@ public:
                 }
                 for (const auto& p : mem.params) f.params.push_back(irParam(p));
                 inExtension_ = instance; // `this` denotes the receiver -> `self`
-                f.body = block(mem.body);
+                // P45: a free function emits a block, so an expression body (`Math.bigMul`) becomes `return e`, as for a guard above
+                if (mem.exprBody) f.body.push_back(std::make_unique<ir::Return>(mem.exprBody->pos, expr(*mem.exprBody)));
+                else f.body = block(mem.body);
                 inExtension_ = false;
                 f.tempsUsed = endBody();
                 f.originModule = c.originModule;
@@ -768,6 +799,8 @@ private:
     int endBody() const { return tmpCounter_; }
     // P40: the target's native `a op= b` is faithful to its Binary rule (plugin trait); else compounds expand.
     bool nativeCompound_ = false;
+    bool checksElements_ = false;                     // P45 D15: the plugin's rules check a list/array index
+    std::unordered_set<std::string> neverNullNames_;  // declared types; any other bare name may be a type parameter
     bool lateOperands_ = false; // review r4 #9: the target reads a variable operand when its operator runs
     bool nativeCoalesceAssign_ = false;
     bool assignValueFirst_ = false; // review r5 #23: a plain `t = v` runs v before t's receiver/indices
@@ -1319,6 +1352,7 @@ private:
                 if (isOptionType(e.lhs->type) && !isOptionType(e.castType) && e.castType.nullable) return optionToNative(e);
                 if (isOptionType(e.castType) && !isOptionType(e.lhs->type) && e.lhs->type.nullable) return nativeToOption(e);
                 auto c = std::make_unique<ir::Cast>(e.pos, e.castType, expr(*e.lhs));
+                c->explicitCast = !e.castType.nullable;
                 c->convMethod = e.overloadName; // P37 C: user explicit conversion — method targets call to<T>()
                 return c;
             }
@@ -1384,6 +1418,7 @@ private:
                     b->opOwner = e.lhs->viaBound.name; // P43 D10: a bounded T's operator is its bound's
                     b->lhsIsUnion = unionCases_.count(ln) != 0;   // #57: structural `==` over union cases
                     b->lhsHasUserEq = userEqTypes_.count(ln) != 0; // #49: user `operator fn eq` wins
+                    b->operandsMayBeNull = eff(*e.lhs).nullable || eff(*e.rhs).nullable; // P45 (#120)
                 }
                 if (e.text != "&&" && e.text != "||" && e.text != "??" && !rereadable(*e.rhs))
                     b->snapshotLhs = lateVariable(*b->lhs);
@@ -1596,6 +1631,15 @@ private:
                     ix->indices.push_back(std::make_unique<ir::IntLit>(e.pos, namedType("i32"), "0"));
                 ix->receiverHasIndexer = eff(*e.lhs).kind == TypeRef::Kind::Named &&
                                          indexerTypes_.count(eff(*e.lhs).name) != 0;
+                ix->elementCheck = elementCheckOf(e);
+                if (!ix->elementCheck.empty()) {
+                    ix->elementNeverNull = neverNull(ix->type);
+                    auto plain = [&](const Expr& p) {
+                        return evalOnce_.count(&p) || p.kind == ExprKind::Name || p.kind == ExprKind::This ||
+                               p.kind == ExprKind::IntLit;
+                    };
+                    ix->operandsRepeatable = plain(*e.lhs) && plain(*e.args[0]);
+                }
                 return ix;
             }
             case ExprKind::ListLit: {
@@ -1716,7 +1760,8 @@ private:
                         for (const Expr* p : hoisted) evalOnce_.erase(p);
                         return ia;
                     }
-                    return std::make_unique<ir::Assign>(s.pos, expr(*s.target), "=", std::move(b));
+                    if (!elementCheckOf(*s.target).empty()) return elementStore(s.pos, expr(*s.target), std::move(b));
+                    return makeAssign(s.pos, expr(*s.target), "=", std::move(b));
                 }
                 // P40: a compound op on a built-in scalar slot (local, field, static, element) is the binary
                 // op plus a store — `t op= v` means `t = t op v` with t's receiver/indices evaluated once. On
@@ -1726,17 +1771,24 @@ private:
                 // is evaluated once into a temp first (in source order, ahead of the value, as `op=` does).
                 // P42 R7: a checked slot (i53) expands on every target: no native compound checks its range, and the
                 // Binary rule's check then applies (C# `h = __PgRt.Ck53(h + d)`).
-                if ((!nativeCompound_ || (s.target && isCheckedIntName(s.target->type.name))) && s.op != "=" &&
-                    s.op != "??=" && s.target)
+                // P45 D15 (#113): so does an element whose index the rules check: a native compound would skip the check.
+                const bool checkedElement = s.target && !elementCheckOf(*s.target).empty();
+                if ((!nativeCompound_ || checkedElement || (s.target && isCheckedIntName(s.target->type.name))) &&
+                    s.op != "=" && s.op != "??=" && s.target)
                     return expandCompound(s);
-                if (!nativeCoalesceAssign_ && s.op == "??=" && s.target) return expandCoalesceAssign(s);
+                if ((!nativeCoalesceAssign_ || checkedElement) && s.op == "??=" && s.target) return expandCoalesceAssign(s);
+                // The receiver, index and value are the rule's arguments, evaluated in source order: nothing to hoist.
+                if (checkedElement) {
+                    auto target = expr(*s.target);
+                    return elementStore(s.pos, std::move(target), expr(*s.value));
+                }
                 if (s.op == "=") {
                     std::vector<const Expr*> hoisted = valueFirstHoist(s);
                     auto target = expr(*s.target);
                     for (const Expr* p : hoisted) evalOnce_.erase(p);
-                    return std::make_unique<ir::Assign>(s.pos, std::move(target), s.op, expr(*s.value));
+                    return makeAssign(s.pos, std::move(target), s.op, expr(*s.value));
                 }
-                return std::make_unique<ir::Assign>(s.pos, expr(*s.target), s.op, expr(*s.value));
+                return makeAssign(s.pos, expr(*s.target), s.op, expr(*s.value));
             }
             case StmtKind::ExprStmt: {
                 if (s.value->kind == ExprKind::Call && s.value->nullSafeCall) { // r5 item 20: `r?.run()`
@@ -1939,8 +1991,37 @@ private:
         auto test = std::make_unique<ir::Binary>(s.pos, namedType("bool"), "==", std::move(read),
                                                  std::make_unique<ir::NullLit>(s.pos, s.target->type));
         auto node = std::make_unique<ir::If>(s.pos, std::move(test));
-        node->thenBody.push_back(std::make_unique<ir::Assign>(s.pos, std::move(write), "=", expr(*s.value)));
+        if (!elementCheckOf(*s.target).empty() && !provedByRead(s, *write))
+            node->thenBody.push_back(elementStore(s.pos, std::move(write), expr(*s.value)));
+        else
+            node->thenBody.push_back(makeAssign(s.pos, std::move(write), "=", expr(*s.value)));
         return node;
+    }
+
+    // P45 D15 (issue #113): "list" or "array" for a subscript of a built-in `List<T>`/`T[]` whose index the plugin's rules
+    // must check; "" on a target whose own subscript throws, and for a user or bound indexer (its `get`/`set` checks).
+    std::string elementCheckOf(const Expr& e) const {
+        if (!checksElements_ || e.kind != ExprKind::Index || !e.lhs || e.args.size() != 1) return {};
+        const TypeRef& recv = eff(*e.lhs);
+        if (recv.kind != TypeRef::Kind::Named || indexerTypes_.count(recv.name)) return {};
+        return recv.name == "List" ? "list" : recv.name == "Array" ? "array" : "";
+    }
+    // Can a value of this type never be null? A bare name that is not a declared type may be a type parameter, which a
+    // caller can instantiate with a nullable type: then no.
+    bool neverNull(const TypeRef& t) const {
+        return !t.nullable && (t.kind != TypeRef::Kind::Named || !t.args.empty() || isPrimitiveTypeName(t.name) ||
+                               neverNullNames_.count(t.name) != 0);
+    }
+    // A store into a list or array element, through the IndexAssign rule. `target` is the lowered element read. The rule
+    // passes receiver, index and value in that order and checks after them, which is what C# does.
+    static ir::StmtPtr elementStore(SourcePos pos, ir::ExprPtr target, ir::ExprPtr value) {
+        auto& ix = static_cast<ir::Index&>(*target);
+        auto ia = std::make_unique<ir::IndexAssign>(pos);
+        ia->elementCheck = ix.elementCheck;
+        ia->receiver = std::move(ix.receiver);
+        ia->indices = std::move(ix.indices);
+        ia->value = std::move(value);
+        return ia;
     }
 
     // P42 S4: a write through an extern class's bound `operator fn set` (`$this[$0] = $1`, Python
@@ -1980,8 +2061,17 @@ private:
         for (const auto& a : s.target->args) ast.push_back(a.get());
         ast.push_back(s.value.get());
         pickArm(*b, *set->arms, ast);
+        markStoredThrough(*b->receiver);
         for (const Expr* p : hoisted) evalOnce_.erase(p);
         return std::make_unique<ir::ExprStmt>(s.pos, std::move(b));
+    }
+
+    // P45 D15 (#113): a compound target's read checked the index, so its store needs no second check — unless the value's
+    // own code could shrink the list in between. Clears the check on `write` when it is proved.
+    bool provedByRead(const Stmt& s, ir::Expr& write) const {
+        if (!s.value || !rereadable(*s.value)) return false;
+        static_cast<ir::Index&>(write).elementCheck.clear();
+        return true;
     }
 
     ir::StmtPtr expandCompound(const Stmt& s) {
@@ -1996,9 +2086,11 @@ private:
         // variable t is snapshotted (a field/static/element read is fetched in order).
         const bool valueImpure = s.value && !rereadable(*s.value);
         if (valueImpure) b->snapshotLhs = lateVariable(*b->lhs);
-        auto a = std::make_unique<ir::Assign>(s.pos, std::move(write), "=", std::move(b));
+        const bool element = !elementCheckOf(t).empty(); // P45 D15 (#113)
+        if (element && !provedByRead(s, *write)) return elementStore(s.pos, std::move(write), std::move(b));
+        auto a = makeAssign(s.pos, std::move(write), "=", std::move(b));
         a->compoundOp = s.op;
-        a->keepExpanded = lateOperands_ && valueImpure;
+        a->keepExpanded = element || (lateOperands_ && valueImpure); // folded back, `t op= v` would skip the read's check
         return a;
     }
 

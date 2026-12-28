@@ -1,0 +1,31 @@
+2 3 2 3
+-2 -3 -2 -3
+4 4 3 4
+-4 -4 -3 -4
+-2 -3 -2 -3
+2 3 2 3
+-4 -4 -3 -4
+4 4 3 4
+2 2 2 3
+3 3 2 3
+2 2 2 2
+0 0 0 0
+58
+58
+62
+3000000000000000000
+-9223372036854775806
+9223372036854775806
+34 33 33 = 100
+-34 -33 -33 = -100
+0 3 2 = 5
+333 333 334 = 1000
+51 30 20 = 101
+0 0 = 0
+3999999999999999997 4999999999999999996 7 = 9000000000000000000
+divRound: division by zero
+mulDivRound: the result is out of range
+mulDivRound: the smallest i64 is out of range
+allocate: a weight is negative
+allocate: the weights sum to zero
+allocate: the sum of the weights is out of range

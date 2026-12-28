@@ -120,7 +120,7 @@ bool isNumeric(Ty t) { return t == Ty::I32 || t == Ty::F64; }
 bool isNumericTypeName(const TypeRef& t) {
     if (t.kind != TypeRef::Kind::Named || t.nullable || !t.args.empty()) return false;
     const std::string& n = t.name;
-    return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64" || n == "u8" || n == "u16" ||
+    return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i128" || n == "i64" || n == "u8" || n == "u16" ||
            n == "u32" || n == "u64" || n == "f32" || n == "f64";
 }
 bool sameNamedType(const TypeRef& a, const TypeRef& b) {
@@ -133,21 +133,25 @@ int numWidth(const std::string& n) {
     if (n == "i16" || n == "u16") return 16;
     if (n == "i32" || n == "u32") return 32;
     if (n == "i53") return 53; // P42 R7: checked, ±(2^53−1) — so it widens from 32 bits and into i64 and f64 exactly
+    if (n == "i128") return 128; // P45 D13: checked, ±(2^127−1) — every integer type widens into it, u64 included
     if (n == "i64" || n == "u64") return 64;
     return 0;
 }
-bool isSignedInt(const std::string& n)   { return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i64"; }
+bool isSignedInt(const std::string& n)   { return n == "i8" || n == "i16" || n == "i32" || n == "i53" || n == "i128" || n == "i64"; }
 bool isUnsignedInt(const std::string& n) { return n == "u8" || n == "u16" || n == "u32" || n == "u64"; }
 bool isFloatName(const std::string& n)   { return n == "f32" || n == "f64"; }
 // An integer type's largest value, and the magnitude of its smallest. The checked i53 is symmetric, ±(2^53−1)
 // (P42 R7), so no value's negation leaves the type; the two's-complement types have one more negative value.
+// (An i128's does not fit the return type: its literals go through literalFitsI128, and this answers "no limit".)
 unsigned long long intMaxPos(const std::string& n) {
+    if (n == "i128") return ~0ull;
     if (isCheckedIntName(n)) return (1ull << 53) - 1;
     const int w = numWidth(n);
     if (w == 0) return 0;
     return isUnsignedInt(n) ? (w == 64 ? ~0ull : (1ull << w) - 1) : (1ull << (w - 1)) - 1;
 }
 unsigned long long intMaxNeg(const std::string& n) {
+    if (n == "i128") return ~0ull;
     if (isCheckedIntName(n)) return (1ull << 53) - 1;
     const int w = numWidth(n);
     return w == 0 || isUnsignedInt(n) ? 0 : 1ull << (w - 1);
@@ -198,7 +202,7 @@ bool isLosslessWiden(const TypeRef& from, const TypeRef& to) {
 
 bool isBuiltinType(const std::string& n) {
     static const std::unordered_set<std::string> b = {
-        "i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64",
+        "i8", "i16", "i32", "i53", "i128", "i64", "u8", "u16", "u32", "u64",
         "f32", "f64", "bool", "char", "string", "unit",
         // (`Error` and `Iterable` are NOT builtins — they are `extern class`es in the always-linked core
         //  prelude (compiler.cpp STD_CORE), so they resolve like any declared type.)
@@ -208,7 +212,7 @@ bool isBuiltinType(const std::string& n) {
 
 // An integer literal's type comes from its width suffix (`100u8`, `0i64`); a bare literal is i32.
 std::string intLitType(const std::string& text) {
-    static const char* suffixes[] = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64"};
+    static const char* suffixes[] = {"i8", "i16", "i32", "i53", "i128", "i64", "u8", "u16", "u32", "u64"};
     for (const char* s : suffixes) {
         std::size_t n = std::char_traits<char>::length(s);
         if (text.size() > n && text.compare(text.size() - n, n, s) == 0) return s;
@@ -1349,7 +1353,7 @@ private:
     void requirePrintable(const TypeRef& t, SourcePos pos, bool hole) {
         if (t.nullable || (t.kind == TypeRef::Kind::Named && t.name.empty())) return;
         static const std::unordered_set<std::string> kPrintable = {
-            "i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "string"};
+            "i8", "i16", "i32", "i53", "i128", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "string"};
         if (t.kind == TypeRef::Kind::Named && t.args.empty() &&
             (kPrintable.count(t.name) || genericsInScope_.count(t.name)))
             return;
@@ -2605,6 +2609,10 @@ private:
             }
             checkExpr(*p.defaultValue);
             if (!p.type.absent()) checkConvert(p.defaultValue, p.type, "default of '" + p.name + "'");
+            if (v->kind != ExprKind::NullLit && p.type.kind == TypeRef::Kind::Named && p.type.name == "i128") // P45 D13
+                diags_.error(p.pos.line ? p.pos : p.defaultValue->pos,
+                             "the parameter '" + p.name + "' of type 'i128' cannot have a default (C#'s Int128 has no "
+                             "constants); make it 'i128? = null' and supply the value with '??'");
         }
     }
 
@@ -3338,6 +3346,7 @@ private:
             return neg ? n == "i64" && (literalFits64(lit.text, false) ||
                                         literalMagnitude(lit.text) == 9223372036854775808ull)
                        : literalFits64(lit.text, n == "u64");
+        if (n == "i128") return literalFitsI128(lit.text); // P45 D13
         if (!isSignedInt(n) && !isUnsignedInt(n)) return false;
         const unsigned long long mag = literalMagnitude(lit.text);
         return neg ? mag <= intMaxNeg(n) : mag <= intMaxPos(n);
@@ -3455,6 +3464,12 @@ private:
         bool neg = false;
         if (lit->kind == ExprKind::Unary && lit->text == "-" && lit->lhs) { neg = true; lit = lit->lhs.get(); }
         if (lit->kind != ExprKind::IntLit || lit->text.find_first_of("iu") != std::string::npos) return true;
+        if (target.name == "i128") { // P45 D13: no wider type to suggest
+            if (literalFitsI128(lit->text)) return true;
+            diags_.error(slot.pos, "the integer literal " + std::string(neg ? "-" : "") + lit->text +
+                                       " does not fit 'i128' (" + ctx + ")");
+            return false;
+        }
         const unsigned long long mag = literalMagnitude(lit->text);
         if (neg ? mag <= intMaxNeg(target.name) : mag <= intMaxPos(target.name)) return true;
         diags_.error(slot.pos, "the integer literal " + std::string(neg ? "-" : "") + lit->text + " does not fit '" +
@@ -3499,8 +3514,11 @@ private:
     bool reconcileNumeric(Expr& e, const TypeRef& lt, const TypeRef& rt, TypeRef& common) {
         if (!isNumericTypeName(lt) || !isNumericTypeName(rt)) return false;
         if (sameNamedType(lt, rt)) { common = lt; return true; }
-        if (isLosslessWiden(lt, rt)) { coerce(e.lhs, rt); common = rt; return true; }
-        if (isLosslessWiden(rt, lt)) { coerce(e.rhs, lt); common = lt; return true; }
+        // P45 (issue #121): an unsuffixed literal takes the wider type itself, as in any other slot. A cast around it
+        // converts a literal the target may not hold: TS rounds `BigInt(9007199254740993)`, C# has no 128-bit literal.
+        auto widen = [&](ExprPtr& side, const TypeRef& to) { if (!retypeIntLiteral(side, to)) coerce(side, to); };
+        if (isLosslessWiden(lt, rt)) { widen(e.lhs, rt); common = rt; return true; }
+        if (isLosslessWiden(rt, lt)) { widen(e.rhs, lt); common = lt; return true; }
         return false;
     }
 
@@ -3551,6 +3569,10 @@ private:
         }
         if (!ok) return tUnknown();
         if (!known(lo) || !known(hi)) return known(lo) ? lo : known(hi) ? hi : tNamed("i32"); // lenient
+        if (lo.name == "i128" || hi.name == "i128") { // P45 D13
+            diags_.error(r.pos, "a range over 'i128' is not supported; count with an 'i64' or use a 'while' loop");
+            return tUnknown();
+        }
         TypeRef common;
         if (reconcileNumeric(r, lo, hi, common)) return common;
         diags_.error(r.pos, "range bounds have incompatible types " + lo.name + " and " + hi.name +
@@ -3573,6 +3595,9 @@ private:
     // args (so `match o: Option<i32> { Some(v) => … }` types `v` as i32, not Unknown); tuple sub-patterns
     // take the matched element types.
     void declarePattern(const Pattern& p, const TypeRef& scrut) {
+        if (p.kind == PatKind::Literal && scrut.kind == TypeRef::Kind::Named && scrut.name == "i128") // P45 D13
+            diags_.error(p.pos, "a literal pattern on an 'i128' is not supported (C#'s Int128 has no constants); bind "
+                                "the value and compare it in a guard ('n if n == 5 => …')");
         switch (p.kind) {
             case PatKind::Binding:
                 // A typed 'match' binding (`d: Disk`) is a runtime TYPE TEST (#38): C# declaration pattern /
@@ -5459,6 +5484,11 @@ private:
         if (isNumericTypeName(e.castType) && from.kind == TypeRef::Kind::Named && from.name == "char")
             diags_.error(e.pos, "cannot cast char to numeric type '" + e.castType.name +
                                     "' — use s.codePointAt(i) from std.strings for the ordinal");
+        // P45 D13: .NET converts an Int128 to a float through a double, which rounds twice.
+        if (e.castType.kind == TypeRef::Kind::Named && e.castType.name == "f32" && from.kind == TypeRef::Kind::Named &&
+            from.name == "i128")
+            diags_.error(e.pos, "a cast from 'i128' to 'f32' is not supported (it would round twice on C#); cast to 'f64' "
+                                "first if that is what you want");
         return e.castType;
     }
     // ---- P42 D22: an enum is i32 underneath ----
@@ -6128,9 +6158,11 @@ private:
             if (it == binds.end()) continue;
             const TypeRef& t = it->second;
             if (gen.count(t.name)) continue; // still generic (T bound to another type param) — not yet concrete
-            if (t.kind == TypeRef::Kind::Named && !t.name.empty() && !isNumericTypeName(t))
+            if (t.kind == TypeRef::Kind::Named && !t.name.empty() && (!isNumericTypeName(t) || t.name == "i128"))
                 diags_.error(pos, what + " requires a numeric argument (type parameter '" + n +
-                                      "' is constrained to INumber), found " + t.name);
+                                      "' is constrained to INumber), found " + t.name +
+                                      // P45 D13: PHP's natives compare a large one, held as text, through a float
+                                      (t.name == "i128" ? "; 'i128' has the operators, but no generic numeric function" : ""));
         }
     }
 
@@ -6142,7 +6174,7 @@ private:
     bool satisfiesBound(const TypeRef& arg, const TypeRef& bound) const {
         if (arg.kind != TypeRef::Kind::Named || arg.name.empty() || genericsInScope_.count(arg.name)) return true;
         if (bound.kind != TypeRef::Kind::Named) return true;
-        if (bound.name == "INumber") return !arg.nullable && isNumericTypeName(arg);
+        if (bound.name == "INumber") return !arg.nullable && isNumericTypeName(arg) && arg.name != "i128";
         if (bound.name == "IMapKey") return mapKeyRefusal(arg).empty();
         if (!types_.count(bound.name)) return true;
         return arg.name == bound.name || inheritsFrom(arg.name, bound.name);

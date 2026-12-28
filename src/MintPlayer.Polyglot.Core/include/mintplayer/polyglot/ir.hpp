@@ -147,6 +147,9 @@ struct Binary : Expr {
     // equality on every target (TS/Py/PHP call `.eq(...)`; C# emits the user eq as `override Equals`).
     bool lhsIsUnion = false;
     bool lhsHasUserEq = false;
+    // P45 (issue #120): an operand's type is nullable, so a rule that calls into the left operand (`.equals`, a user
+    // `eq`) must answer for a null itself: two nulls are equal, a null and a value are not.
+    bool operandsMayBeNull = false;
     // P40 review r4 #9: the left operand is a variable and the right operand may have side effects, on a
     // target that reads a variable operand late (BackendSpec::operandSnapshot) — the emitter snapshots it.
     bool snapshotLhs = false;
@@ -159,6 +162,9 @@ struct Cast : Expr { // numeric conversion: the result type is `type`, the sourc
     // rewrite this cast site to `operand.to<T>()`; C# keeps its native cast (its `explicit operator`
     // declaration makes `(T)v` legal). Empty = the ordinary numeric conversion.
     std::string convMethod;
+    // P45 D1 (issue #112): the author wrote this cast; lowering builds others of its own. An explicit `(f32)` rounds
+    // on every target, also from an f32, whose arithmetic the non-C# targets hold in a double.
+    bool explicitCast = false;
     Cast(SourcePos p, Type t, ExprPtr o) : Expr(ExprKind::Cast, p, std::move(t)), operand(std::move(o)) {}
 };
 // P37 B: `x is T` — a runtime type test over a class/record hierarchy; type bool. Pure predicate: an
@@ -285,6 +291,14 @@ struct Index : Expr { // element access `receiver[a]` or multi-arg indexer `rece
     // Precomputed in lowering (P19): the receiver's type declares an `operator fn get` — a target without
     // `[]` overloading (TS) emits `recv.get(a, b)` instead of a subscription.
     bool receiverHasIndexer = false;
+    // P45 D15 (issue #113): "list" (`List<T>`) or "array" (`T[]`) when the target's own subscript does not throw outside
+    // 0..count, so the Index rule must check (BackendSpec::indexCheck "rule"); "" when nothing is left to check.
+    std::string elementCheck;
+    bool elementNeverNull = false; // the element type has no null, so a null read can only mean a missing element
+    // Something is stored through this element (`xs[i].n = v`, a bound member whose template may write): the read must
+    // stay a form the target can write through. PHP refuses `(a ?? b)->n = v` but takes `f()->n = v`.
+    bool storedThrough = false;
+    bool operandsRepeatable = false; // receiver and index are plain names or literals: a rule may read them twice
     Index(SourcePos p, Type t, ExprPtr r)
         : Expr(ExprKind::Index, p, std::move(t)), receiver(std::move(r)) {}
 };
@@ -437,6 +451,7 @@ struct IndexAssign : Stmt {
     ExprPtr receiver;
     std::vector<ExprPtr> indices;
     ExprPtr value;
+    std::string elementCheck; // P45 D15 (issue #113): "list" or "array", a store the rule must check; "" = a user indexer
     IndexAssign(SourcePos p) : Stmt(StmtKind::IndexAssign, p) {}
 };
 struct ExprStmt : Stmt {
@@ -621,6 +636,9 @@ struct Function {
 struct RecordField {
     std::string name;
     Type type;
+    // P45 (issue #120): how a record's `==` compares this field, as the C# oracle does: "userEq" (the type declares
+    // `operator fn eq`), "record" or "union" (structurally); "" = the target's own `==` or identity.
+    std::string equality;
 };
 enum class MethodKind { Method, Operator, Property };
 struct Method {

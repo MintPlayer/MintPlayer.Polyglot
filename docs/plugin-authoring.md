@@ -128,7 +128,7 @@ Every key `loadBackendSpec` reads (all optional except `name`; defaults shown wh
 | `intSuffix` | map | Integer-literal type → suffix (C#: `{"i64": "L", "u64": "UL", "u32": "U"}`). |
 | `binaryOp` | map | Operator → target spelling for divergent ones (TS: `{"==": "===", "!=": "!=="}`); missing = verbatim. |
 | `wrapInt` | map | §3.C overflow faithfulness: width → wrap template, `$x` = the expression. PHP: `"u8": "(($x) & 0xff)"`. No row = unwrapped. `$x` is substituted as **text**: a row that puts `$x` next to its own operator (TS `"($x << 16 >> 16)"`) must get an operand that binds at least as tightly, so a rule that passes a node's child to `wrap` emits it with `"side": "primary"` (P44, issue #108: `(i16)(f & 0xFFFF)` printed `(f & 0xFFFF << 16 >> 16)`). An arithmetic result needs nothing, since arithmetic binds tighter than shifts and masks. |
-| `checkInt` | map | **Required**, one entry per checked integer type (today `i53`; P42 R7). A checked type throws on overflow instead of wrapping, so `wrap` renders this template where `wrapInt` would. Each entry is `{"template": "…$x…", "requires": [prelude, …]}`; the requires are recorded whenever the template is used. TS: `"i53": {"template": "__pgCk53($x)", "requires": ["pgCk53"]}`. A key may not also have a `wrapInt` row, and a plugin with no entry for a checked type is refused at load. |
+| `checkInt` | map | **Required**, one entry per checked integer type (`i53`, P42 R7; `i128`, P45). A checked type throws on overflow instead of wrapping, so `wrap` renders this template where `wrapInt` would. Each entry is `{"template": "…$x…", "requires": [prelude, …]}`; the requires are recorded whenever the template is used. TS: `"i53": {"template": "__pgCk53($x)", "requires": ["pgCk53"]}`. A key may not also have a `wrapInt` row, and a plugin with no entry for a checked type is refused at load. |
 | `preludes` | map | Key → helper text emitted once per file when required — by `{"fn":"require"}` in a rule, by a std binding's `requires` (§3.3), or automatically for key `asyncEntry` when the entry fn is async (Python's `_pg_idiv`, `asyncio.run`). It lands at the `Program` rule's `{"fn":"preludeSlot"}` marker (§4.3), in descending key order. |
 | `delimited` | map | Node → `{"open","sep","close"}` bracketing (PHP: `"tuple": {"open":"[", "sep":", ", "close":"]"}`). |
 | `blockStyle` | string | `"bracesAllman"` (C#) \| `"bracesKnR"` (default; TS, PHP) \| `"colonIndent"` (Python). |
@@ -203,6 +203,7 @@ pass on comes from `spec` properties instead:
 | `nativeCompoundAssign` | `false` | a native `a op= b` on a built-in scalar slot means exactly `a = a op b` as the `Binary` rule renders it — same §3.C wrap, integer division and concatenation (C#, whose compound narrows back implicitly). Off, lowering expands each compound to `a = a op b`, evaluating the target's receiver and indices once (impure ones go to a temp), so the `Binary` rule's masking applies; the emitter folds it back to `a op= b` only where the rule rendered the plain infix `a op b` |
 | `operandSnapshot` | `""` | non-empty = the target reads a VARIABLE operand of a native binary operator (and the slot of a native compound) only when the operator executes, after its right operand ran (PHP). When a right operand may have side effects, lowering marks such a left operand and the emitter wraps it in this template — `{tmp}` a fresh temp, `{0}` the operand text (PHP: `(${tmp} = {0})`) — and an impure compound is never folded back to `op=`. Must spell both placeholders (review r4) |
 | `widenComparedRead` | `""` | non-empty = the target's type checker narrows a read compared with a literal or `null` and keeps that narrowing across a call that may change the read (tsc: `c.code === 100`, a call, then `c.code === 200` is TS2367). The language narrows no such read (SPEC §4), so the emitter spells it through this template, which must not narrow: `{0}` is the read's text, `{type}` its declared type (TS: `({0} as {type})`). It applies to an `==`/`!=` operand compared with a literal or `null` that reads a location a call can change: a `var` field, a static `var`, a computed property, an element, a std-bound read, or a variable some lambda assigns, directly or through its receiver. It applies only when the operand prints as a reference, so a call's result is never wrapped. A `let` or record field of a stable receiver, a static `let`, and a local or parameter no lambda assigns stay plain. Must spell both placeholders (P44 D8, #104) |
+| `indexCheck` | **required** | who throws on a `List<T>` or `T[]` index outside `0..count`: `"native"` (the target's own subscript does, for reads and writes) or `"rule"` (it does not, so the `Index` rule checks where `node.elementCheck` is `"list"` or `"array"`, and `IndexAssign` where `stmt.elementCheck` is; both are verified at load). `node.elementNeverNull` tells the rule that a null read can only mean a missing element, and `node.operandsRepeatable` that it may print the receiver and the index twice. A missing key is a load error (P45 D15, #113) |
 | `modulePrivate` | **required** | how the target keeps a compiler-synthesized function (`decl.isModulePrivate`: a `Meta` setter's unwrap helper) out of its module's API: `"fact"` (a rule reads the fact; checked at load), `"underscore"` (the name's leading `_` is the target's convention) or `"public"` (no such visibility; it stays public under its reserved `_pg_` name). A missing key is a load error (P44 D14, #103) |
 
 Capabilities also serve the **anti-silent-drop coverage contract** enforced at load time: every IR
@@ -336,11 +337,14 @@ cannot carry `simple`; a non-string `simple` fails the load.
   (`$0` = position, `$1` = little-endian).
 - **Bit casts:** `f32.toBits` (to `i32`), `f32.fromBits`, `f64.toBits` (to `i64`), `f64.fromBits`. Exact for
   every non-NaN value; a NaN's payload is target-defined (SPEC §9).
-- **Number parsing:** one unchecked `<scalar>.__pgParse` per scalar (`i8` … `u64`, `i53`, `f32`, `f64`). The `.pg`
+- **Number parsing:** one unchecked `<scalar>.__pgParse` per scalar (`i8` … `u64`, `i53`, `i128`, `f32`, `f64`). The `.pg`
   `parse` guard validates the text first, so the primitive sees only well-formed input.
 - **`i53`:** a `scalarType` row (C# `long`, TS `number`), an `intSuffix` row where the target has one, and the
   required `checkInt` entry (§3.1). The cast and arithmetic arms read `node.type == "i53"` in the `Cast` and
   `Binary` rules.
+- **`i128`:** the same three rows (C# `System.Int128`, TS `bigint`). The checked range is symmetric, ±(2^127−1), so a target whose
+  native type also holds −2^127 must refuse that value. A target without a literal of that size reads `node.i128Decimal` (the
+  decimal text, set above the `i64` range) or `node.i128Hi`/`node.i128Lo` (two unsigned 64-bit halves, set above the `u64` range).
 - **Enum casts need no key.** Where a cast between an enum and an integer type that is not `i32` needs one,
   sema inserts an `i32` step, and the existing `Cast` rule renders each step (SPEC §4.5).
 - **`super`:** the `SuperCall`, `SuperMember` and `SuperMemberSet` rules (§4.4).
@@ -546,13 +550,24 @@ That's the whole catalog — 18 names. Any other `{"fn": …}` fails the load.
 
 ### 4.4 Which construct is which flavor
 
+Facts added in P45, each of which a rule may need for a faithful result:
+
+| Path | Meaning |
+|---|---|
+| `node.explicitCast` (`Cast`) | the author wrote this cast: an `(f32)` one must round even where `node.castSame` holds, so test it first (issue #112) |
+| `node.u64Complement` (`Int`) | for a `u64` literal above the `i64` range, the decimal text of its complement; a target with only signed 64-bit integers prints `(~n)` (issue #119) |
+| `node.elementCheck` (`Index`), `stmt.elementCheck` (`IndexAssign`) | `"list"` or `"array"` where the rule must check the index (with `indexCheck: "rule"`) |
+| `node.elementNeverNull`, `node.operandsRepeatable`, `node.storedThrough` (`Index`) | the element cannot be null; receiver and index may be printed twice; something is stored through this element, so the read must stay a form that the target can write through |
+| `node.operandsMayBeNull` (`Binary`) | an operand of a structural `==` or `!=` is nullable: answer for a null before calling into the left operand (issue #120) |
+| `item.equality` (`RecordDecl` fields) | how `==` compares the field: `"userEq"`, `"record"`, `"union"`, or `""` for the target's own; with `item.typeName` and `item.typeNullable` |
+
 - **Expression rules** (string flavor): `Int` `Float` `Bool` `Null` `Str` `Char` `Var` `This`
   `Extern` `Call` `Member` `MethodCall` `Index` `Cond` `ListLit` `Tuple` `New` `Unary` `Cast`
   `Interp` `Binary` `IsTest` `AsCast` `NullAssert` `MakeCase` `Match` `With` `Await` `Lambda`. Paths read `node.…` — literals
   (`node.text`, `node.value`), structure (`node.args`, `node.op`, `node.field`), and precomputed
-  facts (`node.typeIsInt`, `node.typeIsFloat`, `node.typeIsInt64`, `node.castSame`,
+  facts (`node.typeIsInt`, `node.typeIsFloat`, `node.typeIsInt64`, `node.castSame`, `node.explicitCast`,
   `node.lhsIsRecord`, `node.receiverHasIndexer`, `node.hasOpMethod`, …). Any child path answers
-  `.typeIsBool` / `.typeIsInt` / `.typeIsFloat` / `.typeIsInt64` / `.typeIsString` / `.typeIsChar` — an
+  `.typeIsBool` / `.typeIsInt` / `.typeIsFloat` / `.typeIsInt64` / `.typeIsInt128` / `.typeIsString` / `.typeIsChar` — an
   `Interp` hole picks its stringification with them (P40 A3: integers and floats go through the target's
   one-rule helper, a type parameter through its runtime `Show`). `Float` reads `node.text` (the source
   digits, suffix stripped) or `node.widenedText` — for an `f32` literal, the nearest-f32 value widened to

@@ -37,7 +37,8 @@
       "i64": "(((($x) & 0xffffffffffffffff) ^ 0x8000000000000000) - 0x8000000000000000)"
     },
     "checkInt": {
-      "i53": { "template": "_pg_ck53($x)", "requires": ["pgCk53"] }
+      "i53": { "template": "_pg_ck53($x)", "requires": ["pgCk53"] },
+      "i128": { "template": "_pg_ck128($x)", "requires": ["pgCk128"] }
     },
     "wrapAtom": {
       "recvPrimary": [
@@ -61,6 +62,7 @@
     },
     "rethrow": "raise",
     "preludes": {
+      "pgCk128": "def _pg_ck128(x):\n    # i128 (P45): a checked integer held to +-(2**127 - 1); out of range throws .NET's own text\n    if -170141183460469231731687303715884105727 <= x <= 170141183460469231731687303715884105727:\n        return x\n    raise builtins.Exception(\"Arithmetic operation resulted in an overflow.\")\ndef _pg_ck128f(x):\n    # a float to i128, truncated toward zero; NaN, an infinity and anything at or past 2**127 throw\n    if -1.7014118346046923e38 < x < 1.7014118346046923e38:\n        return builtins.int(x)\n    raise builtins.Exception(\"Arithmetic operation resulted in an overflow.\")\n",
       "pgCk53": "def _pg_ck53(x):\n    # i53 (P42 R7): a checked integer held to +-(2**53 - 1), the range a JS number holds exactly; out of range\n    # throws .NET's own text, as C#'s checked long does\n    if -9007199254740991 <= x <= 9007199254740991:\n        return x\n    raise builtins.Exception(\"Arithmetic operation resulted in an overflow.\")\ndef _pg_ck53f(x):\n    # a float to i53, truncated toward zero; NaN, an infinity and anything at or past 2**53 throw\n    if -9007199254740992.0 < x < 9007199254740992.0:\n        return builtins.int(x)\n    raise builtins.Exception(\"Arithmetic operation resulted in an overflow.\")\n",
       "pgCodec": "def _pg_units(s):\n    # std.encoding (P42 R2): a str's UTF-16 code units (an astral code point is its surrogate pair)\n    return [builtins.ord(c) for c in (s if s.isascii() else _pg_u16v(s))]\ndef _pg_from_cps(cps):\n    # a str from scalar values\n    return \"\".join(builtins.map(builtins.chr, cps))\n",
       "pgU16": "_PG_ASTRAL = __import__('re').compile('[\\U00010000-\\U0010FFFF]')\n_PG_SURR = __import__('re').compile('[\\ud800-\\udfff]')\n_PG_U16_CACHE = {}\n_PG_U16_LAST = [None, None]\ndef _pg_u16_pair(m):\n    c = builtins.ord(m.group(0)) - 0x10000\n    return builtins.chr(0xD800 + (c >> 10)) + builtins.chr(0xDC00 + (c & 0x3FF))\ndef _pg_u16v(s):\n    # the UTF-16 view of a non-ASCII str: each astral code point expanded to its surrogate pair. A short\n    # string is just recomputed; a long one is cached (the last one, plus a small LRU), so indexing a long\n    # string in a loop is O(1) per call even when short strings are indexed in between.\n    last = _PG_U16_LAST\n    if last[0] is s:\n        return last[1]\n    if builtins.len(s) < 256:\n        return _PG_ASTRAL.sub(_pg_u16_pair, s)\n    cache = _PG_U16_CACHE\n    e = cache.pop(builtins.id(s), None)\n    if e is not None and e[0] is s:\n        v = e[1]\n    else:\n        v = _PG_ASTRAL.sub(_pg_u16_pair, s)\n        if builtins.len(cache) >= 8:\n            cache.pop(builtins.next(builtins.iter(cache)))\n    cache[builtins.id(s)] = (s, v)\n    last[0] = s\n    last[1] = v\n    return v\ndef _pg_len16(s):\n    return builtins.len(s) if s.isascii() else builtins.len(_pg_u16v(s))\ndef _pg_u16_char(s, i):\n    return s[i] if s.isascii() else _pg_u16v(s)[i]\ndef _pg_u16_cp(s, i):\n    if s.isascii():\n        return builtins.ord(s[i])\n    v = _pg_u16v(s)\n    c = builtins.ord(v[i])\n    if 0xD800 <= c <= 0xDBFF and i + 1 < builtins.len(v):\n        d = builtins.ord(v[i + 1])\n        if 0xDC00 <= d <= 0xDFFF:\n            return 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00)\n    return c\ndef _pg_u16_sub(s, a, b):\n    if s.isascii():\n        return s[a:b]\n    return _pg_u16_fix(_pg_u16v(s)[a:b])\ndef _pg_u16_find(s, n, f):\n    if s.isascii():\n        return s.find(n, f) if n.isascii() else -1\n    return _pg_u16v(s).find(n if n.isascii() else _pg_u16v(n), f)\ndef _pg_cmp16(a, b):\n    if not (a.isascii() and b.isascii()):\n        a = a.encode('utf-16-be', 'surrogatepass')\n        b = b.encode('utf-16-be', 'surrogatepass')\n    return -1 if a < b else (1 if a > b else 0)\ndef _pg_u16_fix(r):\n    # re-pair the surrogate halves of a UTF-16 view slice into the str's astral code points\n    return r.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'surrogatepass') if _PG_SURR.search(r) else r\ndef _pg_u16_lone(*xs):\n    # a str holding a surrogate code point (a lone half a substring split off, or halves joined by +) only\n    # matches like C#/TS in the UTF-16 view; without one, the code-point answer is the UTF-16 answer\n    for x in xs:\n        if not x.isascii() and _PG_SURR.search(x):\n            return True\n    return False\ndef _pg_u16_has(s, n):\n    return _pg_u16v(s).find(_pg_u16v(n)) >= 0 if _pg_u16_lone(s, n) else n in s\ndef _pg_u16_starts(s, p):\n    return _pg_u16v(s).startswith(_pg_u16v(p)) if _pg_u16_lone(s, p) else s.startswith(p)\ndef _pg_u16_ends(s, p):\n    return _pg_u16v(s).endswith(_pg_u16v(p)) if _pg_u16_lone(s, p) else s.endswith(p)\ndef _pg_u16_replace(s, n, r):\n    if _pg_u16_lone(s, n, r):\n        return _pg_u16_fix(_pg_u16v(s).replace(_pg_u16v(n), _pg_u16v(r)))\n    return s.replace(n, r)\ndef _pg_u16_split(s, sep):\n    if _pg_u16_lone(s, sep):\n        return [_pg_u16_fix(p) for p in _pg_u16v(s).split(_pg_u16v(sep))]\n    return s.split(sep)\n",
@@ -69,19 +71,35 @@
       "pyBuiltins": "import builtins\n",
       "fdiv": "def _pg_fdiv(a, b):\n    # IEEE division like C#/JS: x/0.0 is an infinity, 0.0/0.0 NaN (Python raises ZeroDivisionError)\n    try:\n        return a / b\n    except builtins.ZeroDivisionError:\n        if a != a or a == 0:\n            return builtins.float(\"nan\")\n        return builtins.float(\"inf\") if (a > 0) == (__import__('math').copysign(1.0, b) > 0) else builtins.float(\"-inf\")\ndef _pg_fmod(a, b):\n    # C# % on doubles: NaN for a zero divisor or an infinite dividend (math.fmod raises ValueError there)\n    if b == 0 or a != a or b != b or a in (builtins.float(\"inf\"), builtins.float(\"-inf\")):\n        return builtins.float(\"nan\")\n    return __import__('math').fmod(a, b)\n",
       "pgInt": "def _pg_int(s):\n    # the validated integer text, without the leading zeros that trip Python's 4300-digit int() limit\n    d = s.lstrip(\"+-\").lstrip(\"0\") or \"0\"\n    return -builtins.int(d) if s[:1] == \"-\" else builtins.int(d)\n",
-      "pgF32": "def _pg_f32(x):\n    # round a double to the nearest f32 (an out-of-range value becomes an infinity, as C# float.Parse does)\n    import ctypes\n    return ctypes.c_float(x).value\n",
+      "pgMinMax": "def _pg_min(a, b):\n    # Math.min / Math.max as .NET defines them: a NaN on either side gives NaN and -0 < +0 (min() keeps the first)\n    if a != a or b != b:\n        return a if a != a else b\n    if a == 0 and b == 0:\n        return a if __import__('math').copysign(1.0, a) < 0 else b\n    return a if a < b else b\ndef _pg_max(a, b):\n    if a != a or b != b:\n        return a if a != a else b\n    if a == 0 and b == 0:\n        return a if __import__('math').copysign(1.0, a) > 0 else b\n    return a if a > b else b\n",
+      "pgRound": "def _pg_rnd(_f, x):\n    # trunc/floor/ceil/round give an int in Python, which has no NaN, infinity or -0 (issue #116)\n    return x if x - x != 0 else __import__('math').copysign(_f(x), x)\n",
+      "pgF32": "def _pg_f32(x):\n    # round a double to the nearest f32 (an out-of-range value becomes an infinity, as C# float.Parse does)\n    import ctypes\n    return ctypes.c_float(x).value\ndef _pg_f32i(x):\n    # an i64/u64 to the nearest f32, rounded once (issue #112): above 2**53 the low bits collapse into one sticky\n    # bit first (round to odd), because a double in between would round twice\n    n = -x if x < 0 else x\n    if n > 9007199254740991 and n & 2047:\n        n = (n | 2048) & ~2047\n    r = _pg_f32(n)\n    return -r if x < 0 else r\n",
       "idiv": "def _pg_idiv(a, b):\n    q = a // b\n    return q + 1 if (q < 0 and q * b != a) else q\ndef _pg_irem(a, b):\n    return a - _pg_idiv(a, b) * b\n",
       "pgFail": "def _pg_fail(at):\n    raise builtins.TypeError(\"null-assert failed (\" + at + \")\")\n",
       "pgNoMatch": "def _pg_no_match():\n    # a match no arm fits (an undeclared enum value): the std Error, as on every target (P42 D22)\n    raise builtins.Exception(\"non-exhaustive match\")\n",
       "fstr": "def _pg_str(x):\n    if x is None:\n        return \"null\"\n    if builtins.isinstance(x, builtins.bool):\n        return \"true\" if x else \"false\"\n    if not builtins.isinstance(x, builtins.float):\n        return builtins.str(x)\n    if x != x:\n        return \"NaN\"\n    if x in (builtins.float(\"inf\"), builtins.float(\"-inf\")):\n        return \"Infinity\" if x > 0 else \"-Infinity\"\n    if x == 0:\n        return \"0\"\n    s = builtins.repr(x)\n    neg = s[0] == \"-\"\n    if neg:\n        s = s[1:]\n    m, _, e = s.partition(\"e\")\n    i, _, f = m.partition(\".\")\n    d = (i + f).lstrip(\"0\")\n    n = builtins.len(i) + (builtins.int(e) if e else 0) - (builtins.len(i) + builtins.len(f) - builtins.len(d))\n    d = d.rstrip(\"0\")\n    k = builtins.len(d)\n    if k <= n <= 21:\n        r = d + \"0\" * (n - k)\n    elif 0 < n <= 21:\n        r = d[:n] + \".\" + d[n:]\n    elif -6 < n <= 0:\n        r = \"0.\" + \"0\" * -n + d\n    else:\n        r = d[0] + (\".\" + d[1:] if k > 1 else \"\") + \"e\" + (\"+\" if n >= 1 else \"-\") + builtins.str(builtins.abs(n - 1))\n    return \"-\" + r if neg else r\n",
       "pgAbsent": "_PG_ABSENT = builtins.object()  # Map.remove's pop sentinel: never a stored value\n",
       "pgAscii": "_PG_UPPER = builtins.str.maketrans(\"abcdefghijklmnopqrstuvwxyz\", \"ABCDEFGHIJKLMNOPQRSTUVWXYZ\")\n_PG_LOWER = builtins.str.maketrans(\"ABCDEFGHIJKLMNOPQRSTUVWXYZ\", \"abcdefghijklmnopqrstuvwxyz\")\n",
+      "pgListOob": "def _pg_list_oob():\n    # a List index outside 0..count throws, with .NET's own text (issue #113)\n    raise builtins.Exception(\"Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'index')\")\n",
+      "pgListAt": "def _pg_list_at(_xs, _i):\n    if 0 <= _i < builtins.len(_xs):\n        return _xs[_i]\n    _pg_list_oob()\n",
+      "pgListSet": "def _pg_list_set(_xs, _i, _v):\n    if 0 <= _i < builtins.len(_xs):\n        _xs[_i] = _v\n    else:\n        _pg_list_oob()\n",
+      "pgArrayOob": "def _pg_array_oob():\n    # a T[] index outside 0..count throws, with .NET's own text (issue #113)\n    raise builtins.Exception(\"Index was outside the bounds of the array.\")\n",
+      "pgArrayAt": "def _pg_array_at(_xs, _i):\n    if 0 <= _i < builtins.len(_xs):\n        return _xs[_i]\n    _pg_array_oob()\n",
+      "pgArraySet": "def _pg_array_set(_xs, _i, _v):\n    if 0 <= _i < builtins.len(_xs):\n        _xs[_i] = _v\n    else:\n        _pg_array_oob()\n",
+      "pgNullEq": "def _pg_null_eq(_a, _b):\n    # == on two values of which either may be None (issue #120): __eq__ reads the other's fields\n    return _a is _b if _a is None or _b is None else _a == _b\n",
       "pgBytes": "def _pg_bytes_new(n):\n    # std.binary Bytes (P42 R1): checked like C#'s byte[], with .NET's own texts (a bytearray would wrap -1)\n    if n < 0:\n        raise builtins.Exception(\"Arithmetic operation resulted in an overflow.\")\n    return builtins.bytearray(n)\ndef _pg_byte_at(b, i):\n    if 0 <= i < builtins.len(b):\n        return b[i]\n    raise builtins.Exception(\"Index was outside the bounds of the array.\")\ndef _pg_byte_set(b, i, v):\n    if 0 <= i < builtins.len(b):\n        b[i] = v\n        return\n    raise builtins.Exception(\"Index was outside the bounds of the array.\")\ndef _pg_bytes_fill(b, v):\n    b[:] = builtins.bytes((v,)) * builtins.len(b)\ndef _pg_bytes_copy(s, t, to, so, n):\n    # the source slice is a copy, so an overlapping copy within one buffer moves like memmove\n    t[to:to + n] = s[so:so + n]\n",
       "pgStruct": "_PG_STRUCT = __import__('struct')\n",
       "pgBinRead": "def _pg_bin_get(b, p, le, f):\n    # std.binary multi-byte reads (P42 R1): one struct read per value; the reader proved the range\n    return _PG_STRUCT.unpack_from(('<' if le else '>') + f, b, p)[0]\n"
     },
     "preludeRequires": {
+      "pgListOob": ["pyBuiltins"],
+      "pgListAt": ["pgListOob", "pyBuiltins"],
+      "pgListSet": ["pgListOob", "pyBuiltins"],
+      "pgArrayOob": ["pyBuiltins"],
+      "pgArrayAt": ["pgArrayOob", "pyBuiltins"],
+      "pgArraySet": ["pgArrayOob", "pyBuiltins"],
       "pgCk53": ["pyBuiltins"],
+      "pgCk128": ["pyBuiltins"],
       "pgCodec": ["pgU16", "pyBuiltins"],
       "pgBytes": ["pyBuiltins"],
       "pgBinRead": ["pgStruct"],
@@ -162,6 +180,7 @@
     "unboundImports": ["union", "unionCase"],
     "nativeCoalesceAssign": false,
     "assignmentOrder": "valueFirst",
+    "indexCheck": "rule",
     "modulePrivate": "underscore",
     "identifiers": {
       "keywords": [
@@ -425,62 +444,22 @@
     "Index": {
       "case": {
         "when": [
-          [
-            {
-              "eq": [
-                "node.receiverHasIndexer",
-                "true"
-              ]
-            },
-            {
-              "tmpl": [
-                {
-                  "emitChild": "node.receiver",
-                  "side": "recv"
-                },
-                ".get(",
-                {
-                  "map": "node.indices",
-                  "sep": ", "
-                },
-                ")"
-              ]
-            }
-          ]
+          [{"eq": ["node.receiverHasIndexer", "true"]}, {"tmpl": [{"emitChild": "node.receiver", "side": "recv"}, ".get(", {"map": "node.indices", "sep": ", "}, ")"]}],
+          [{"and": [{"eq": ["node.elementCheck", "list"]}, {"eq": ["node.operandsRepeatable", "true"]}]}, {"tmpl": [{"fn": "require", "args": ["pyBuiltins"]}, {"fn": "require", "args": ["pgListOob"]}, "(", {"emitChild": "node.receiver", "side": "recv"}, "[", {"emit": "node.index"}, "] if 0 <= ", {"emit": "node.index"}, " < builtins.len(", {"emit": "node.receiver"}, ") else ", "_pg_list_oob", "())"]}],
+          [{"and": [{"eq": ["node.elementCheck", "array"]}, {"eq": ["node.operandsRepeatable", "true"]}]}, {"tmpl": [{"fn": "require", "args": ["pyBuiltins"]}, {"fn": "require", "args": ["pgArrayOob"]}, "(", {"emitChild": "node.receiver", "side": "recv"}, "[", {"emit": "node.index"}, "] if 0 <= ", {"emit": "node.index"}, " < builtins.len(", {"emit": "node.receiver"}, ") else ", "_pg_array_oob", "())"]}],
+          [{"eq": ["node.elementCheck", "list"]}, {"tmpl": [{"fn": "require", "args": ["pgListAt"]}, "_pg_list_at(", {"emit": "node.receiver"}, ", ", {"emit": "node.index"}, ")"]}],
+          [{"eq": ["node.elementCheck", "array"]}, {"tmpl": [{"fn": "require", "args": ["pgArrayAt"]}, "_pg_array_at(", {"emit": "node.receiver"}, ", ", {"emit": "node.index"}, ")"]}]
         ],
-        "else": {
-          "tmpl": [
-            {
-              "emitChild": "node.receiver",
-              "side": "recv"
-            },
-            "[",
-            {
-              "emit": "node.index"
-            },
-            "]"
-          ]
-        }
+        "else": {"tmpl": [{"emitChild": "node.receiver", "side": "recv"}, "[", {"emit": "node.index"}, "]"]}
       }
     },
     "IndexAssign": {
-      "line": {
-        "tmpl": [
-          {
-            "emitChild": "stmt.receiver",
-            "side": "recv"
-          },
-          ".set(",
-          {
-            "map": "stmt.indices",
-            "sep": ", "
-          },
-          ", ",
-          {
-            "emit": "stmt.value"
-          },
-          ")"
-        ]
+      "case": {
+        "when": [
+          [{"eq": ["stmt.elementCheck", "list"]}, {"line": {"tmpl": [{"fn": "require", "args": ["pgListSet"]}, "_pg_list_set(", {"emit": "stmt.receiver"}, ", ", {"map": "stmt.indices", "sep": ", "}, ", ", {"emit": "stmt.value"}, ")"]}}],
+          [{"eq": ["stmt.elementCheck", "array"]}, {"line": {"tmpl": [{"fn": "require", "args": ["pgArraySet"]}, "_pg_array_set(", {"emit": "stmt.receiver"}, ", ", {"map": "stmt.indices", "sep": ", "}, ", ", {"emit": "stmt.value"}, ")"]}}]
+        ],
+        "else": {"line": {"tmpl": [{"emitChild": "stmt.receiver", "side": "recv"}, ".set(", {"map": "stmt.indices", "sep": ", "}, ", ", {"emit": "stmt.value"}, ")"]}}
       }
     },
     "TupleLet": {
@@ -853,6 +832,7 @@
                             "item": {
                               "case": {
                                 "when": [
+                                  [{"and": [{"eq": ["item.typeNullable", "true"]}, {"or": [{"eq": ["item.equality", "userEq"]}, {"eq": ["item.equality", "record"]}]}]}, {"tmpl": ["(", "self.", {"fn": "ident", "args": [{"get": "item.name"}]}, " is ", "other.", {"fn": "ident", "args": [{"get": "item.name"}]}, " if ", "self.", {"fn": "ident", "args": [{"get": "item.name"}]}, " is None or ", "other.", {"fn": "ident", "args": [{"get": "item.name"}]}, " is None else ", "self.", {"fn": "ident", "args": [{"get": "item.name"}]}, " == ", "other.", {"fn": "ident", "args": [{"get": "item.name"}]}, ")"]}],
                                   [
                                     {
                                       "eq": [
@@ -2742,6 +2722,7 @@
     "Unary": {
       "case": {
         "when": [
+          [{"eq": ["node.type", "i128"]}, {"tmpl": [{"get": "node.op"}, {"emitChild": "node.operand", "side": "unary"}]}],
           [
             { "eq": [ "node.type", "i53" ] },
             { "tmpl": [ { "get": "node.op" }, { "emitChild": "node.operand", "side": "unary" } ] }
@@ -2825,6 +2806,9 @@
     "Cast": {
       "case": {
         "when": [
+          [{"and": [{"eq": ["node.type", "i128"]}, {"eq": ["node.fromIsFloat", "true"]}]}, {"tmpl": [{"fn": "require", "args": ["pgCk128"]}, "_pg_ck128f(", {"emit": "node.operand"}, ")"]}],
+          [{"and": [{"eq": ["node.type", "i128"]}, {"not": {"has": "node.convMethod"}}]}, {"emit": "node.operand"}],
+          [{"and": [{"eq": ["node.operandTypeName", "i128"]}, {"eq": ["node.typeIsInt", "true"]}]}, {"fn": "wrap", "args": [{"get": "node.type"}, {"emit": "node.operand"}]}],
           [
             {
               "has": "node.convMethod"
@@ -2842,6 +2826,14 @@
                 "()"
               ]
             }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "f32" ] }, { "eq": [ "node.explicitCast", "true" ] }, { "eq": [ "node.fromIsInt64", "true" ] } ] },
+            { "tmpl": [ { "fn": "require", "args": [ "pgF32" ] }, "_pg_f32i(", { "emit": "node.operand" }, ")" ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "f32" ] }, { "eq": [ "node.explicitCast", "true" ] } ] },
+            { "tmpl": [ { "fn": "require", "args": [ "pgF32" ] }, "_pg_f32(", { "emit": "node.operand" }, ")" ] }
           ],
           [
             {
@@ -3760,6 +3752,7 @@
     "Binary": {
       "case": {
         "when": [
+          [{"and": [{"or": [{"eq": ["node.op", "=="]}, {"eq": ["node.op", "!="]}]}, {"eq": ["node.operandsMayBeNull", "true"]}, {"or": [{"eq": ["node.lhsHasUserEq", "true"]}, {"eq": ["node.lhsIsRecord", "true"]}]}]}, {"tmpl": [{"fn": "require", "args": ["pgNullEq"]}, {"case": {"when": [[{"eq": ["node.op", "!="]}, "(not _pg_null_eq("]], "else": "_pg_null_eq("}}, {"emit": "node.lhs"}, ", ", {"emit": "node.rhs"}, {"case": {"when": [[{"eq": ["node.op", "!="]}, "))"]], "else": ")"}}]}],
           [
             {
               "and": [
@@ -4157,7 +4150,18 @@
       "List.add": "$this.append($0)",
       "List.clear": "$this.clear()",
       "List.removeAll": "$this[:] = [__e for __e in $this if not (($0)(__e))]",
-      "List.removeAt": "$this.pop($0)",
+      "List.__pgRemoveAt": "$this.pop($0)",
+      "List.__pgInsert": "$this.insert($0, $1)",
+      "List.__pgRemoveRange": "del $this[$0:$0 + $1]",
+      "List.__pgDropLast": "$this.pop()",
+      "HashMap.type": "dict",
+      "HashMap.constructor": "{}",
+      "HashMap.count": { "template": "builtins.len($this)", "requires": ["pyBuiltins"] },
+      "HashMap.get": "$this.get($0)",
+      "HashMap.set": "$this.__setitem__($0, $1)",
+      "HashMap.has": "($0 in $this)",
+      "HashMap.remove": { "template": "($this.pop($0, _PG_ABSENT) is not _PG_ABSENT)", "requires": ["pgAbsent"] },
+      "HashMap.clear": "$this.clear()",
       "Map.type": "dict",
       "Map.constructor": "{}",
       "Map.count": { "template": "builtins.len($this)", "requires": ["pyBuiltins"] },
@@ -4227,15 +4231,15 @@
       "Math.asinh": "__import__('math').asinh($0)",
       "Math.acosh": "__import__('math').acosh($0)",
       "Math.atanh": "__import__('math').atanh($0)",
-      "Math.trunc": { "template": "builtins.float(__import__('math').trunc($0))", "requires": ["pyBuiltins"] },
-      "Math.floor": { "template": "builtins.float(__import__('math').floor($0))", "requires": ["pyBuiltins"] },
-      "Math.ceil": { "template": "builtins.float(__import__('math').ceil($0))", "requires": ["pyBuiltins"] },
-      "Math.min": { "template": "builtins.min($0, $1)", "requires": ["pyBuiltins"] },
-      "Math.max": { "template": "builtins.max($0, $1)", "requires": ["pyBuiltins"] },
+      "Math.trunc": { "template": "_pg_rnd(__import__('math').trunc, $0)", "requires": ["pgRound"] },
+      "Math.floor": { "template": "_pg_rnd(__import__('math').floor, $0)", "requires": ["pgRound"] },
+      "Math.ceil": { "template": "_pg_rnd(__import__('math').ceil, $0)", "requires": ["pgRound"] },
+      "Math.min": { "template": "_pg_min($0, $1)", "requires": ["pgMinMax"] },
+      "Math.max": { "template": "_pg_max($0, $1)", "requires": ["pgMinMax"] },
       "Math.abs": { "template": "builtins.abs($0)", "requires": ["pyBuiltins"] },
       "Math.sign": { "template": "(lambda a: builtins.type(a)(1) if a > 0 else (builtins.type(a)(-1) if a < 0 else a - a))($0)", "requires": ["pyBuiltins"] },
       "Math.clamp": "(lambda x, lo, hi: lo if x < lo else (hi if x > hi else x))($0, $1, $2)",
-      "Math.round": { "template": "builtins.float(builtins.round($0))", "requires": ["pyBuiltins"] }
+      "Math.round": { "template": "_pg_rnd(builtins.round, $0)", "requires": ["pgRound", "pyBuiltins"] }
     },
     "std.strings": {
       "string.isEmpty": { "template": "(builtins.len($this) == 0)", "requires": ["pyBuiltins"] },
@@ -4272,6 +4276,7 @@
       "i16.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
       "i32.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
       "i64.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
+      "i128.__pgParse": {"template": "_pg_int($0)", "requires": ["pgInt"]},
       "i53.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
       "u8.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },
       "u16.__pgParse": { "template": "_pg_int($0)", "requires": ["pgInt"] },

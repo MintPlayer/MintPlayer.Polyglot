@@ -284,6 +284,11 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
                            r.spec.modulePrivate + "\")");
         return r;
     }
+    r.spec.indexCheck = doc["indexCheck"].asString(); // P45 D15 (#113); required at plugin load (backend.cpp)
+    if (!r.spec.indexCheck.empty() && r.spec.indexCheck != "native" && r.spec.indexCheck != "rule") {
+        r.errors.push_back("backend spec: 'indexCheck' must be \"native\" or \"rule\" (got \"" + r.spec.indexCheck + "\")");
+        return r;
+    }
     r.spec.nativeCoalesceAssign  = doc["nativeCoalesceAssign"].asBool(false);
     { // P40 review r5 item 23: required — a forgotten order would silently write a rebound slot (anti-silent-drop)
         const json::Value& ao = doc["assignmentOrder"];
@@ -721,6 +726,7 @@ std::string backendSpecToJson(const BackendSpec& spec) {
            (spec.operandSnapshot.empty() ? std::string() : ",\"operandSnapshot\":" + json::quote(spec.operandSnapshot)) +
            (spec.widenComparedRead.empty() ? std::string() : ",\"widenComparedRead\":" + json::quote(spec.widenComparedRead)) +
            (spec.modulePrivate.empty() ? std::string() : ",\"modulePrivate\":" + json::quote(spec.modulePrivate)) +
+           (spec.indexCheck.empty() ? std::string() : ",\"indexCheck\":" + json::quote(spec.indexCheck)) +
            std::string(",\"nativeCoalesceAssign\":") + (spec.nativeCoalesceAssign ? "true" : "false") +
            std::string(",\"assignmentOrder\":") + (spec.assignValueFirst ? "\"valueFirst\"" : "\"targetFirst\"") +
            [&] {

@@ -1,0 +1,42 @@
+// #111 item 1: HashMap<K, V>, the map without an order. `remove` is O(1) on every target, and nothing can observe the
+// order the targets would disagree on (no keys(), no values(), no `for`).
+import { HashMap } from "std.collections"
+
+fn main() {
+  let slots = HashMap<string, i32>()
+  slots.set("a", 1)
+  slots.set("b", 2)
+  slots.set("a", 3)
+  print(slots.count)
+  print(slots.get("a") ?? -1)
+  print(slots.get("z") ?? -1)
+  print(slots.has("b"))
+  print(slots.remove("b"))
+  print(slots.remove("b"))
+  print(slots.has("b"))
+  print(slots.count)
+
+  // "1" and 1 are one key to a PHP array; the typed key keeps them as they were written.
+  let ids = HashMap<i53, string>()
+  ids.set(9007199254740991i53, "max")
+  ids.set(-1i53, "minus one")
+  print(ids.get(9007199254740991i53) ?? "none")
+  print(ids.get(-1i53) ?? "none")
+
+  let wide = HashMap<i64, i32>()
+  for i in 0..1000 {
+    wide.set((i64)i, i)
+  }
+  for i in 0..1000 {
+    if i % 3 != 0 {
+      wide.remove((i64)i)
+    }
+  }
+  print(wide.count)
+  print(wide.get(999i64) ?? -1)
+  print(wide.get(998i64) ?? -1)
+  wide.clear()
+  print(wide.count)
+  wide.set(5i64, 6)
+  print(wide.get(5i64) ?? -1)
+}

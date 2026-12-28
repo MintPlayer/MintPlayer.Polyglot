@@ -224,7 +224,7 @@ type_args     = "<" , type , { "," , type } , ">" ;
 tuple_type    = "(" , type , { "," , type } , ")" ;          (* (i32, string) *)
 function_type = "(" , [ type , { "," , type } ] , ")" , "=>" , type ;
 type_list     = type , { "," , type } ;
-primitive_type = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64"
+primitive_type = "i8" | "i16" | "i32" | "i53" | "i64" | "i128" | "u8" | "u16" | "u32" | "u64"
                | "f32" | "f64" | "bool" | "char" | "string" ;   (* used by cast_expr *)
 
 
@@ -393,7 +393,7 @@ INT_LIT   = ( DEC_INT | HEX_INT | BIN_INT ) , [ INT_SUFFIX ] ;
 DEC_INT   = DIGIT , { DIGIT | "_" } ;
 HEX_INT   = "0x" , HEX_DIGIT , { HEX_DIGIT | "_" } ;
 BIN_INT   = "0b" , ( "0" | "1" ) , { "0" | "1" | "_" } ;
-INT_SUFFIX = "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" ;
+INT_SUFFIX = "i8" | "i16" | "i32" | "i53" | "i64" | "i128" | "u8" | "u16" | "u32" | "u64" ;
 
 (* Float: a "." or exponent makes it a float; optional f32/f64 suffix.         *)
 FLOAT_LIT = DIGIT , { DIGIT | "_" } ,

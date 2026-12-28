@@ -78,7 +78,63 @@ extern class List<T> {
   }
   fn removeAll(pred: (T) => bool) {
   }
+  fn __pgRemoveAt(index: i32) {
+  }
+  fn __pgInsert(index: i32, item: T) {
+  }
+  fn __pgRemoveRange(start: i32, count: i32) {
+  }
+  fn __pgDropLast() {
+  }
+  // P45 D5 (issues #111, #114): the range checks and their messages are written once, here. The natives disagree on a
+  // bad index: splice, array_splice and Python's pop count from the end, and JS and PHP clamp.
   fn removeAt(index: i32) {
+    let n = this.count
+    if index < 0 || index >= n {
+      throw Error("removeAt: index ${index} is out of range for length ${n}")
+    }
+    this.__pgRemoveAt(index)
+  }
+  fn removeLast(): T {
+    let n = this.count
+    if n == 0 {
+      throw Error("removeLast: the list is empty")
+    }
+    let last = this[n - 1]
+    this.__pgDropLast()
+    return last
+  }
+  fn insert(index: i32, item: T) {
+    let n = this.count
+    if index < 0 || index > n {
+      throw Error("insert: index ${index} is out of range for length ${n}")
+    }
+    this.__pgInsert(index, item)
+  }
+  fn removeRange(start: i32, count: i32) {
+    let n = this.count
+    if start < 0 || count < 0 || start > n - count {
+      throw Error("removeRange: ${count} item(s) from index ${start} is out of range for length ${n}")
+    }
+    this.__pgRemoveRange(start, count)
+  }
+  // The count is read first, so `xs.addAll(xs)` doubles the list.
+  fn addAll(items: List<T>) {
+    let n = items.count
+    for i in 0..n {
+      this.add(items[i])
+    }
+  }
+  // `n` slots that all hold `value`: a class instance is shared by every slot, on every target.
+  static fn filled<U>(n: i32, value: U): List<U> {
+    if n < 0 {
+      throw Error("filled: ${n} is not a valid length")
+    }
+    let out = List<U>()
+    for i in 0..n {
+      out.add(value)
+    }
+    return out
   }
 }
 // P40 B4: the Map key marker. Satisfied only by `string` and the integer scalars (sema's satisfiesBound) —
@@ -107,6 +163,27 @@ extern class Map<K: IMapKey, V> {
   fn keys(): List<K> {
   }
   fn values(): List<V> {
+  }
+}
+// P45 D7 (issue #111): the map without an order. C#'s ordered map removes in O(n); this one is a Dictionary there, and
+// removes in O(1) on every target. The targets would enumerate it in different orders, so nothing here shows one: no
+// `keys()`, no `values()`, no `for`. The keys are Map's.
+extern class HashMap<K: IMapKey, V> {
+  type {
+  }
+  constructor() {
+  }
+  let count: i32 {
+  }
+  fn get(key: K): V? {
+  }
+  fn set(key: K, value: V) {
+  }
+  fn has(key: K): bool {
+  }
+  fn remove(key: K): bool {
+  }
+  fn clear() {
   }
 }
 // P42 R6 (D14): an insertion-ordered set, written in .pg over Map<T, bool>, so it inherits Map's pinned order
@@ -275,6 +352,7 @@ extern class Math {
   }
   static fn ceil(x: f64): f64 {
   }
+  // As .NET defines them on every target: a NaN on either side gives NaN, and -0 is smaller than +0 (P45 D3).
   static fn min<T: INumber>(a: T, b: T): T {
   }
   static fn max<T: INumber>(a: T, b: T): T {
@@ -292,10 +370,63 @@ extern class Math {
   }
   // round-to-nearest, type-preserving (f32 in -> f32 out, f64 -> f64). Generic covers both float widths, so
   // no overload is needed. C# `Math.Round` has only a `double` overload, so the result is cast back to `$T`
-  // (the inferred return type: `float`/`double`); JS `Math.round` and Python `round` take a number directly.
-  // Halfway cases are NOT bit-reproducible cross-target (C#/Python round-half-to-even, JS rounds half up) —
-  // §3.D covers only + - * / sqrt — so callers relying on exact parity must avoid exact-.5 inputs.
+  // (the inferred return type: `float`/`double`). Halfway cases go to the even neighbour on every target, .NET's
+  // default; TS and PHP carry shims (pinned by round_half.pg and math_round_modes.pg).
   static fn round<T: INumber>(x: T): T {
+  }
+  // Nearest, halfway cases away from zero (P45 D4). `floor(x + 0.5)` is wrong for 0.49999999999999994 and above 2^52,
+  // so the fraction is compared instead. A value of 2^52 or more has none.
+  static fn roundHalfAwayFromZero(x: f64): f64 {
+    if Math.isNaN(x) || x == 0.0 || x >= 4503599627370496.0 || x <= -4503599627370496.0 {
+      return x
+    }
+    let a = if x < 0.0 { -x } else { x }
+    let t = Math.floor(a)
+    let m = if a - t >= 0.5 { t + 1.0 } else { t }
+    return if x < 0.0 { -m } else { m }
+  }
+  // The exact product of two i64 values, which never overflows (P45 D13).
+  static fn bigMul(a: i64, b: i64): i128 => (i128)a * (i128)b
+  // The sign of a * b - c * d, exactly, although each product may need 128 bits (P45 D10). |a| / |d| is compared with
+  // |c| / |b| as continued fractions: only `/` and `%`, so no intermediate is larger than an operand.
+  static fn compareProducts(a: i64, b: i64, c: i64, d: i64): i32 {
+    let min = -9223372036854775807i64
+    if a < min || b < min || c < min || d < min {
+      throw Error("compareProducts: the smallest i64 is out of range")
+    }
+    let left = Math.sign(a) * Math.sign(b)
+    let right = Math.sign(c) * Math.sign(d)
+    if left != right {
+      return if left > right { 1 } else { -1 }
+    }
+    if left == 0i64 {
+      return 0
+    }
+    var n1 = Math.abs(a)
+    var d1 = Math.abs(d)
+    var n2 = Math.abs(c)
+    var d2 = Math.abs(b)
+    var s = if left > 0i64 { 1 } else { -1 }
+    while true {
+      let q1 = n1 / d1
+      let q2 = n2 / d2
+      if q1 != q2 {
+        return if q1 > q2 { s } else { 0 - s }
+      }
+      let r1 = n1 % d1
+      let r2 = n2 % d2
+      if r1 == 0i64 || r2 == 0i64 {
+        if r1 == r2 {
+          return 0
+        }
+        return if r2 == 0i64 { s } else { 0 - s }
+      }
+      n1 = d1
+      d1 = r1
+      n2 = d2
+      d2 = r2
+      s = 0 - s
+    }
   }
 }
 )PG";
@@ -1654,6 +1785,23 @@ extern class i53 {
     return (i53)v
   }
 }
+// P45 D13: checked like i53, ±(2^127−1). Its text is decimal only.
+extern class i128 {
+  static fn __pgParse(s: string): i128 {
+  }
+  static fn parse(s: string): i128 {
+    if !__pgText.isInt(s, "170141183460469231731687303715884105727", "170141183460469231731687303715884105727") {
+      throw Error("i128.parse: '${s}' is not a valid i128")
+    }
+    return i128.__pgParse(s)
+  }
+  static fn tryParse(s: string): i128? {
+    if !__pgText.isInt(s, "170141183460469231731687303715884105727", "170141183460469231731687303715884105727") {
+      return null
+    }
+    return i128.__pgParse(s)
+  }
+}
 extern class u8 {
   static fn __pgParse(s: string): u8 {
   }
@@ -1894,6 +2042,14 @@ extension fn @R@.lastOrNull(pred: (T) => bool): T? {
   return null
 }
 // Named apart from the `count` property (E7: `xs.count(pred)` would be a call of the property).
+extension fn @R@.indexWhere(pred: (T) => bool): i32 {
+  for i in 0..this.count {
+    if pred(this[i]) {
+      return i
+    }
+  }
+  return -1
+}
 extension fn @R@.countWhere(pred: (T) => bool): i32 {
   var n = 0
   for x in this {
@@ -2042,6 +2198,14 @@ extension fn @R@.contains(item: @E@): bool {
   }
   return false
 }
+extension fn @R@.indexOf(item: @E@): i32 {
+  for i in 0..this.count {
+    if this[i] == item {
+      return i
+    }
+  }
+  return -1
+}
 )PG";
 
 // The std.sequences source: each operation above, once per receiver (and per element type for the specializations).
@@ -2057,7 +2221,7 @@ const char* stdSequencesSource() {
         };
         std::string s = "import \"std.collections\"\nimport { Math } from \"std.math\"\n";
         for (const char* recv : {"List<T>", "T[]"}) s += fill(STD_SEQUENCES_GENERIC, recv, "", "");
-        const char* numeric[] = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64"};
+        const char* numeric[] = {"i8", "i16", "i32", "i53", "i128", "i64", "u8", "u16", "u32", "u64", "f32", "f64"};
         for (const char* e : numeric) {
             const std::string elem = e;
             const std::string nan = elem[0] == 'f' ? STD_SEQUENCES_NAN_TEST : "";
@@ -2074,6 +2238,327 @@ const char* stdSequencesSource() {
     return src.c_str();
 }
 
+// std.money — integer minor units with an explicit rounding mode (P45 D8, issue #74 F1). Plain .pg and exact on every
+// target: no intermediate leaves the i64 range, so C# and TS never wrap and PHP never falls back to a float. A result
+// that does not fit throws. Checked against unbounded integers in docs/prd/issue-112-111-74-batch/spikes/stress.py.
+const char* STD_MONEY = R"PG(
+import { List } from "std.collections"
+import "std.sequences"
+import "std.strings"
+
+// (The helpers start with one underscore: Python renames `__name` inside a class body, and Fixed's methods call them.)
+enum Rounding { HalfEven, HalfAwayFromZero, TowardZero, AwayFromZero }
+
+fn _pg_magnitude(x: i64, what: string): i64 {
+  if x >= 0i64 {
+    return x
+  }
+  let m = 0i64 - x
+  if m <= 0i64 || x < -9223372036854775807i64 {
+    throw Error("${what}: the smallest i64 is out of range")
+  }
+  return m
+}
+
+// (floor(a * n / d), a * n mod d) for a, n >= 0 and d > 0.
+fn _pg_mulDiv(a: i64, n: i64, d: i64, what: string): (i64, i64) {
+  let max = 9223372036854775807i64
+  if n == 0i64 || a <= max / n {
+    let p = a * n
+    return (p / d, p % d)
+  }
+  // Double-and-add over the bits of n, keeping q * d + r equal to a * (the bits of n read so far).
+  let qa = a / d
+  let ra = a % d
+  var q = 0i64
+  var r = 0i64
+  var bit = 4611686018427387904i64
+  while bit > 0i64 {
+    var carry = 0i64
+    if r >= d - r {
+      r = r - (d - r)
+      carry = 1i64
+    } else {
+      r = r + r
+    }
+    if q > (max - carry) / 2i64 {
+      throw Error("${what}: the result is out of range")
+    }
+    q = q + q + carry
+    if (n / bit) % 2i64 == 1i64 {
+      carry = 0i64
+      if ra > 0i64 && r >= d - ra {
+        r = r - (d - ra)
+        carry = 1i64
+      } else {
+        r = r + ra
+      }
+      if q > max - qa - carry {
+        throw Error("${what}: the result is out of range")
+      }
+      q = q + qa + carry
+    }
+    bit = bit / 2i64
+  }
+  return (q, r)
+}
+
+fn _pg_roundedQuotient(a: i64, num: i64, den: i64, mode: Rounding, what: string): i64 {
+  if den == 0i64 {
+    throw Error("${what}: division by zero")
+  }
+  let d = _pg_magnitude(den, what)
+  let (q, r) = _pg_mulDiv(_pg_magnitude(a, what), _pg_magnitude(num, what), d, what)
+  var up = false
+  if r != 0i64 {
+    let rest = d - r
+    up = match mode {
+      Rounding.TowardZero => false,
+      Rounding.AwayFromZero => true,
+      Rounding.HalfAwayFromZero => r >= rest,
+      Rounding.HalfEven => r > rest || (r == rest && q % 2i64 == 1i64)
+    }
+  }
+  if up && q == 9223372036854775807i64 {
+    throw Error("${what}: the result is out of range")
+  }
+  let m = if up { q + 1i64 } else { q }
+  let negative = ((a < 0i64) != (num < 0i64)) != (den < 0i64)
+  return if negative { 0i64 - m } else { m }
+}
+
+fn divRound(a: i64, b: i64, mode: Rounding): i64 => _pg_roundedQuotient(a, 1i64, b, mode, "divRound")
+
+fn mulDivRound(a: i64, num: i64, den: i64, mode: Rounding): i64 => _pg_roundedQuotient(a, num, den, mode, "mulDivRound")
+
+// Largest remainder: the parts always sum to `total`; equal remainders favour the lower index.
+fn allocate(total: i64, weights: List<i64>): List<i64> {
+  var sum = 0i64
+  for w in weights {
+    if w < 0i64 {
+      throw Error("allocate: a weight is negative")
+    }
+    if sum > 9223372036854775807i64 - w {
+      throw Error("allocate: the sum of the weights is out of range")
+    }
+    sum = sum + w
+  }
+  if sum == 0i64 {
+    throw Error("allocate: the weights sum to zero")
+  }
+  let t = _pg_magnitude(total, "allocate")
+  let parts = List<i64>()
+  let rests = List<i64>()
+  let order = List<i32>()
+  var left = t
+  for i in 0..weights.count {
+    let (q, r) = _pg_mulDiv(t, weights[i], sum, "allocate")
+    parts.add(q)
+    rests.add(r)
+    order.add(i)
+    left = left - q
+  }
+  let ranked = order.sortWith((x, y) => if rests[x] > rests[y] { -1 } else { if rests[x] < rests[y] { 1 } else { 0 } })
+  var k = 0
+  while left > 0i64 {
+    parts[ranked[k]] = parts[ranked[k]] + 1i64
+    left = left - 1i64
+    k = k + 1
+  }
+  if total < 0i64 {
+    for i in 0..parts.count {
+      parts[i] = 0i64 - parts[i]
+    }
+  }
+  return parts
+}
+
+fn _pg_checkScale(scale: i32, what: string) {
+  if scale < 0 || scale > 18 {
+    throw Error("${what}: a scale must be between 0 and 18")
+  }
+}
+
+fn _pg_power10(n: i32, what: string): i64 {
+  if n > 18 {
+    throw Error("${what}: the scales are more than 18 digits apart")
+  }
+  var p = 1i64
+  for i in 0..n {
+    p = p * 10i64
+  }
+  return p
+}
+
+fn _pg_sameScale(a: i32, b: i32, what: string) {
+  if a != b {
+    throw Error("${what}: the scales differ (${a} and ${b}); rescale one first")
+  }
+}
+
+// a + b, checked before it is computed.
+fn _pg_checkedSum(a: i64, b: i64, what: string): i64 {
+  let max = 9223372036854775807i64
+  if (b > 0i64 && a > max - b) || (b < 0i64 && a < 0i64 - max - b) {
+    throw Error("${what}: the result is out of range")
+  }
+  return a + b
+}
+
+// An exact decimal: `units` * 10^-scale, so Fixed(1999, 2) is 19.99. The scale is chosen at run time (0, 2 or 3
+// decimals per currency). Nothing rounds unless a Rounding is passed, and a result that does not fit is an Error.
+// `==` compares units and scale: 1.0 and 1.00 differ until one is rescaled.
+// A class, not a record: its constructor refuses a scale that the operations could not work with.
+class Fixed {
+  let units: i64
+  let scale: i32
+
+  constructor(units: i64, scale: i32) {
+    _pg_checkScale(scale, "Fixed")
+    this.units = units
+    this.scale = scale
+  }
+
+  operator fn eq(other: Fixed): bool => this.units == other.units && this.scale == other.scale
+  operator fn hash(): i32 => (i32)(this.units % 1000003i64) * 31 + this.scale
+
+  // `[+-]digits[.digits]`, with at most `digits` decimals. Anything else is an Error, never a rounding.
+  static fn parse(text: string, digits: i32): Fixed {
+    _pg_checkScale(digits, "Fixed.parse")
+    let n = text.len()
+    let negative = n > 0 && text.codePointAt(0) == 45
+    var i = if negative || (n > 0 && text.codePointAt(0) == 43) { 1 } else { 0 }
+    var total = 0i64
+    var whole = 0
+    var fraction = 0
+    var point = false
+    while i < n {
+      let c = text.codePointAt(i)
+      if c == 46 && !point && whole > 0 {
+        point = true
+      } else {
+        if c < 48 || c > 57 {
+          throw Error("Fixed.parse: '${text}' is not a decimal number")
+        }
+        if total > (9223372036854775807i64 - (i64)(c - 48)) / 10i64 {
+          throw Error("Fixed.parse: '${text}' is out of range")
+        }
+        total = total * 10i64 + (i64)(c - 48)
+        if point {
+          fraction = fraction + 1
+        } else {
+          whole = whole + 1
+        }
+      }
+      i = i + 1
+    }
+    if whole == 0 || (point && fraction == 0) {
+      throw Error("Fixed.parse: '${text}' is not a decimal number")
+    }
+    if fraction > digits {
+      throw Error("Fixed.parse: '${text}' has more than ${digits} decimals")
+    }
+    let sized = _pg_roundedQuotient(total, _pg_power10(digits - fraction, "Fixed.parse"), 1i64, Rounding.TowardZero, "Fixed.parse")
+    return Fixed(if negative { 0i64 - sized } else { sized }, digits)
+  }
+
+  // The same value with another number of decimals.
+  fn rescale(digits: i32, mode: Rounding): Fixed {
+    _pg_checkScale(digits, "rescale")
+    if digits >= this.scale {
+      return Fixed(_pg_roundedQuotient(this.units, _pg_power10(digits - this.scale, "rescale"), 1i64, mode, "rescale"), digits)
+    }
+    return Fixed(_pg_roundedQuotient(this.units, 1i64, _pg_power10(this.scale - digits, "rescale"), mode, "rescale"), digits)
+  }
+
+  fn plus(other: Fixed): Fixed {
+    _pg_sameScale(this.scale, other.scale, "plus")
+    return Fixed(_pg_checkedSum(this.units, other.units, "plus"), this.scale)
+  }
+
+  fn minus(other: Fixed): Fixed {
+    _pg_sameScale(this.scale, other.scale, "minus")
+    _pg_magnitude(other.units, "minus")
+    return Fixed(_pg_checkedSum(this.units, 0i64 - other.units, "minus"), this.scale)
+  }
+
+  fn negated(): Fixed {
+    _pg_magnitude(this.units, "negated")
+    return Fixed(0i64 - this.units, this.scale)
+  }
+
+  // this * other with `digits` decimals, rounded once.
+  fn times(other: Fixed, digits: i32, mode: Rounding): Fixed {
+    _pg_checkScale(digits, "times")
+    let drop = this.scale + other.scale - digits
+    if drop >= 0 {
+      return Fixed(_pg_roundedQuotient(this.units, other.units, _pg_power10(drop, "times"), mode, "times"), digits)
+    }
+    let exact = _pg_roundedQuotient(this.units, other.units, 1i64, mode, "times")
+    return Fixed(_pg_roundedQuotient(exact, _pg_power10(0 - drop, "times"), 1i64, mode, "times"), digits)
+  }
+
+  // this / other with `digits` decimals, rounded once.
+  fn div(other: Fixed, digits: i32, mode: Rounding): Fixed {
+    _pg_checkScale(digits, "div")
+    let shift = digits + other.scale - this.scale
+    if shift >= 0 {
+      return Fixed(_pg_roundedQuotient(this.units, _pg_power10(shift, "div"), other.units, mode, "div"), digits)
+    }
+    let p = _pg_power10(0 - shift, "div")
+    let b = _pg_magnitude(other.units, "div")
+    let max = 9223372036854775807i64
+    if b <= max / p {
+      return Fixed(_pg_roundedQuotient(this.units, 1i64, other.units * p, mode, "div"), digits)
+    }
+    // The divisor is beyond the i64 range, so the quotient lies between -1 and 1 and only its rounding is left:
+    // compare |units| with half of |divisor|. (p is even here: at p = 1 the divisor fits.)
+    if this.units == 0i64 {
+      return Fixed(0i64, digits)
+    }
+    let half = p / 2i64
+    let a = _pg_magnitude(this.units, "div")
+    let fits = b <= max / half
+    let above = fits && a > b * half
+    let tie = fits && a == b * half
+    let up = match mode {
+      Rounding.TowardZero => false,
+      Rounding.AwayFromZero => true,
+      Rounding.HalfAwayFromZero => above || tie,
+      Rounding.HalfEven => above
+    }
+    let sign = if (this.units < 0i64) != (other.units < 0i64) { -1i64 } else { 1i64 }
+    return Fixed(if up { sign } else { 0i64 }, digits)
+  }
+
+  fn compareTo(other: Fixed): i32 {
+    _pg_sameScale(this.scale, other.scale, "compareTo")
+    return if this.units < other.units { -1 } else { if this.units > other.units { 1 } else { 0 } }
+  }
+
+  // Shares in proportion to the weights, which always sum to this value.
+  fn split(weights: List<i64>): List<Fixed> {
+    let shares = List<Fixed>()
+    for u in allocate(this.units, weights) {
+      shares.add(Fixed(u, this.scale))
+    }
+    return shares
+  }
+
+  // `-12.30`: always `scale` decimals, never an exponent, a group separator or a culture.
+  fn toText(): string {
+    var digits = "${_pg_magnitude(this.units, "toText")}"
+    while digits.len() <= this.scale {
+      digits = "0" + digits
+    }
+    let sign = if this.units < 0i64 { "-" } else { "" }
+    let cut = digits.len() - this.scale
+    let whole = sign + digits.substring(0, cut)
+    return if this.scale == 0 { whole } else { whole + "." + digits.substring(cut, digits.len()) }
+  }
+}
+)PG";
+
 // The first-party std module registry: module path -> embedded .pg source. Adding a std module is data,
 // not control flow. No filesystem resolver yet (the source is compiled into the binary); user-module
 // resolution across files is future work.
@@ -2085,6 +2570,7 @@ const StdModule STD_MODULES[] = {
     {"std.io", STD_IO},
     {"std.math", STD_MATH},
     {"std.meta", STD_META},
+    {"std.money", STD_MONEY},
     {"std.sequences", stdSequencesSource()},
     {"std.strings", STD_STRINGS},
 };
@@ -2390,7 +2876,7 @@ private:
     }
 
     static bool builtinType(const std::string& n) {
-        static const std::set<std::string> b = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+        static const std::set<std::string> b = {"i8", "i16", "i32", "i53", "i128", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
                                                 "bool", "string", "char", "unit"};
         return b.count(n) != 0;
     }
@@ -2799,7 +3285,7 @@ void mergeUnshadowed(CompilationUnit& unit, CompilationUnit& staging) {
     for (const auto& d : staging.interfaces) known.insert(d.name);
     for (const auto& d : staging.enums)      known.insert(d.name);
     for (const auto& d : staging.unions)     known.insert(d.name);
-    static const std::set<std::string> builtin = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+    static const std::set<std::string> builtin = {"i8", "i16", "i32", "i53", "i128", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
                                                   "bool", "string", "char", "unit"};
     auto concrete = [&](auto& self, const TypeRef& t) -> bool {
         for (const auto& a : t.args) {
@@ -3103,7 +3589,7 @@ private:
     int file_ = 0;                                          // the user module being walked
 
     static bool builtin(const std::string& n) {
-        static const std::set<std::string> b = {"i8", "i16", "i32", "i53", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+        static const std::set<std::string> b = {"i8", "i16", "i32", "i53", "i128", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
                                                 "bool", "string", "char", "unit"};
         return b.count(n) != 0;
     }

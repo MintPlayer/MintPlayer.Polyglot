@@ -1,0 +1,31 @@
+// #111 item 5: Math.min / Math.max follow .NET (and IEEE 754-2019 minimum/maximum) on every target: a NaN on either
+// side gives NaN, and -0 is smaller than +0. All four targets used to disagree. A zero's sign is read through 1 / x.
+import { Math } from "std.math"
+
+fn main() {
+  let zero = 0.0
+  let minus = -zero
+  let nan = zero / zero
+
+  print(Math.min(nan, 1.0))
+  print(Math.min(1.0, nan))
+  print(Math.max(nan, 1.0))
+  print(Math.max(1.0, nan))
+
+  print(1.0 / Math.min(zero, minus))
+  print(1.0 / Math.min(minus, zero))
+  print(1.0 / Math.max(zero, minus))
+  print(1.0 / Math.max(minus, zero))
+
+  print(Math.min(1.5, -2.5))
+  print(Math.max(1.5, -2.5))
+  print(Math.min(1.0 / zero, 3.0))
+  print(Math.max(-1.0 / zero, 3.0))
+
+  // The integer widths keep their type (bigint on TS).
+  print(Math.min(3, -4))
+  print(Math.max(3, -4))
+  print(Math.min(9007199254740993i64, 9007199254740992i64))
+  print(Math.max(9007199254740993i64, 9007199254740992i64))
+  print(Math.max(7i53, 9i53))
+}

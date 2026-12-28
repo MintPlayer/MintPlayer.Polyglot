@@ -147,7 +147,7 @@ void run_p40_strings() {
             EmitResult rphp = compileStd(rest, findTarget("php"));
             const std::string phpStr = moduleCode(rphp, "__polyglot_std_strings");
             check(rphp.ok && has(phpStr, "function __pg_chr8($c)") && has(phpStr, "__pg_chr8($cp)") &&
-                      has(phpStr, "strcmp($a, $b)") && !has(allCode(rphp), "<=>") &&
+                      has(phpStr, "strcmp($a, $b)") && !has(phpStr, "<=>") && !has(rphp.code, "<=>") && // (std.math has integer ones)
                       has(phpStr, "__pg_u16_split($self_, $separator)") && has(phpStr, "explode($sep, $s)"),
                   "P40 s8: PHP fromCodePoint via the UTF-8 encoder helper (requires), compareOrdinal via strcmp (never <=>); "
                   "split is explode unless a lone surrogate needs the UTF-16 view (review B2)");
@@ -388,8 +388,8 @@ void run_p40_strings() {
                         "TS parenthesizes an object-literal arrow body (item 21)");
                 // 22: runtime names — Python/PHP escape, TS refuses an unqualifiable global, TS qualifies TypeError.
                 // (r5: Python no longer escapes it — the output calls `builtins.max`, so the user name stays as written.)
-                emitsR4("import \"std.math\"\nfn max(a: i32, b: i32): i32 => a\nfn g(): i32 => max(1, 2) + Math.max(3, 4)\n", "python",
-                        {"def max(", "max(1, 2)", "builtins.max(3, 4)", "import builtins"}, {"max_"},
+                emitsR4("import \"std.math\"\nfn round(a: f64): f64 => a\nfn g(): f64 => round(1.5) + Math.round(2.5)\n", "python",
+                        {"def round(", "round(1.5)", "_pg_rnd(builtins.round, 2.5)", "import builtins"}, {"round_"},
                         "Python keeps a user fn named like a builtin and calls the builtin qualified (item 22, r5)");
                 emitsR4("class Directory {\n  let n: i32 = 1\n}\nfn g(): i32 => Directory().n\n", "php",
                         {"class Directory_", "new Directory_("}, {}, "PHP escapes a class named like a builtin class (item 22)");

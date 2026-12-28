@@ -1,0 +1,48 @@
+// #112: an explicit (f32) cast rounds to single precision on every target. C# always did; TS, Python and PHP
+// dropped the cast, so the same source held different numbers per target.
+
+class Cell {
+  var v: f32
+  constructor(v: f32) {
+    this.v = v
+  }
+}
+
+const THIRD: f32 = (f32)(1.0 / 3.0)
+
+fn quotient(a: f32, b: f32): f32 => (f32)(a / b)
+
+fn main() {
+  let x = 1.0 / 3.0
+  print((f32)x)
+  print((f64)(f32)x)
+  print(THIRD)
+  print(Cell((f32)(2.0 / 3.0)).v)
+
+  // Beyond single precision: an infinity, as f32.parse gives. Below it: a zero that keeps its sign.
+  let big = 1e39
+  print((f32)big)
+  print((f32)(0.0 - big))
+  let tiny = -1e-60
+  print(1.0 / (f64)(f32)tiny)
+  print((f32)(big * 1e300 * 0.0))
+
+  // An f32 source is not a no-op: f32 arithmetic is relaxed to double, and the cast is where it rounds.
+  print(quotient((f32)1.0, (f32)3.0))
+
+  // Integer sources.
+  let i = 16777217
+  print((f32)i)
+  let u: u32 = 4294967295u32
+  print((f32)u)
+  let safe: i53 = 9007199254740991i53
+  print((f32)safe)
+
+  // i64 and u64 must round ONCE. Through a double, both of these land on a tie and round the wrong way.
+  let l = 9007199791611905i64
+  print((f32)l)
+  print((f32)(0i64 - l))
+  let ul: u64 = 9223372586610589697u64
+  print((f32)ul)
+  print((f32)(i64)i)
+}

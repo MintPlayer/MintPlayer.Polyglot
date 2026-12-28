@@ -38,8 +38,11 @@ Same postfix `: T` types as TS; the keyword is `fn` and expression bodies use `=
 | `i8 i16 i32 u8 u16 u32` | `number`, **masked at op boundaries** (`\| 0`, `>>> 0`, `Math.imul`) so it wraps like real fixed-width ints |
 | `i64 u64` (`42i64`) | **`bigint`** — full 64-bit integers, no 2^53 precision loss |
 | `i53` | a plain `number`, **checked** to ±(2⁵³−1): a result outside throws instead of losing precision (C# `long`) |
+| `i128` | a `bigint`, **checked** to ±(2¹²⁷−1), for exact products of two `i64` values (`Math.bigMul`) |
 | `f32` / `f64` (`2.0f` / `3.14`) | `number` |
 | default int literal | `i32`; default float literal is `f64` |
+
+A list or array index outside `0..count` **throws**, for reads and writes: no `undefined`, no hole, no growing by assignment.
 
 Pick `i53` for counts, offsets and handles that fit in a safe integer: it stays a `number` (no `bigint`
 arithmetic), and an overflow throws on every target rather than rounding. It refuses the bitwise operators and

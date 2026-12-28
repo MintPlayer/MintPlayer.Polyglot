@@ -1,0 +1,23 @@
+// #113: a compound store through a user operator checks the index too. (PHP refuses arithmetic operators.)
+import { List } from "std.collections"
+
+record Vec(x: i32, y: i32) {
+  operator fn plus(other: Vec): Vec => Vec(this.x + other.x, this.y + other.y)
+}
+
+fn bump(vs: List<Vec>, i: i32) {
+  try {
+    vs[i] += Vec(1, 1)
+    print("${vs[i].x} ${vs[i].y}")
+  } catch (e: Error) {
+    print(e.message)
+  }
+}
+
+fn main() {
+  let vs: List<Vec> = [Vec(1, 2), Vec(3, 4)]
+  bump(vs, 1)
+  bump(vs, -1)
+  bump(vs, 2)
+  print("${vs.count} ${vs[0].x} ${vs[1].x}")
+}

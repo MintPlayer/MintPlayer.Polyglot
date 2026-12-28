@@ -1,0 +1,50 @@
+19.99
+4.20
+4.1979
+4.197900
+20.00
+-0.01
+-19.99
+0.12 -0.12
+0.13 -0.13
+0.12 -0.12
+0.13 -0.13
+0.12500
+7
+0.050
+-0.05
+3.33
+-3.3333
+0.12
+33.34 33.33 33.33 
+1
+-1
+true
+false
+true
+92233720368547758.07
+true
+false
+0.450000
+0 0 -1 0
+0 1 -1 0
+0 0 0 0
+1 1 -1 0
+Fixed: a scale must be between 0 and 18
+Fixed: a scale must be between 0 and 18
+Fixed.parse: '1.234' has more than 2 decimals
+Fixed.parse: '1,5' is not a decimal number
+Fixed.parse: '' is not a decimal number
+Fixed.parse: '-' is not a decimal number
+Fixed.parse: '1.' is not a decimal number
+Fixed.parse: '.5' is not a decimal number
+Fixed.parse: '99999999999999999999' is out of range
+Fixed.parse: a scale must be between 0 and 18
+plus: the scales differ (2 and 3); rescale one first
+compareTo: the scales differ (2 and 3); rescale one first
+div: division by zero
+minus: the result is out of range
+times: the scales are more than 18 digits apart
+toText: the smallest i64 is out of range
+plus: the result is out of range
+rescale: the result is out of range

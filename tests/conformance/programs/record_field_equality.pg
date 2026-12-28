@@ -1,0 +1,80 @@
+// #120: a record compares its fields with each field type's own `==`: a class with an `operator fn eq` by that, a nested
+// record structurally, a plain class by reference. A nullable field first compares null.
+import "std.strings"
+
+class Amount {
+  let cents: i32
+  constructor(cents: i32) { this.cents = cents }
+  operator fn eq(other: Amount): bool => this.cents == other.cents
+  operator fn hash(): i32 => this.cents
+}
+
+class Plain {
+  let n: i32
+  constructor(n: i32) { this.n = n }
+}
+
+record Point(x: i32, y: i32)
+record Loose(text: string) {
+  operator fn eq(other: Loose): bool => this.text.len() == other.text.len()
+  operator fn hash(): i32 => this.text.len()
+}
+
+record WithAmount(a: Amount)
+record MaybeAmount(a: Amount?)
+record WithPoint(p: Point)
+record MaybePoint(p: Point?)
+record WithLoose(l: Loose)
+record MaybeLoose(l: Loose?)
+record WithPlain(p: Plain)
+record WithOption(o: Option<i32>)
+
+fn amounts(a: Amount?, b: Amount?): bool => a == b
+fn points(a: Point?, b: Point?): bool => a == b
+fn pointsDiffer(a: Point?, b: Point?): bool => a != b
+fn looses(a: Loose?, b: Loose?): bool => a == b
+
+fn main() {
+  print(WithAmount(Amount(5)) == WithAmount(Amount(5)))
+  print(WithAmount(Amount(5)) == WithAmount(Amount(6)))
+  print(WithAmount(Amount(5)) != WithAmount(Amount(5)))
+  print(MaybeAmount(Amount(5)) == MaybeAmount(Amount(5)))
+  print(MaybeAmount(Amount(5)) == MaybeAmount(Amount(6)))
+  print(MaybeAmount(Amount(5)) == MaybeAmount(null))
+  print(MaybeAmount(null) == MaybeAmount(Amount(5)))
+  print(MaybeAmount(null) == MaybeAmount(null))
+
+  print(WithPoint(Point(1, 2)) == WithPoint(Point(1, 2)))
+  print(MaybePoint(Point(1, 2)) == MaybePoint(Point(1, 2)))
+  print(MaybePoint(Point(1, 2)) == MaybePoint(Point(1, 3)))
+  print(MaybePoint(null) == MaybePoint(Point(1, 2)))
+  print(MaybePoint(Point(1, 2)) == MaybePoint(null))
+  print(MaybePoint(null) == MaybePoint(null))
+
+  print(WithLoose(Loose("ab")) == WithLoose(Loose("cd")))
+  print(WithLoose(Loose("ab")) == WithLoose(Loose("cde")))
+  print(MaybeLoose(Loose("ab")) == MaybeLoose(Loose("cd")))
+  print(MaybeLoose(null) == MaybeLoose(Loose("cd")))
+
+  let p = Plain(1)
+  print(WithPlain(p) == WithPlain(p))
+  print(WithPlain(p) == WithPlain(Plain(1)))
+  print(WithOption(Some(1)) == WithOption(Some(1)))
+  print(WithOption(Some(1)) == WithOption(None))
+
+  // The same comparisons on two nullable values.
+  print(amounts(Amount(5), Amount(5)))
+  print(amounts(Amount(5), null))
+  print(amounts(null, Amount(5)))
+  print(amounts(null, null))
+  print(points(Point(1, 2), Point(1, 2)))
+  print(points(Point(1, 2), null))
+  print(points(null, Point(1, 2)))
+  print(points(null, null))
+  print(pointsDiffer(null, Point(1, 2)))
+  print(pointsDiffer(null, null))
+  print(looses(Loose("ab"), Loose("cd")))
+  print(looses(null, Loose("cd")))
+  print(looses(Loose("ab"), null))
+  print(looses(null, null))
+}

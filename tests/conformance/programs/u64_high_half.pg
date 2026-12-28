@@ -1,0 +1,35 @@
+// #119: a u64 at or above 2^63. PHP holds its bit pattern in a negative int, so a literal must not become a float, `>>`
+// must shift in zeros, and a cast to a float must give the unsigned value. The decimal text and the ordering of such a
+// value on PHP are a published caveat (SPEC 9), so this prints hex.
+
+fn main() {
+  let a: u64 = 9223372586610589697u64
+  let b: u64 = u64.parseHex("8000008000000001")
+  print(a == b)
+  print(a & 255u64)
+  print(b & 255u64)
+  print(a >> 1)
+  print(b >> 1)
+  print((f64)a)
+  print((f64)b)
+  print((f32)b)
+  print(a.toHex())
+
+  let half: u64 = 9223372036854775808u64
+  let max: u64 = 18446744073709551615u64
+  let hex: u64 = 0xFFFFFFFFFFFFFFFFu64
+  print(half.toHex())
+  print(max.toHex())
+  print(max == hex)
+  print(half >> 63)
+  print(max >> 64 == max)
+  print((f64)max)
+  print((f64)half)
+
+  var c = max
+  c >>= 60
+  print(c)
+  let small: u64 = 1024u64
+  print(small >> 3)
+  print((f64)small)
+}

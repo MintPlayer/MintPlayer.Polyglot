@@ -1,0 +1,86 @@
+// #74 F1: std.money's Fixed, an exact decimal with its scale chosen at run time. Every rounding is asked for by name.
+import { List } from "std.collections"
+import { Fixed, Rounding } from "std.money"
+
+record Line(name: string, total: Fixed)
+
+fn attempt(f: () => string) {
+  try {
+    print(f())
+  } catch (e: Error) {
+    print(e.message)
+  }
+}
+
+fn main() {
+  let price = Fixed.parse("19.99", 2)
+  let rate = Fixed.parse("0.21", 2)
+  print(price.toText())
+  print(price.times(rate, 2, Rounding.HalfEven).toText())
+  print(price.times(rate, 4, Rounding.HalfEven).toText())
+  print(price.times(rate, 6, Rounding.HalfEven).toText())
+  print(price.plus(Fixed.parse("0.01", 2)).toText())
+  print(price.minus(Fixed.parse("20", 2)).toText())
+  print(price.negated().toText())
+
+  // Half a cent, both ways, and below zero.
+  let half = Fixed.parse("0.125", 3)
+  for mode in [Rounding.HalfEven, Rounding.HalfAwayFromZero, Rounding.TowardZero, Rounding.AwayFromZero] {
+    print("${half.rescale(2, mode).toText()} ${half.negated().rescale(2, mode).toText()}")
+  }
+  print(half.rescale(5, Rounding.TowardZero).toText())
+  print(Fixed.parse("7", 0).toText())
+  print(Fixed.parse("+0.05", 3).toText())
+  print(Fixed.parse("-0.05", 2).toText())
+
+  print(Fixed.parse("10", 2).div(Fixed.parse("3", 0), 2, Rounding.HalfEven).toText())
+  print(Fixed.parse("-10", 2).div(Fixed.parse("3", 0), 4, Rounding.HalfEven).toText())
+  print(Fixed.parse("1", 4).div(Fixed.parse("8", 0), 2, Rounding.HalfEven).toText())
+
+  var parts = ""
+  for p in Fixed.parse("100.00", 2).split([1i64, 1i64, 1i64]) {
+    parts = parts + p.toText() + " "
+  }
+  print(parts)
+
+  print(price.compareTo(rate))
+  print(rate.compareTo(price))
+  print(price == Fixed.parse("19.99", 2))
+  print(Fixed.parse("1.0", 1) == Fixed.parse("1.00", 2))
+  print(Fixed.parse("1.0", 1).rescale(2, Rounding.TowardZero) == Fixed.parse("1.00", 2))
+  print(Fixed.parse("92233720368547758.07", 2).toText())
+
+  print(Line("a", Fixed.parse("1.50", 2)) == Line("a", Fixed(150i64, 2)))
+  print(Line("a", Fixed.parse("1.50", 2)) == Line("a", Fixed(150i64, 1)))
+
+  // A divisor that leaves the i64 range once the scales are lined up: the quotient is below 1, not out of range.
+  let big = Fixed.parse("9000000000000.000000", 6)
+  let bigger = Fixed.parse("20000000000000", 0)
+  print(big.div(bigger, 6, Rounding.HalfEven).toText())
+  for mode in [Rounding.HalfEven, Rounding.HalfAwayFromZero, Rounding.TowardZero, Rounding.AwayFromZero] {
+    let under = big.div(bigger, 0, mode).toText()
+    let tie = big.div(Fixed.parse("18000000000000", 0), 0, mode).toText()
+    let above = big.negated().div(Fixed.parse("10000000000000", 0), 0, mode).toText()
+    let zero = Fixed(0i64, 6).div(bigger, 0, mode).toText()
+    print("${under} ${tie} ${above} ${zero}")
+  }
+
+  attempt(() => Fixed(1999i64, -1).toText())
+  attempt(() => Fixed(1999i64, 25).toText())
+  attempt(() => Fixed.parse("1.234", 2).toText())
+  attempt(() => Fixed.parse("1,5", 2).toText())
+  attempt(() => Fixed.parse("", 2).toText())
+  attempt(() => Fixed.parse("-", 2).toText())
+  attempt(() => Fixed.parse("1.", 2).toText())
+  attempt(() => Fixed.parse(".5", 2).toText())
+  attempt(() => Fixed.parse("99999999999999999999", 2).toText())
+  attempt(() => Fixed.parse("1", 19).toText())
+  attempt(() => price.plus(half).toText())
+  attempt(() => "${price.compareTo(half)}")
+  attempt(() => price.div(Fixed.parse("0", 2), 2, Rounding.HalfEven).toText())
+  attempt(() => Fixed.parse("-92233720368547758.07", 2).minus(Fixed.parse("0.01", 2)).toText())
+  attempt(() => Fixed(1i64, 18).times(Fixed(1i64, 18), 2, Rounding.HalfEven).toText())
+  attempt(() => Fixed(-9223372036854775807i64 - 1i64, 2).toText())
+  attempt(() => Fixed.parse("92233720368547758.07", 2).plus(Fixed.parse("0.01", 2)).toText())
+  attempt(() => Fixed.parse("92233720368547758.07", 2).rescale(3, Rounding.TowardZero).toText())
+}

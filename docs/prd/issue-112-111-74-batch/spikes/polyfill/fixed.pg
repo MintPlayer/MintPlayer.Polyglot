@@ -1,0 +1,189 @@
+// Spike S10: std.money's Fixed, as a user module over ./money.
+import { List } from "std.collections"
+import "std.strings"
+import { Rounding, allocate, magnitude, roundedQuotient } from "./money"
+
+fn checkScale(scale: i32, what: string) {
+  if scale < 0 || scale > 18 {
+    throw Error("${what}: a scale must be between 0 and 18")
+  }
+}
+
+fn power10(n: i32, what: string): i64 {
+  if n > 18 {
+    throw Error("${what}: the scales are more than 18 digits apart")
+  }
+  var p = 1i64
+  for i in 0..n {
+    p = p * 10i64
+  }
+  return p
+}
+
+fn sameScale(a: i32, b: i32, what: string) {
+  if a != b {
+    throw Error("${what}: the scales differ (${a} and ${b}); rescale one first")
+  }
+}
+
+// a + b, checked before it is computed.
+fn checkedSum(a: i64, b: i64, what: string): i64 {
+  let max = 9223372036854775807i64
+  if (b > 0i64 && a > max - b) || (b < 0i64 && a < 0i64 - max - b) {
+    throw Error("${what}: the result is out of range")
+  }
+  return a + b
+}
+
+// An exact decimal: `units` * 10^-scale, so Fixed(1999, 2) is 19.99. The scale is chosen at run time (0, 2 or 3
+// decimals per currency). Nothing rounds unless a Rounding is passed, and a result that does not fit is an Error.
+// `==` compares units and scale: 1.0 and 1.00 differ until one is rescaled.
+// A class, not a record: its constructor refuses a scale that the operations could not work with.
+class Fixed {
+  let units: i64
+  let scale: i32
+
+  constructor(units: i64, scale: i32) {
+    checkScale(scale, "Fixed")
+    this.units = units
+    this.scale = scale
+  }
+
+  operator fn eq(other: Fixed): bool => this.units == other.units && this.scale == other.scale
+  operator fn hash(): i32 => (i32)(this.units % 1000003i64) * 31 + this.scale
+
+  // `[+-]digits[.digits]`, with at most `digits` decimals. Anything else is an Error, never a rounding.
+  static fn parse(text: string, digits: i32): Fixed {
+    checkScale(digits, "Fixed.parse")
+    let n = text.len()
+    let negative = n > 0 && text.codePointAt(0) == 45
+    var i = if negative || (n > 0 && text.codePointAt(0) == 43) { 1 } else { 0 }
+    var total = 0i64
+    var whole = 0
+    var fraction = 0
+    var point = false
+    while i < n {
+      let c = text.codePointAt(i)
+      if c == 46 && !point && whole > 0 {
+        point = true
+      } else {
+        if c < 48 || c > 57 {
+          throw Error("Fixed.parse: '${text}' is not a decimal number")
+        }
+        if total > (9223372036854775807i64 - (i64)(c - 48)) / 10i64 {
+          throw Error("Fixed.parse: '${text}' is out of range")
+        }
+        total = total * 10i64 + (i64)(c - 48)
+        if point {
+          fraction = fraction + 1
+        } else {
+          whole = whole + 1
+        }
+      }
+      i = i + 1
+    }
+    if whole == 0 || (point && fraction == 0) {
+      throw Error("Fixed.parse: '${text}' is not a decimal number")
+    }
+    if fraction > digits {
+      throw Error("Fixed.parse: '${text}' has more than ${digits} decimals")
+    }
+    let sized = roundedQuotient(total, power10(digits - fraction, "Fixed.parse"), 1i64, Rounding.TowardZero, "Fixed.parse")
+    return Fixed(if negative { 0i64 - sized } else { sized }, digits)
+  }
+
+  // The same value with another number of decimals.
+  fn rescale(digits: i32, mode: Rounding): Fixed {
+    checkScale(digits, "rescale")
+    if digits >= this.scale {
+      return Fixed(roundedQuotient(this.units, power10(digits - this.scale, "rescale"), 1i64, mode, "rescale"), digits)
+    }
+    return Fixed(roundedQuotient(this.units, 1i64, power10(this.scale - digits, "rescale"), mode, "rescale"), digits)
+  }
+
+  fn plus(other: Fixed): Fixed {
+    sameScale(this.scale, other.scale, "plus")
+    return Fixed(checkedSum(this.units, other.units, "plus"), this.scale)
+  }
+
+  fn minus(other: Fixed): Fixed {
+    sameScale(this.scale, other.scale, "minus")
+    magnitude(other.units, "minus")
+    return Fixed(checkedSum(this.units, 0i64 - other.units, "minus"), this.scale)
+  }
+
+  fn negated(): Fixed {
+    magnitude(this.units, "negated")
+    return Fixed(0i64 - this.units, this.scale)
+  }
+
+  // this * other with `digits` decimals, rounded once.
+  fn times(other: Fixed, digits: i32, mode: Rounding): Fixed {
+    checkScale(digits, "times")
+    let drop = this.scale + other.scale - digits
+    if drop >= 0 {
+      return Fixed(roundedQuotient(this.units, other.units, power10(drop, "times"), mode, "times"), digits)
+    }
+    let exact = roundedQuotient(this.units, other.units, 1i64, mode, "times")
+    return Fixed(roundedQuotient(exact, power10(0 - drop, "times"), 1i64, mode, "times"), digits)
+  }
+
+  // this / other with `digits` decimals, rounded once.
+  fn div(other: Fixed, digits: i32, mode: Rounding): Fixed {
+    checkScale(digits, "div")
+    let shift = digits + other.scale - this.scale
+    if shift >= 0 {
+      return Fixed(roundedQuotient(this.units, power10(shift, "div"), other.units, mode, "div"), digits)
+    }
+    let p = power10(0 - shift, "div")
+    let b = magnitude(other.units, "div")
+    let max = 9223372036854775807i64
+    if b <= max / p {
+      return Fixed(roundedQuotient(this.units, 1i64, other.units * p, mode, "div"), digits)
+    }
+    // The divisor is beyond the i64 range, so the quotient lies between -1 and 1 and only its rounding is left:
+    // compare |units| with half of |divisor|. (p is even here: at p = 1 the divisor fits.)
+    if this.units == 0i64 {
+      return Fixed(0i64, digits)
+    }
+    let half = p / 2i64
+    let a = magnitude(this.units, "div")
+    let fits = b <= max / half
+    let above = fits && a > b * half
+    let tie = fits && a == b * half
+    let up = match mode {
+      Rounding.TowardZero => false,
+      Rounding.AwayFromZero => true,
+      Rounding.HalfAwayFromZero => above || tie,
+      Rounding.HalfEven => above
+    }
+    let sign = if (this.units < 0i64) != (other.units < 0i64) { -1i64 } else { 1i64 }
+    return Fixed(if up { sign } else { 0i64 }, digits)
+  }
+
+  fn compareTo(other: Fixed): i32 {
+    sameScale(this.scale, other.scale, "compareTo")
+    return if this.units < other.units { -1 } else { if this.units > other.units { 1 } else { 0 } }
+  }
+
+  // Shares in proportion to the weights, which always sum to this value.
+  fn split(weights: List<i64>): List<Fixed> {
+    let shares = List<Fixed>()
+    for u in allocate(this.units, weights) {
+      shares.add(Fixed(u, this.scale))
+    }
+    return shares
+  }
+
+  // `-12.30`: always `scale` decimals, never an exponent, a group separator or a culture.
+  fn toText(): string {
+    var digits = "${magnitude(this.units, "toText")}"
+    while digits.len() <= this.scale {
+      digits = "0" + digits
+    }
+    let sign = if this.units < 0i64 { "-" } else { "" }
+    let cut = digits.len() - this.scale
+    let whole = sign + digits.substring(0, cut)
+    return if this.scale == 0 { whole } else { whole + "." + digits.substring(cut, digits.len()) }
+  }
+}

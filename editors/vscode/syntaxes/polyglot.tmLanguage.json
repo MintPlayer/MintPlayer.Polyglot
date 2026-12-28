@@ -76,7 +76,7 @@
         {
           "comment": "Built-in scalar primitives (reserved type names in the language)",
           "name": "support.type.primitive.polyglot",
-          "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|bool|char|string|unit)\\b"
+          "match": "\\b(i8|i16|i32|i53|i64|i128|u8|u16|u32|u64|f32|f64|bool|char|string|unit)\\b"
         },
         {
           "comment": "Capitalized identifier read as a nominal type (records, classes, unions, generics)",
@@ -135,7 +135,7 @@
         {
           "comment": "Decimal int/float with `_` separators, optional exponent, optional width suffix (i32/u8/f32/d)",
           "name": "constant.numeric.polyglot",
-          "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|d)?\\b"
+          "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?(i8|i16|i32|i53|i64|i128|u8|u16|u32|u64|f32|f64|d)?\\b"
         }
       ]
     },

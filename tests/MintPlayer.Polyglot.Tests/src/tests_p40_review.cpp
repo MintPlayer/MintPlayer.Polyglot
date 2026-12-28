@@ -91,11 +91,12 @@ void run_p40_review() {
                 // 23: a plain assignment hoists the target's parts on a valueFirst target only.
                 const std::string vf = "import \"std.collections\"\nfn f() {\n  var xs: List<i32> = [1, 2]\n  var j = 0\n"
                                        "  let inc: () => i32 = () => {\n    j = 1\n    return 5\n  }\n  xs[j] = inc()\n}\n";
-                emitsR5(vf, "php", {"$__c"}, {"$xs[$j] = $inc()"}, "PHP snapshots a rebindable index (item 23)");
-                emitsR5(vf, "python", {"__c"}, {"xs[j] = inc()"}, "Python snapshots a rebindable index (item 23)");
+                // P45 D15 (#113): the store is a call now, whose arguments run in source order, so nothing is hoisted.
+                emitsR5(vf, "php", {"__pg_list_set($xs, $j, $inc());"}, {"$__c"}, "PHP passes a rebindable index before the value (item 23)");
+                emitsR5(vf, "python", {"_pg_list_set(xs, j, inc())"}, {"__c"}, "Python passes a rebindable index before the value (item 23)");
                 emitsR5(vf, "csharp", {"xs[j] = inc();"}, {"__c"}, "C# keeps the plain assignment (item 23)");
                 emitsR5("import \"std.collections\"\nfn g(): i32 => 1\nfn f(xs: List<i32>, i: i32) {\n  xs[i] = g()\n}\n",
-                        "php", {"$xs[$i] = MainModule::g();"}, {"$__c"}, "PHP leaves a stable index in place (item 23)");
+                        "php", {"__pg_list_set($xs, $i, MainModule::g());"}, {"$__c"}, "PHP leaves a stable index in place (item 23)");
                 // Part 2.
                 refusesR5("class P {\n  var name: string? = null\n  fn g(): string {\n    if this.name != null {\n"
                           "      return s(this.name)\n    }\n    return \"\"\n  }\n}\nfn s(x: string): string => x\n",
@@ -215,7 +216,7 @@ void run_p40_review() {
                 const std::map<std::string, std::set<std::string>> allow = {
                     {"csharp", {"Equals", "GetHashCode", "ReferenceEquals", "LowerAscii", "UpperAscii", "Show", "Str",
                                 "U16", "U32", "U64", "F32", "F64", "FromCodePoints", "Units",
-                                "Ck53", "Ck53F", "Ck53U", "Mul53", // P42 R7: __PgRt members, called inside __PgRt
+                                "Ck53", "Ck53F", "Ck53U", "Mul53", "Add128", "Sub128", "Mul128", "Ck128", "Ck128F", "Ck53W", // P42 R7: __PgRt members, called inside __PgRt
 
                                 "a", "cps", "dg", "digits", "fm", "r", "s", "sb", "x", "global", "var", "when", "main"}},
                     {"typescript", {"as", "catch", "for", "if", "return", "super", "constructor", "ka", "b", "cps", "r", "s"}},

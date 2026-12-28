@@ -84,7 +84,7 @@ $labelOf = @{ csharp = "C#"; typescript = "TS"; python = "Python"; php = "PHP" }
 # the PHP plugin gains a new deliberate gate.
 $expectedRefusers = @(
     'async_await', 'async_compose', 'expect_actual', 'extern_ffi', 'operators_full', 'prop_accessors', 'vec2',
-    'operator_unary', 'operator_bitwise', 'operator_compound', 'operator_convert',
+    'operator_unary', 'operator_bitwise', 'operator_compound', 'operator_convert', 'index_operator_compound',
     # Same gate as prop_accessors: PHP has no property setters (< 8.4).
     'prop_block_accessors',
     # P42 R3 (T3.2): a Meta.members table over a read-write property (the same property-setter gate).
@@ -357,7 +357,7 @@ function Invoke-ProgramWorker {
             $out = Format-Golden $rr.Stdout
             if ($rr.ExitCode -ne 0) {
                 if ($t -eq 'php') { $lines.Add("[FAIL] $name : generated PHP crashed at runtime (exit $($rr.ExitCode)): $out") }
-                else { $lines.Add("[FAIL] $name : generated $label crashed at runtime (exit $($rr.ExitCode))") }
+                else { $lines.Add("[FAIL] $name : generated $label crashed at runtime (exit $($rr.ExitCode)): $(Format-Golden $rr.Stderr)") }
                 return (& $result $false)
             }
             $outputs[$t] = $out

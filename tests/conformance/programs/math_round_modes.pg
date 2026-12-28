@@ -1,0 +1,39 @@
+// #111 item 4: two rounding modes, bit-identical on every target. Math.round is half-to-even (round_half.pg); this
+// pins its edges, and Math.roundHalfAwayFromZero. A zero's sign is read through 1 / x.
+import { Math } from "std.math"
+
+fn main() {
+  let zero = 0.0
+  let nan = zero / zero
+  let inf = 1.0 / zero
+
+  // Python's round() raised on these three.
+  print(Math.round(nan))
+  print(Math.round(inf))
+  print(Math.round(-inf))
+  print(1.0 / Math.round(-0.4))
+  print(1.0 / Math.round(-0.5))
+  print(Math.round(0.49999999999999994))
+  print(Math.round(4503599627370497.0))
+
+  for x in [0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 0.49999999999999994, -0.49999999999999994, 2.4, -2.6, 1e19] {
+    print(Math.roundHalfAwayFromZero(x))
+  }
+  print(Math.roundHalfAwayFromZero(4503599627370497.0))
+  print(Math.roundHalfAwayFromZero(4503599627370495.5))
+  print(Math.roundHalfAwayFromZero(nan))
+  print(Math.roundHalfAwayFromZero(-inf))
+  print(1.0 / Math.roundHalfAwayFromZero(-0.4))
+
+  // trunc, floor and ceil share the edges: NaN and the infinities pass through, a large value is itself (PHP went
+  // through an int), and a negative fraction truncates to -0.
+  for x in [nan, inf, -inf, 1e19, 1e300, -2.5] {
+    print(Math.trunc(x))
+    print(Math.floor(x))
+    print(Math.ceil(x))
+  }
+  print(1.0 / Math.trunc(-0.5))
+  print(1.0 / Math.ceil(-0.5))
+  print(1.0 / Math.round(-0.49999999999999994))
+  print(Math.round(-1.5000000000000002))
+}
