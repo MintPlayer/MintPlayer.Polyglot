@@ -69,7 +69,9 @@
       "pyBuiltins": "import builtins\n",
       "fdiv": "def _pg_fdiv(a, b):\n    # IEEE division like C#/JS: x/0.0 is an infinity, 0.0/0.0 NaN (Python raises ZeroDivisionError)\n    try:\n        return a / b\n    except builtins.ZeroDivisionError:\n        if a != a or a == 0:\n            return builtins.float(\"nan\")\n        return builtins.float(\"inf\") if (a > 0) == (__import__('math').copysign(1.0, b) > 0) else builtins.float(\"-inf\")\ndef _pg_fmod(a, b):\n    # C# % on doubles: NaN for a zero divisor or an infinite dividend (math.fmod raises ValueError there)\n    if b == 0 or a != a or b != b or a in (builtins.float(\"inf\"), builtins.float(\"-inf\")):\n        return builtins.float(\"nan\")\n    return __import__('math').fmod(a, b)\n",
       "pgInt": "def _pg_int(s):\n    # the validated integer text, without the leading zeros that trip Python's 4300-digit int() limit\n    d = s.lstrip(\"+-\").lstrip(\"0\") or \"0\"\n    return -builtins.int(d) if s[:1] == \"-\" else builtins.int(d)\n",
-      "pgF32": "def _pg_f32(x):\n    # round a double to the nearest f32 (an out-of-range value becomes an infinity, as C# float.Parse does)\n    import ctypes\n    return ctypes.c_float(x).value\n",
+      "pgMinMax": "def _pg_min(a, b):\n    # Math.min / Math.max as .NET defines them: a NaN on either side gives NaN and -0 < +0 (min() keeps the first)\n    if a != a or b != b:\n        return a if a != a else b\n    if a == 0 and b == 0:\n        return a if __import__('math').copysign(1.0, a) < 0 else b\n    return a if a < b else b\ndef _pg_max(a, b):\n    if a != a or b != b:\n        return a if a != a else b\n    if a == 0 and b == 0:\n        return a if __import__('math').copysign(1.0, a) > 0 else b\n    return a if a > b else b\n",
+      "pgRound": "def _pg_rnd(f, x):\n    # trunc/floor/ceil/round give an int in Python, which has no NaN, infinity or -0 (issue #116)\n    return x if x - x != 0 else __import__('math').copysign(f(x), x)\n",
+      "pgF32": "def _pg_f32(x):\n    # round a double to the nearest f32 (an out-of-range value becomes an infinity, as C# float.Parse does)\n    import ctypes\n    return ctypes.c_float(x).value\ndef _pg_f32i(x):\n    # an i64/u64 to the nearest f32, rounded once (issue #112): above 2**53 the low bits collapse into one sticky\n    # bit first (round to odd), because a double in between would round twice\n    n = -x if x < 0 else x\n    if n > 9007199254740991 and n & 2047:\n        n = (n | 2048) & ~2047\n    r = _pg_f32(n)\n    return -r if x < 0 else r\n",
       "idiv": "def _pg_idiv(a, b):\n    q = a // b\n    return q + 1 if (q < 0 and q * b != a) else q\ndef _pg_irem(a, b):\n    return a - _pg_idiv(a, b) * b\n",
       "pgFail": "def _pg_fail(at):\n    raise builtins.TypeError(\"null-assert failed (\" + at + \")\")\n",
       "pgNoMatch": "def _pg_no_match():\n    # a match no arm fits (an undeclared enum value): the std Error, as on every target (P42 D22)\n    raise builtins.Exception(\"non-exhaustive match\")\n",
@@ -2844,6 +2846,14 @@
             }
           ],
           [
+            { "and": [ { "eq": [ "node.type", "f32" ] }, { "eq": [ "node.explicitCast", "true" ] }, { "eq": [ "node.fromIsInt64", "true" ] } ] },
+            { "tmpl": [ { "fn": "require", "args": [ "pgF32" ] }, "_pg_f32i(", { "emit": "node.operand" }, ")" ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "f32" ] }, { "eq": [ "node.explicitCast", "true" ] } ] },
+            { "tmpl": [ { "fn": "require", "args": [ "pgF32" ] }, "_pg_f32(", { "emit": "node.operand" }, ")" ] }
+          ],
+          [
             {
               "and": [
                 {
@@ -4227,15 +4237,15 @@
       "Math.asinh": "__import__('math').asinh($0)",
       "Math.acosh": "__import__('math').acosh($0)",
       "Math.atanh": "__import__('math').atanh($0)",
-      "Math.trunc": { "template": "builtins.float(__import__('math').trunc($0))", "requires": ["pyBuiltins"] },
-      "Math.floor": { "template": "builtins.float(__import__('math').floor($0))", "requires": ["pyBuiltins"] },
-      "Math.ceil": { "template": "builtins.float(__import__('math').ceil($0))", "requires": ["pyBuiltins"] },
-      "Math.min": { "template": "builtins.min($0, $1)", "requires": ["pyBuiltins"] },
-      "Math.max": { "template": "builtins.max($0, $1)", "requires": ["pyBuiltins"] },
+      "Math.trunc": { "template": "_pg_rnd(__import__('math').trunc, $0)", "requires": ["pgRound"] },
+      "Math.floor": { "template": "_pg_rnd(__import__('math').floor, $0)", "requires": ["pgRound"] },
+      "Math.ceil": { "template": "_pg_rnd(__import__('math').ceil, $0)", "requires": ["pgRound"] },
+      "Math.min": { "template": "_pg_min($0, $1)", "requires": ["pgMinMax"] },
+      "Math.max": { "template": "_pg_max($0, $1)", "requires": ["pgMinMax"] },
       "Math.abs": { "template": "builtins.abs($0)", "requires": ["pyBuiltins"] },
       "Math.sign": { "template": "(lambda a: builtins.type(a)(1) if a > 0 else (builtins.type(a)(-1) if a < 0 else a - a))($0)", "requires": ["pyBuiltins"] },
       "Math.clamp": "(lambda x, lo, hi: lo if x < lo else (hi if x > hi else x))($0, $1, $2)",
-      "Math.round": { "template": "builtins.float(builtins.round($0))", "requires": ["pyBuiltins"] }
+      "Math.round": { "template": "_pg_rnd(builtins.round, $0)", "requires": ["pgRound", "pyBuiltins"] }
     },
     "std.strings": {
       "string.isEmpty": { "template": "(builtins.len($this) == 0)", "requires": ["pyBuiltins"] },

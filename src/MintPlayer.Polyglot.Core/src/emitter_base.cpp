@@ -262,6 +262,8 @@ std::string IrExprCtx::get(const std::string& path) const {
                    ? "true" : "false";
     if (e_.kind == ir::ExprKind::Cast) { // the operand's (source) type classes, for conversion rules
         const TypeRef& from = static_cast<const ir::Cast&>(e_).operand->type;
+        if (path == "node.explicitCast")
+            return static_cast<const ir::Cast&>(e_).explicitCast ? "true" : "false";
         if (path == "node.castSame")
             return from.kind == TypeRef::Kind::Named && e_.type.kind == TypeRef::Kind::Named &&
                            from.name == e_.type.name

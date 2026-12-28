@@ -1,7 +1,9 @@
 #include "mintplayer/polyglot/parser.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
+#include <utility>
 
 namespace mintplayer::polyglot {
 
@@ -102,6 +104,9 @@ private:
     // While parsing a match-arm GUARD, a trailing `ident =>` / `(…) =>` is the arm's `=>`, NOT a lambda —
     // suppress the bare-lambda parse so `Pair(a, b) if a == b => …` doesn't swallow the arrow (issue #39d).
     bool suppressLambda_ = false;
+    bool inInterface_ = false;      // an interface member may be a signature without a body
+    bool returnTypeOfBody_ = false; // in parseReturnType: a trailing `=>` may start the body (P45 D17)
+    static constexpr std::size_t kNoType = static_cast<std::size_t>(-1); // skipTypeAtom: the tokens are not a type
 
     // G45 (wave 2): recursion-depth guard. Parsing, checking, and emitting all recurse over the nesting
     // structure, so unbounded source nesting is a stack overflow (a process abort, not a diagnostic).
@@ -414,7 +419,10 @@ private:
             expect(TokKind::LParen, "'('");
             m.params = parseParamList();
             expect(TokKind::RParen, "')'");
-            if (accept(TokKind::Colon)) m.returnType = parseType();
+            // Only an interface member and an `abstract` method may leave the body out.
+            const bool needsBody = !inInterface_ &&
+                std::find(m.modifiers.begin(), m.modifiers.end(), "abstract") == m.modifiers.end();
+            if (accept(TokKind::Colon)) m.returnType = parseReturnType(needsBody);
             else m.returnType = namedType("unit");
             parseMemberBody(m);
             return m;
@@ -542,7 +550,9 @@ private:
         if (accept(TokKind::Colon)) {
             do { d.bases.push_back(parseType()); } while (accept(TokKind::Comma));
         }
+        inInterface_ = true;
         d.members = parseMemberBlock();
+        inInterface_ = false;
         return d;
     }
 
@@ -558,7 +568,7 @@ private:
         expect(TokKind::LParen, "'('");
         d.params = parseParamList();
         expect(TokKind::RParen, "')'");
-        if (accept(TokKind::Colon)) d.returnType = parseType();
+        if (accept(TokKind::Colon)) d.returnType = parseReturnType(true);
         if (at(TokKind::LBrace) && peek(1).kind == TokKind::KwActual) parseBindingArms(d.bindings); // bound method
         else if (accept(TokKind::Arrow)) { d.exprBody = parseExpr(); d.exprBodied = true; }
         else { d.body = parseBlock(); d.exprBodied = false; }
@@ -654,6 +664,61 @@ private:
         return e;
     }
 
+    // P45 D17 (issue #117): the return type of a declaration that must have a body. `fn f(): (i32, i32) => (a + 1, a)`
+    // is a tuple type and an expression body, but reads as one function type; `fn f(): (i32) => i32 => …` and
+    // `fn f(): (i32) => i32 { … }` do return a function. The arrow is the type's only when a body still follows it.
+    TypeRef parseReturnType(bool needsBody) {
+        const bool outer = std::exchange(returnTypeOfBody_, needsBody);
+        TypeRef t = parseType();
+        returnTypeOfBody_ = outer;
+        return t;
+    }
+    // At the `=>` after a parenthesized type: true when what follows is not a type that a body (`{` or `=>`) follows.
+    bool arrowStartsBody() const {
+        const std::size_t end = skipTypeAtom(idx_ + 1);
+        return end == kNoType || (toks_[end].kind != TokKind::LBrace && toks_[end].kind != TokKind::Arrow);
+    }
+    // The index after the type at `j` (without a trailing `=> R`), or kNoType when the tokens are not a type.
+    std::size_t skipTypeAtom(std::size_t j) const {
+        const auto kind = [&](std::size_t i) { return i < toks_.size() ? toks_[i].kind : TokKind::End; };
+        if (kind(j) == TokKind::LParen) {
+            ++j;
+            while (kind(j) != TokKind::RParen) {
+                j = skipTypeAtom(j);
+                if (j == kNoType) return kNoType;
+                if (kind(j) == TokKind::Arrow || kind(j) == TokKind::Comma) ++j;
+                else if (kind(j) != TokKind::RParen) return kNoType;
+            }
+            ++j;
+        } else if (kind(j) == TokKind::Identifier) {
+            ++j;
+            if (kind(j) == TokKind::Lt) { // generic arguments: balance the angles, `>>` and `>>>` close two and three
+                int open = 0;
+                do {
+                    switch (kind(j)) {
+                        case TokKind::Lt:   ++open; break;
+                        case TokKind::Gt:   --open; break;
+                        case TokKind::Shr:  open -= 2; break;
+                        case TokKind::UShr: open -= 3; break;
+                        case TokKind::Identifier: case TokKind::Comma: case TokKind::Question: case TokKind::Arrow:
+                        case TokKind::LParen: case TokKind::RParen: case TokKind::LBracket: case TokKind::RBracket:
+                            break;
+                        default: return kNoType;
+                    }
+                    ++j;
+                } while (open > 0);
+                if (open < 0) return kNoType;
+            }
+        } else {
+            return kNoType;
+        }
+        for (;;) { // the postfix modifiers of parseType
+            if (kind(j) == TokKind::Question) ++j;
+            else if (kind(j) == TokKind::LBracket && kind(j + 1) == TokKind::RBracket) j += 2;
+            else return j;
+        }
+    }
+
     TypeRef parseType() {
         const SourcePos start = peek().pos;
         TypeRef t = parseTypeCore();
@@ -681,11 +746,14 @@ private:
         if (at(TokKind::LParen)) {
             advance();
             std::vector<TypeRef> elems;
+            const bool tail = std::exchange(returnTypeOfBody_, false); // an arrow inside the parentheses is a type's
             if (!at(TokKind::RParen)) {
                 do { elems.push_back(parseType()); } while (accept(TokKind::Comma));
             }
+            returnTypeOfBody_ = tail;
             expect(TokKind::RParen, "')'");
-            if (accept(TokKind::Arrow)) { // function type (A, B) => C
+            if (at(TokKind::Arrow) && !(returnTypeOfBody_ && arrowStartsBody())) { // function type (A, B) => C
+                advance();
                 TypeRef f;
                 f.kind = TypeRef::Kind::Function;
                 f.args = std::move(elems);
@@ -723,7 +791,7 @@ private:
         expect(TokKind::LParen, "'('");
         fn.params = parseParamList();
         expect(TokKind::RParen, "')'");
-        if (accept(TokKind::Colon)) fn.returnType = parseType();
+        if (accept(TokKind::Colon)) fn.returnType = parseReturnType(wantBody);
         if (!wantBody) return fn; // `expect fn` — signature only, no body
 
         if (accept(TokKind::Arrow)) {

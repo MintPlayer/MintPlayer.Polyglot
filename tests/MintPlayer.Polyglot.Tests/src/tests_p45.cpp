@@ -97,6 +97,26 @@ void b2HashMap() {
           "P45 #111.1: HashMap takes the same keys as Map");
 }
 
+void b5ExpressionBodies() {
+    // #117 (D17): the `=>` after a parenthesized return type is the body's, unless a body follows the function type.
+    const std::string one = "(a: i32): ";
+    for (const char* form : {"(i32, i32) => (a + 1, a)", "(i32, i32) => (a, a)", "((i32, i32)) => (a + 1, a)",
+                             "(i32) => (a + 1)", "(i32, List<List<i32>>) => (a, [[a]])"}) {
+        check(typeErr("fn f" + one + form + "\n").empty(), std::string("P45 #117: a function: ") + form);
+        check(typeErr("class C {\n  constructor() {}\n  fn f" + one + form + "\n}\n").empty(),
+              std::string("P45 #117: a method: ") + form);
+        check(typeErr("extension fn i32.f" + one + form + "\n").empty(), std::string("P45 #117: an extension: ") + form);
+    }
+    check(typeErr("fn f(): (i32) => i32 => (a) => a + 1\nfn g(): i32 => f()(1)\n").empty(),
+          "P45 #117: an expression body may still return a function");
+    check(typeErr("fn f(): (i32) => i32 {\n  return (a) => a + 1\n}\n").empty(),
+          "P45 #117: a block body may still return a function");
+    check(typeErr("interface I {\n  fn f(): (i32) => i32\n  fn g(): i32\n}\n").empty(),
+          "P45 #117: an interface member without a body may return a function type");
+    check(typeErr("abstract class A {\n  constructor() {}\n  abstract fn f(): (i32) => i32\n  fn g(): i32 => 1\n}\n").empty(),
+          "P45 #117: an abstract method without a body may return a function type");
+}
+
 void c1Money() {
     // #74 F1 (D8, D9): an enum and functions in a std module, on every target.
     compilesEverywhere(
@@ -120,6 +140,8 @@ void run_p45() {
     b1ListMembers();
     std::cout << "\n[P45 #111 HashMap]\n";
     b2HashMap();
+    std::cout << "\n[P45 #117 expression bodies]\n";
+    b5ExpressionBodies();
     std::cout << "\n[P45 #74 std.money]\n";
     c1Money();
 }

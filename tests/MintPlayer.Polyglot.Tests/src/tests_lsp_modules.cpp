@@ -241,7 +241,7 @@ void run_lsp_modules() {
         check(has(ts.code, ".length"), "P8 TS: list.count -> .length");
         // Wave-2 G2: clear/removeAll mutate IN PLACE — a receiver reassignment (`xs = xs.filter(...)`)
         // is invisible through an alias or a fn parameter, diverging from C#/PHP (list_rebind_alias.pg).
-        check(has(ts.code, "xs.splice(0, xs.length, ...xs.filter("), "P8 TS: list.removeAll -> in-place splice");
+        check(has(ts.code, "__pgRemoveAll(xs, "), "P8 TS: list.removeAll -> in place, without a spread (#115)");
         check(has(ts.code, "xs.length = 0"), "P8 TS: list.clear -> in-place length reset");
         check(!has(ts.code, "xs = xs.filter(") && !has(ts.code, "xs = []"),
               "P8 TS: no receiver reassignment for clear/removeAll");

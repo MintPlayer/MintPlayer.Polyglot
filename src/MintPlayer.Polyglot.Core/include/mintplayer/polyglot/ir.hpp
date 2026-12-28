@@ -159,6 +159,9 @@ struct Cast : Expr { // numeric conversion: the result type is `type`, the sourc
     // rewrite this cast site to `operand.to<T>()`; C# keeps its native cast (its `explicit operator`
     // declaration makes `(T)v` legal). Empty = the ordinary numeric conversion.
     std::string convMethod;
+    // P45 D1 (issue #112): the author wrote this cast; lowering builds others of its own. An explicit `(f32)` rounds
+    // on every target, also from an f32, whose arithmetic the non-C# targets hold in a double.
+    bool explicitCast = false;
     Cast(SourcePos p, Type t, ExprPtr o) : Expr(ExprKind::Cast, p, std::move(t)), operand(std::move(o)) {}
 };
 // P37 B: `x is T` — a runtime type test over a class/record hierarchy; type bool. Pure predicate: an

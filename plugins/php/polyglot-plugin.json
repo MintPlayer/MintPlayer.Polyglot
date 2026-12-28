@@ -447,6 +447,8 @@
       }
     },
     "preludes": {
+      "pgMinMax": "if (!function_exists(__NAMESPACE__.'\\\\__pg_min')) {\n    // Math.min / Math.max as .NET defines them: a NaN on either side gives NaN and -0 < +0 (min() keeps the first)\n    function __pg_min($a, $b) {\n        if ($a !== $a || $b !== $b) {\n            return NAN;\n        }\n        if ($a == 0 && $b == 0) {\n            return fdiv(1.0, $a) < 0 ? $a : $b;\n        }\n        return $a < $b ? $a : $b;\n    }\n    function __pg_max($a, $b) {\n        if ($a !== $a || $b !== $b) {\n            return NAN;\n        }\n        if ($a == 0 && $b == 0) {\n            return fdiv(1.0, $a) > 0 ? $a : $b;\n        }\n        return $a > $b ? $a : $b;\n    }\n}\n",
+      "pgF32": "if (!function_exists(__NAMESPACE__.'\\\\__pg_f32i')) {\n    // an i64 to the nearest f32, rounded once (issue #112): above 2^53 the low bits collapse into one sticky bit\n    // first (round to odd), because the double in between would round twice\n    function __pg_f32i($x) {\n        if ($x === PHP_INT_MIN) {\n            return -9223372036854775808.0;\n        }\n        $n = $x < 0 ? -$x : $x;\n        if ($n > 9007199254740991 && ($n & 2047) !== 0) {\n            $n = ($n | 2048) & ~2047;\n        }\n        $r = unpack('g', pack('g', (float)$n))[1];\n        return $x < 0 ? -$r : $r;\n    }\n    // a u64 at or above 2^63 is a negative int here: halve it, keeping the lost bit as the sticky one\n    function __pg_f32u($x) {\n        return $x >= 0 ? __pg_f32i($x) : 2.0 * __pg_f32i((($x >> 1) & PHP_INT_MAX) | ($x & 1));\n    }\n}\n",
       "pgCk53": "if (!function_exists(__NAMESPACE__.'\\\\__pg_ck53')) {\n    // i53 (P42 R7): a checked integer held to +-(2**53 - 1), the range a JS number holds exactly. Out of range, or a\n    // product PHP turned into a float, throws .NET's own text, as C#'s checked long does\n    function __pg_ck53($x) {\n        if (!\\is_int($x) || $x < -9007199254740991 || $x > 9007199254740991) {\n            throw new \\Exception('Arithmetic operation resulted in an overflow.');\n        }\n        return $x;\n    }\n    // a u64 to i53: a u64 at or above 2**63 is held as its negative bit pattern (SPEC 9), which is never in range\n    function __pg_ck53u($x) {\n        if ($x < 0 || $x > 9007199254740991) {\n            throw new \\Exception('Arithmetic operation resulted in an overflow.');\n        }\n        return $x;\n    }\n    // a float to i53, truncated toward zero; NaN, an infinity and anything at or past 2**53 throw\n    function __pg_ck53f($x) {\n        if (!($x > -9007199254740992.0 && $x < 9007199254740992.0)) {\n            throw new \\Exception('Arithmetic operation resulted in an overflow.');\n        }\n        return (int)$x;\n    }\n}\n",
       "pgCodec": "if (!function_exists(__NAMESPACE__.'\\\\__pg_units')) {\n    // std.encoding (P42 R2): a string's UTF-16 code units, and a string from scalar values (UTF-8, as PHP holds text)\n    function __pg_units($s) {\n        if ($s === '') {\n            return new \\ArrayObject([]);\n        }\n        $v = __pg_u16($s);\n        return new \\ArrayObject(array_values($v === null ? unpack('C*', $s) : unpack('v*', $v)));\n    }\n    function __pg_from_cps($cps) {\n        $out = '';\n        foreach ($cps as $c) {\n            if ($c < 0x80) {\n                $out .= chr($c);\n            } elseif ($c < 0x800) {\n                $out .= chr(0xC0 | ($c >> 6)) . chr(0x80 | ($c & 0x3F));\n            } elseif ($c < 0x10000) {\n                $out .= chr(0xE0 | ($c >> 12)) . chr(0x80 | (($c >> 6) & 0x3F)) . chr(0x80 | ($c & 0x3F));\n            } else {\n                $out .= chr(0xF0 | ($c >> 18)) . chr(0x80 | (($c >> 12) & 0x3F)) . chr(0x80 | (($c >> 6) & 0x3F)) . chr(0x80 | ($c & 0x3F));\n            }\n        }\n        return $out;\n    }\n}\n",
       "pgUeq":"if (!function_exists(__NAMESPACE__.'\\\\__pg_ueq')) {\n    // a union value (a tagged array) compared as C# compares its generated case records (review r5): a record\n    // payload by its equals(), a nested union recursively, anything else (a scalar, a class instance, a list) by ===\n    function __pg_ueq($a, $b) {\n        if (is_array($a)) {\n            if (!is_array($b) || count($a) !== count($b)) {\n                return false;\n            }\n            foreach ($a as $k => $v) {\n                if (!array_key_exists($k, $b) || !__pg_ueq($v, $b[$k])) {\n                    return false;\n                }\n            }\n            return true;\n        }\n        if (is_object($a) && is_object($b) && get_class($a) === get_class($b) && method_exists($a, 'equals')) {\n            return $a->equals($b);\n        }\n        return $a === $b;\n    }\n}\n",
@@ -586,11 +588,11 @@
       "Math.asinh": "asinh($0)",
       "Math.acosh": "acosh($0)",
       "Math.atanh": "atanh($0)",
-      "Math.trunc": "(float)(int)($0)",
+      "Math.trunc": "(fn($__x) => $__x < 0 ? ceil($__x) : floor($__x))($0)",
       "Math.floor": "floor($0)",
       "Math.ceil": "ceil($0)",
-      "Math.min": "min($0, $1)",
-      "Math.max": "max($0, $1)",
+      "Math.min": { "template": "__pg_min($0, $1)", "requires": ["pgMinMax"] },
+      "Math.max": { "template": "__pg_max($0, $1)", "requires": ["pgMinMax"] },
       "Math.abs": "abs($0)",
       "Math.sign": "(fn($a) => $a > 0 ? 1 : ($a < 0 ? -1 : $a - $a))($0)",
       "Math.clamp": "(fn($x, $lo, $hi) => $x < $lo ? $lo : ($x > $hi ? $hi : $x))($0, $1, $2)",
@@ -1287,6 +1289,21 @@
                 "()"
               ]
             }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "f32" ] }, { "eq": [ "node.explicitCast", "true" ] }, { "eq": [ "node.fromIsInt64", "true" ] } ] },
+            {
+              "tmpl": [
+                { "fn": "require", "args": [ "pgF32" ] },
+                { "case": { "when": [ [ { "eq": [ "node.operandTypeName", "u64" ] }, "__pg_f32u(" ] ], "else": "__pg_f32i(" } },
+                { "emit": "node.operand" },
+                ")"
+              ]
+            }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "f32" ] }, { "eq": [ "node.explicitCast", "true" ] } ] },
+            { "tmpl": [ "unpack('g', pack('g', ", { "emit": "node.operand" }, "))[1]" ] }
           ],
           [
             {

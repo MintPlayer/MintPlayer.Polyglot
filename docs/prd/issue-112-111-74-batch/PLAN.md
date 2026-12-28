@@ -107,4 +107,6 @@ no runner, `gh run rerun <id> --failed` publishes, as it did for v0.10.10 and v0
 | S1–S5 | ✅ 2026-12-28 |
 | PRD §7, five questions | ✅ answered 2026-12-28; scope widened (D13–D17) |
 | Issues for the new bugs | ✅ #113–#117, each reproduced on four targets |
-| S6–S11, slices A1–D2 | ⬜ |
+| A3, and the edges of `round`/`trunc`/`floor`/`ceil` (#116), `removeAll` (#115) | ✅ built 2026-12-28. Manifest data only, so it ran for real: the released CLI with the edited plugins passes `math_min_max_special`, `math_round_modes` and `list_members` (over the polyfills) on four targets, and the existing math, list and `f32` programs still equal C# |
+| A1, A2 (#112), B5 (#117) | 🔨 written 2026-12-28, syntax-checked with g++; **not run**, because they need a compiler build (CI) |
+| S6–S11; A4 (the two new functions), B1 (the rest), B2–B4, C1, D1, D2, C2 | ⬜ |

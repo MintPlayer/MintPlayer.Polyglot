@@ -1319,6 +1319,7 @@ private:
                 if (isOptionType(e.lhs->type) && !isOptionType(e.castType) && e.castType.nullable) return optionToNative(e);
                 if (isOptionType(e.castType) && !isOptionType(e.lhs->type) && e.lhs->type.nullable) return nativeToOption(e);
                 auto c = std::make_unique<ir::Cast>(e.pos, e.castType, expr(*e.lhs));
+                c->explicitCast = !e.castType.nullable;
                 c->convMethod = e.overloadName; // P37 C: user explicit conversion — method targets call to<T>()
                 return c;
             }

@@ -1,0 +1,43 @@
+// #117: `=>` after a parenthesized return type starts the body, unless a body still follows the type it would make.
+// `(i32, i32) => (a + 1, a)` used to be read as one function type.
+
+fn pair(a: i32): (i32, i32) => (a + 1, a)
+
+fn same(a: i32): (i32, i32) => (a, a)
+
+fn grouped(a: i32): (i32) => (a + 1)
+
+fn adder(n: i32): (i32) => i32 => (a) => a + n
+
+fn doubler(): (i32) => i32 {
+  return (a) => a * 2
+}
+
+interface Maker {
+  fn make(): (i32) => i32
+  fn both(a: i32): (i32, i32)
+}
+
+class Triple : Maker {
+  constructor() {
+  }
+  fn make(): (i32) => i32 => (a) => a * 3
+  fn both(a: i32): (i32, i32) => (a, a * 3)
+}
+
+fn main() {
+  let (x, y) = pair(1)
+  print("${x} ${y}")
+  let (p, q) = same(4)
+  print("${p} ${q}")
+  print(grouped(6))
+  let add = adder(10)
+  print(add(5))
+  let twice = doubler()
+  print(twice(8))
+  let t = Triple()
+  let f = t.make()
+  print(f(7))
+  let (m, n) = t.both(5)
+  print("${m} ${n}")
+}

@@ -98,6 +98,9 @@
     },
     "rethrow": "throw __e;",
     "preludes": {
+      "pgMinMax": "// Math.min / Math.max as .NET defines them: a NaN on either side gives NaN and -0 < +0, as JS's own do; a bigint\n// (i64/u64) has no native form\nfunction __pgMin(a: number, b: number): number;\nfunction __pgMin(a: bigint, b: bigint): bigint;\nfunction __pgMin<T extends number | bigint>(a: T, b: T): T;\nfunction __pgMin(a: any, b: any): any {\n    return typeof a === \"bigint\" ? (a <= b ? a : b) : Math.min(a, b);\n}\nfunction __pgMax(a: number, b: number): number;\nfunction __pgMax(a: bigint, b: bigint): bigint;\nfunction __pgMax<T extends number | bigint>(a: T, b: T): T;\nfunction __pgMax(a: any, b: any): any {\n    return typeof a === \"bigint\" ? (a >= b ? a : b) : Math.max(a, b);\n}\n",
+      "pgRemoveAll": "// in place, so other references see it; no spread, which overflows the stack on a large list (issue #115)\nfunction __pgRemoveAll<T>(xs: T[], pred: (x: T) => boolean): void {\n    const kept = xs.filter(x => !pred(x));\n    for (let i = 0; i < kept.length; i++) {\n        xs[i] = kept[i]!;\n    }\n    xs.length = kept.length;\n}\n",
+      "pgF32": "// an i64/u64 to the nearest f32, rounded once (issue #112). Through a double it would round twice, so above 2^53\n// the low bits collapse into one sticky bit first (round to odd).\nfunction __pgF32(x: bigint): number {\n    let n = x < 0n ? -x : x;\n    if (n > 9007199254740991n && (n & 2047n) !== 0n) {\n        n = (n | 2048n) & ~2047n;\n    }\n    const r = Math.fround(Number(n));\n    return x < 0n ? -r : r;\n}\n",
       "pgCk53": "// i53 (P42 R7): a checked integer on a JS number. Out of range throws .NET's own text, as C#'s checked long does;\n// `+ 0` turns a -0 (from `-x` or `%`) into the 0 that a long has.\nfunction __pgCk53(x: number): number {\n    if (!(x >= -9007199254740991 && x <= 9007199254740991)) {\n        throw new globalThis.Error(\"Arithmetic operation resulted in an overflow.\");\n    }\n    return x + 0;\n}\n",
       "pgCodec": "// std.encoding (P42 R2): a string from scalar values (in chunks: an argument list has a limit), and a string's UTF-16 code units\nfunction __pgFromCps(cps: number[]): string {\n    let s = \"\";\n    for (let i = 0; i < cps.length; i += 4096) {\n        s += String.fromCodePoint(...cps.slice(i, i + 4096));\n    }\n    return s;\n}\nfunction __pgUnits(s: string): number[] {\n    const r: number[] = [];\n    for (let i = 0; i < s.length; i++) {\n        r.push(s.charCodeAt(i));\n    }\n    return r;\n}\n",
       "unionEq": "function __pgUnionEq(a: unknown, b: unknown): boolean {\n    // a union value (a tagged object literal) compared as C# compares its generated case records (review r5): the\n    // same case with equal payloads, a record payload by its equals(), a nested union recursively, anything else (a\n    // class instance, a list) by reference. (Comparing serialized text matched class payloads by content and threw on a bigint.)\n    if (a === b) {\n        return true;\n    }\n    if (typeof a === \"number\" && typeof b === \"number\") {\n        return a !== a && b !== b;\n    }\n    if (typeof a !== \"object\" || typeof b !== \"object\" || a === null || b === null) {\n        return false;\n    }\n    const proto = globalThis.Object.getPrototypeOf(a);\n    if (proto !== globalThis.Object.getPrototypeOf(b)) {\n        return false;\n    }\n    if (proto === globalThis.Object.prototype) {\n        const ra = a as { [k: string]: unknown }, rb = b as { [k: string]: unknown };\n        const ka = globalThis.Object.keys(ra);\n        if (ka.length !== globalThis.Object.keys(rb).length) {\n            return false;\n        }\n        for (const k of ka) {\n            if (!(k in rb) || !__pgUnionEq(ra[k], rb[k])) {\n                return false;\n            }\n        }\n        return true;\n    }\n    const eq = (a as { equals?: unknown }).equals;\n    return typeof eq === \"function\" && (eq as (o: unknown) => boolean).call(a, b);\n}\n",
@@ -925,6 +928,14 @@
                 ")"
               ]
             }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "f32" ] }, { "eq": [ "node.explicitCast", "true" ] }, { "eq": [ "node.fromIsInt64", "true" ] } ] },
+            { "tmpl": [ { "fn": "require", "args": [ "pgF32" ] }, "__pgF32(", { "emit": "node.operand" }, ")" ] }
+          ],
+          [
+            { "and": [ { "eq": [ "node.type", "f32" ] }, { "eq": [ "node.explicitCast", "true" ] } ] },
+            { "tmpl": [ "Math.fround(", { "emit": "node.operand" }, ")" ] }
           ],
           [
             {
@@ -4873,7 +4884,7 @@
       "List.count": "$this.length",
       "List.add": "$this.push($0)",
       "List.clear": "$this.length = 0",
-      "List.removeAll": "$this.splice(0, $this.length, ...$this.filter(__e => !(($0)(__e))))",
+      "List.removeAll": { "template": "__pgRemoveAll($this, $0)", "requires": ["pgRemoveAll"] },
       "List.removeAt": "$this.splice($0, 1)",
       "Map.type": "Map<$0, $1>",
       "Map.constructor": "new $T()",
@@ -4947,12 +4958,12 @@
       "Math.trunc": "Math.trunc($0)",
       "Math.floor": "Math.floor($0)",
       "Math.ceil": "Math.ceil($0)",
-      "Math.min": "((a, b) => (a <= b ? a : b))($0, $1)",
-      "Math.max": "((a, b) => (a >= b ? a : b))($0, $1)",
+      "Math.min": { "template": "__pgMin($0, $1)", "requires": ["pgMinMax"] },
+      "Math.max": { "template": "__pgMax($0, $1)", "requires": ["pgMinMax"] },
       "Math.abs": "((a) => (a < (a - a) ? -a : a))($0)",
       "Math.sign": "((a: any): any => { const o = typeof a === 'bigint' ? 1n : 1; return a > a - a ? o : (a < a - a ? -o : a - a); })($0)",
       "Math.clamp": "(<T extends number | bigint>(x: T, lo: T, hi: T): T => x < lo ? lo : (x > hi ? hi : x))($0, $1, $2)",
-      "Math.round": "((__x: number) => { const __f = Math.floor(__x); return __x - __f === 0.5 ? (__f % 2 === 0 ? __f : __f + 1) : Math.round(__x); })($0)"
+      "Math.round": "((__x: number) => { const __f = Math.floor(__x); return __x - __f === 0.5 ? (__f % 2 === 0 ? __f : (__f + 1 || -0)) : Math.round(__x); })($0)"
     },
     "std.strings": {
       "string.isEmpty": "($this.length === 0)",
