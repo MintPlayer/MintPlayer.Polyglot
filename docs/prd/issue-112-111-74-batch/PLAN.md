@@ -57,6 +57,10 @@ from the tests-only commit, let that run finish (`cancel-in-progress` would stop
 | S7 | Can an embedded std module declare an **enum**? | Needs the compiler: read `mergeDecls` and `linkImports`, then the first commit of C1. | ⬜ → D8. Fallback: a class of `i32` constants. |
 | S8 | Does the TS `min` helper with its `typeof` test stay near 2.4 ns? | Local: extend `bench.mjs` with the exact helper. | ⬜ → D3. If not, choose by type in the manifest (`$T`). |
 
+| S9 | How does PHP hold an `i128`, and can it be a `Map` key? How is a literal above `u64` written on C#? | Local: a PHP helper against Python's integers; a C# probe. | ⬜ → D13 |
+| S10 | Does `Fixed` work as a plain `.pg` class on four targets, and are `i64` units wide enough? | Local: a polyfill module, like S1. | ⬜ → D14 |
+| S11 | What does a checked index cost, and which loops can skip it soundly (the list may shrink inside the loop)? | Local: `bench.mjs`, plus PHP and Python timings. | ⬜ → D15 |
+
 S6 and S7 are answered by reading code before anything is written; CI confirms them. They come first in their group.
 
 ## Slices (dependency order)
@@ -71,9 +75,14 @@ S6 and S7 are answered by reading code before anything is written; CI confirms t
 | B2 | **`List.filled` (D6).** | #111.3 | compiler.cpp `STD_COLLECTIONS` | S |
 | B3 | **`HashMap` (D7).** | #111.1 | compiler.cpp, after `Map`; four manifests | S |
 | C1 | **`std.money` (D8, D9).** S7 first. `polyfill/money.pg` becomes `STD_MONEY`, its helpers renamed `__pg…`; registry entry. | #74 F1 | compiler.cpp `STD_MODULES`; shared std output on four targets | S–M |
-| C2 | **Documents and close-out.** SPEC (PRD §4), docs/plugin-authoring.md (`node.explicitCast`), docs/prd/PLAN.md, the status in CLAUDE.md. Two new issues: list access past the end, and tuple expression bodies. The pull request body: `Closes #112`, `Closes #111` (question 2), `Refs #74`. Comments on #111 (measurements for items 6–8) and #74 (F1 done, F2–F5 open). | — | docs | S |
+| B4 | **Checked list and array indexes (D15).** S11 first. Red test: a new `index_out_of_range` program. | #113 | `Index` and assignment rules of typescript, python, php; lower.cpp:1582 | M |
+| B5 | **The parser goes back for the body (D17).** Functions, methods and extensions. Red test: `tuple_expression_body`, plus the seven forms in `tests_p45.cpp`. | #117 | parser.cpp:417, :561, :679–700, :726 | S |
+| D1 | **`i128` (D13).** S9 first. The int-type lists in Core, literals, casts, widening, `parse`, text, the checked wrap, and four manifests. Red test: `i128_checked`. | #111.6 | the `i53` sites are the checklist: sema.cpp:123–211, lower.cpp:23–28, lexer.cpp:285, compiler.cpp:1618 and :2060, emitter_base.cpp:26 and :932, ast.hpp:58 | L |
+| D2 | **`Fixed` (D14).** S10 first; after C1. Red test: `money_fixed`. | #74 F1 | `STD_MONEY` | M |
+| C2 | **Documents and close-out.** SPEC (PRD §4, plus `i128`, `Fixed` and the index rule), docs/plugin-authoring.md (`node.explicitCast`), docs/prd/PLAN.md, the status in CLAUDE.md. The pull request body: `Closes #111 #112 #113 #114 #115 #116 #117`, `Refs #74`. Comments on #111 (the measurements for items 7 and 8) and #74 (F1 done, F2–F5 open). | — | docs | S |
 
-A, B and C are independent of each other. Within A, A2 follows A1.
+`removeAt` (#114) and `removeAll` (#115) are in B1; the rounding edges (#116) are in A4. Within A, A2 follows A1; D2 follows
+C1, and also D1 if S10 picks `i128` units. The rest is independent.
 
 **Acceptance per issue:**
 - **#112:** its five checkboxes. The first three are lines of `cast_f32_rounds`, the fourth is the guard in
@@ -96,5 +105,6 @@ no runner, `gh run rerun <id> --failed` publishes, as it did for v0.10.10 and v0
 | #63 closed with an explanation | ✅ 2026-12-28 |
 | Red tests: 7 conformance programs, `tests_p45.cpp` | ✅ on the branch, red on 0.10.11 (the unit tests have not run) |
 | S1–S5 | ✅ 2026-12-28 |
-| PRD §7, five questions | ⬜ the maintainer |
-| S6–S8, slices A1–C2 | ⬜ |
+| PRD §7, five questions | ✅ answered 2026-12-28; scope widened (D13–D17) |
+| Issues for the new bugs | ✅ #113–#117, each reproduced on four targets |
+| S6–S11, slices A1–D2 | ⬜ |

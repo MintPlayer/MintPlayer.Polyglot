@@ -8,8 +8,8 @@
 > is in [ANALYSIS.md](./ANALYSIS.md), the slices, spikes and tests are in [PLAN.md](./PLAN.md), and the spike results are
 > in [spikes/README.md](./spikes/README.md).
 
-- **Status:** v1.0, 2026-12-28. The tests and the local spikes are in; the compiler work has not started. D1–D12 are
-  proposals. Five need the maintainer's word (§7).
+- **Status:** v1.1, 2026-12-28. The maintainer answered the five questions (§7), which widened the scope: `i128`, a `Fixed`
+  type, and the new bugs #113–#117 are in (§7a, D13–D17). The compiler work has not started.
 - **Branch:** `issue-112-111-74-batch`. One pull request.
 
 ---
@@ -92,21 +92,30 @@ Every row was run on 0.10.11.
 
 ## 6. Out of scope
 
-- #74 F2–F5, #105, an `i128`, `struct`, `unchecked`, and the elision of `i53` checks.
-- **Reading or writing a list past its end.** `xs[7]` throws on C# and Python, gives `undefined` on TS, and null with a
-  warning on PHP. SPEC's relaxation table does not list it. A check on every index costs the hot loops #111 is about,
-  so it needs its own decision and its own issue (PLAN, C2).
-- A tuple as an expression body (`=> (a + 1, a)`) does not parse. Also its own issue.
+- #74 F2–F5, #105, a `u128`, `struct`, `unchecked`, and the elision of `i53` checks.
 
-## 7. Questions for the maintainer
+## 7. The maintainer's answers (2026-12-28)
 
-1. **`removeAt` (D5):** may a bad index become an error at once, without a deprecation? The recommendation is yes, as with
-   P44's D3 and D4.
-2. **#111 (D10–D12):** may the pull request close it, although `i128`, `unchecked` and `struct` are not built? The
-   recommendation is yes, with a comment that gives the measurements. #74 stays open for F2–F5.
-3. **`Rounding` (D9):** are these four names right, instead of the issue's `HalfUp`?
-4. **`std.money` (D8):** is the integer-helper option enough for Spark, or must the `Fixed` type come now?
-5. **Clipper2 (D10):** is the sign of a cross product enough, or does the port need exact area sums as well?
+1. **`removeAt` (D5):** it throws at once, without a deprecation.
+2. **Closing #111:** left to Claude. **It closes.** Item 6 is now built in full (D13). `unchecked` (D11) and `struct` (D12)
+   are declined with the measurements, in a comment.
+3. **`Rounding` (D9):** the four names stand. Each plugin may map a mode to its own counterpart where that is exact.
+4. **`std.money` (D8):** the full fixed-point type comes now (D14).
+5. **Wide integers (D10):** 128-bit support comes now (D13).
+
+And: **file an issue for each new bug, and fix it in this pull request.** They are #113–#117 (D15–D17).
+
+## 7a. Decisions that follow from the answers
+
+These replace the "not built" and "later" parts of D8, D10 and §6.
+
+| D | Issue | Decision |
+|---|---|---|
+| D13 | #111.6 | **A built-in `i128`, checked like `i53`:** a result or a cast outside ±(2^127 − 1) throws the same `Error` on every target, instead of wrapping. C# `System.Int128` in a `checked` expression, TS `bigint`, Python `int`, PHP a helper (GMP and bcmath are not guaranteed to be installed). Every integer type widens into it, `u64` included. Plus `Math.bigMul(a: i64, b: i64): i128`, which cannot overflow. `Math.compareProducts` (D10) stays as the cheap form for an orientation test. **Spike S9** settles PHP's representation, the literals, and whether `i128` can be a `Map` key. |
+| D14 | #74 F1 | **`std.money` also gets `Fixed`,** an immutable decimal: a number of units and a scale chosen at run time (0, 2 or 3 decimals per currency). `+` and `−` and comparison need equal scales; `times`, `div` and `rescale` take the target scale and a `Rounding`; `parse` and the text form are culture-free. Its operations are **named methods**, because PHP refuses arithmetic operators. **Spike S10** checks the draft as a user module and decides between `i64` and `i128` units. |
+| D15 | #113 | **An index outside `0..count` throws on every target**, for reads and writes of `List<T>` and `T[]`. It follows `Bytes`: a helper, plus an inline form where the operands are simple. C# does not change. **Spike S11** measures the cost, and whether a loop over `0..xs.count` can skip the check soundly. |
+| D16 | #114, #115, #116 | As in D4 and D5. |
+| D17 | #117 | **A declaration that needs a body gets one.** When a return type parses as a function type and neither `{` nor `=>` follows, the parser goes back and lets the last `=>` start the body. Signatures without a body are not affected. |
 
 ## 8. Risks
 
