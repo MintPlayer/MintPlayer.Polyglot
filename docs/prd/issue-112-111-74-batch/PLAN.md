@@ -109,4 +109,15 @@ no runner, `gh run rerun <id> --failed` publishes, as it did for v0.10.10 and v0
 | Issues for the new bugs | ✅ #113–#117, each reproduced on four targets |
 | A3, and the edges of `round`/`trunc`/`floor`/`ceil` (#116), `removeAll` (#115) | ✅ built 2026-12-28. Manifest data only, so it ran for real: the released CLI with the edited plugins passes `math_min_max_special`, `math_round_modes` and `list_members` (over the polyfills) on four targets, and the existing math, list and `f32` programs still equal C# |
 | A1, A2 (#112), B5 (#117) | 🔨 written 2026-12-28, syntax-checked with g++; **not run**, because they need a compiler build (CI) |
-| S6–S11; A4 (the two new functions), B1 (the rest), B2–B4, C1, D1, D2, C2 | ⬜ |
+| A4 (the two new functions), B1, B2, B3, C1 | 🔨 written 2026-12-28, syntax-checked; **not run** (CI). `std.money` is `polyfill/money.pg` with its helpers renamed |
+| S6 | ✅ by reading: a `.pg` body on an instance method of a generic extern class is supported (lower.cpp, "P42 slice 2"; `Bytes` does it). The static generic `List.filled` has no precedent, so CI decides |
+| S7 | ✅ by reading: `mergeDecls` and the per-module split carry enums from std modules; CI confirms |
+| S11 | 🔨 TS half measured: raw 0.90 ns, helper 1.71, inline check 1.79, `xs[i] ?? fail()` 0.87. The last form fires on a `null` element, so it is for non-nullable element types only. PHP and Python still to measure |
+| S8–S10; B4, D1, D2, C2 | ⬜ |
+
+**PHP cost note (B1):** `removeLast` copies the array, as `removeAt` always has: `offsetUnset` of the last item leaves a hole
+at the next `add`. It is O(n) there and O(1) on the other three. SPEC must say so (C2).
+
+| | |
+|---|---|
+| Draft pull request | opened 2026-12-28 so that CI can check the compiler slices; it is not ready for the queue until B4, D1, D2 and C2 are in |

@@ -1307,7 +1307,8 @@ std::string RecordDeclCtx::get(const std::string& path) const {
                                         // native == is value-based (Python list) consult this to emit
                                         // an identity comparison instead.
                 const TypeRef& t = r_.fields[i].type;
-                return t.kind == TypeRef::Kind::Named && (t.name == "List" || t.name == "Array" || t.name == "Map")
+                return t.kind == TypeRef::Kind::Named && (t.name == "List" || t.name == "Array" || t.name == "Map" ||
+                                                               t.name == "HashMap")
                            ? "true" : "false";
             }
         }
