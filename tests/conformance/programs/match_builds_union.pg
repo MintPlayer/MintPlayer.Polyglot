@@ -37,4 +37,6 @@ fn main() {
     total += h
   }
   print(total)
+  // The same for an `if`, with the payload-free case first.
+  print(collect(xs, (x) => if x < 3 { Nothing } else { Just("big") }).count)
 }

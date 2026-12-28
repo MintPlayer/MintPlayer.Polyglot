@@ -603,6 +603,7 @@
         },
         {
           "tmpl": [
+            { "call": "csUnionCastType" },
             "(",
             {
               "emit": "node.cond"
@@ -1214,6 +1215,7 @@
             },
             {
               "tmpl": [
+                { "call": "csUnionCastOpen" },
                 {
                   "emitChild": "node.scrutinee",
                   "side": "recv"
@@ -1253,12 +1255,30 @@
                     "else": ", _ => throw new global::System.Exception(\"non-exhaustive match\")"
                   }
                 },
-                " }"
+                " }",
+                { "call": "csUnionCastClose" }
               ]
             }
           ]
         }
       }
+    },
+    "csUnionCastType": {
+      "case": {
+        "when": [
+          [
+            { "has": "node.armUnion" },
+            { "tmpl": [ "(", { "type": "node.armUnion" }, { "case": { "when": [ [ { "eq": [ "node.typeNullable", "true" ] }, "?" ] ], "else": "" } }, ")" ] }
+          ]
+        ],
+        "else": ""
+      }
+    },
+    "csUnionCastOpen": {
+      "case": { "when": [ [ { "has": "node.armUnion" }, { "tmpl": [ { "call": "csUnionCastType" }, "(" ] } ] ], "else": "" }
+    },
+    "csUnionCastClose": {
+      "case": { "when": [ [ { "has": "node.armUnion" }, ")" ] ], "else": "" }
     },
     "csMatchGuard": {
       "case": {

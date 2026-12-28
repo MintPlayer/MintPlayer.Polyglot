@@ -423,6 +423,10 @@ std::string IrExprCtx::get(const std::string& path) const {
                              static_cast<const ir::ListLit&>(e_).type.name == "Array";
         return isArray ? "true" : "false";
     }
+    if (path == "node.armUnion") { // its name, or "" (`{"type": "node.armUnion"}` prints it with its arguments)
+        const TypeRef* u = typeRefAt(path);
+        return u ? u->name : std::string();
+    }
     if (e_.kind == ir::ExprKind::Match) {
         const auto& m = static_cast<const ir::Match&>(e_);
         if (path == "node.arms.count")  return std::to_string(m.arms.size());
@@ -903,6 +907,20 @@ bool IrExprCtx::wrapAtom(const ir::Expr& c, const std::string& side) const {
 
 const TypeRef* IrExprCtx::typeRefAt(const std::string& path) const {
     if (path == "node.type") return &e_.type;
+    if (path == "node.armUnion") { // P46 D5: the union of which an arm of this `match` or `if` builds a case
+        auto unionOf = [](const ir::ExprPtr& x) -> const TypeRef* {
+            return x && x->kind == ir::ExprKind::MakeCase && !x->type.name.empty() ? &x->type : nullptr;
+        };
+        if (e_.kind == ir::ExprKind::Match) {
+            for (const auto& a : static_cast<const ir::Match&>(e_).arms)
+                if (const TypeRef* u = unionOf(a.body)) return u;
+        } else if (e_.kind == ir::ExprKind::Cond) {
+            const auto& c = static_cast<const ir::Cond&>(e_);
+            if (const TypeRef* u = unionOf(c.then)) return u;
+            return unionOf(c.els);
+        }
+        return nullptr;
+    }
     if (path == "node.calleeType" && e_.kind == ir::ExprKind::Call && static_cast<const ir::Call&>(e_).calleeExpr)
         return &static_cast<const ir::Call&>(e_).calleeExpr->type;
     if (path == "node.elem" && e_.kind == ir::ExprKind::ListLit)

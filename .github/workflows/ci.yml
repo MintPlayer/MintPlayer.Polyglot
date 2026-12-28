@@ -159,11 +159,13 @@ jobs:
             dotnet: 10.0.x
             node: 22
             run: |
-              pwsh -NoProfile -File tests/fidelity/run-roundtrip.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
-              pwsh -NoProfile -File tests/samples/run-emit.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
-              pwsh -NoProfile -File tests/nullable/run-nullable.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
-              pwsh -NoProfile -File tests/numfmt/run-numfmt.ps1
-              pwsh -NoProfile -File tests/conformance/run-conformance.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" -Targets csharp -Cultures pg-hostile -Only "$(tr -d '\r\n' < tests/conformance/culture/fast-programs.txt)"
+              rc=0 # one red check must not hide the next
+              pwsh -NoProfile -File tests/fidelity/run-roundtrip.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" || rc=1
+              pwsh -NoProfile -File tests/samples/run-emit.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" || rc=1
+              pwsh -NoProfile -File tests/nullable/run-nullable.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" || rc=1
+              pwsh -NoProfile -File tests/numfmt/run-numfmt.ps1 || rc=1
+              pwsh -NoProfile -File tests/conformance/run-conformance.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" -Targets csharp -Cultures pg-hostile -Only "$(tr -d '\r\n' < tests/conformance/culture/fast-programs.txt)" || rc=1
+              exit $rc
 
           - leg: floor
             dotnet: 10.0.x

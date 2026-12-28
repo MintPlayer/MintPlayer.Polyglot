@@ -78,6 +78,8 @@ void b1MatchBuildsUnion() {
         "fn a(xs: List<i32>): i32 => xs.map((x) => if x > 1 { Nothing } else { Just(\"a\") }).count\n"
         "fn b(xs: List<i32>): i32 => xs.map((x) => if x > 1 { Left(x) } else { Right(\"a\") }).count\n",
         findTarget("csharp"));
+    check(cond.ok && has(cond.code, "(Maybe<string>)(") && has(cond.code, "(Either<int, string>)("),
+          "P46 #126: C# states the union, because two case types have no common type to infer from");
     check(cond.ok && has(cond.code, "new Nothing<string>()"), "P46 #126: an if whose first branch is payload-free");
     check(cond.ok && has(cond.code, "new Left<int, string>(") && has(cond.code, "new Right<int, string>("),
           "P46 #126: each arm fixes the type argument it knows");

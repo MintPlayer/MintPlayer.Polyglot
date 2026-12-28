@@ -219,7 +219,9 @@ void run_p40_review() {
                                 "Ck53", "Ck53F", "Ck53U", "Mul53", "Add128", "Sub128", "Mul128", "Ck128", "Ck128F", "Ck53W", // P42 R7: __PgRt members, called inside __PgRt
 
                                 "a", "cps", "dg", "digits", "fm", "r", "s", "sb", "x", "global", "var", "when", "main"}},
-                    {"typescript", {"as", "catch", "for", "if", "return", "super", "constructor", "ka", "b", "cps", "r", "s"}},
+                    {"typescript", {"as", "catch", "for", "if", "return", "super", "constructor", "ka", "b", "cps", "p", "r", "s",
+                                    // P46 D4: the members of the helper interface __pgFsApi
+                                    "readFileSync", "writeFileSync", "appendFileSync", "existsSync", "unlinkSync"}},
                     {"python", {"a", "b", "d", "m", "n", "r", "s", "x", "cache", "ctypes", "super"}},
                     {"php", {"equals"}},
                 };
