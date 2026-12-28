@@ -1,0 +1,29 @@
+6: 10 1 20 2 3 40
+40
+5: 10 1 20 2 3
+4: 10 20 2 3
+7: 10 20 2 3 7 8 9
+4: 10 7 8 9
+4: 10 7 8 9
+8: 10 7 8 9 10 7 8 9
+8: 10 7 8 9 10 7 8 9
+2
+-1
+0
+0
+5
+3: 7 7 7
+0:
+5
+removeAt: index -1 is out of range for length 1
+removeAt: index 1 is out of range for length 1
+insert: index 2 is out of range for length 1
+insert: index -1 is out of range for length 1
+removeRange: 2 item(s) from index 0 is out of range for length 1
+removeRange: -1 item(s) from index 0 is out of range for length 1
+removeRange: 2147483647 item(s) from index 1 is out of range for length 1
+filled: -1 is not a valid length
+removeLast: the list is empty
+0:
+400000
+400000

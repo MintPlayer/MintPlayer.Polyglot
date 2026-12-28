@@ -1,0 +1,89 @@
+// #111 items 2 and 3: the List members a kernel needs, with one bounds rule and one message on every target. removeAt
+// had none: `removeAt(-1)` threw on C# and removed the last item elsewhere; TS and PHP ignored `removeAt(10)`.
+import { List } from "std.collections"
+import "std.sequences"
+
+class Box {
+  var n: i32
+  constructor(n: i32) {
+    this.n = n
+  }
+}
+
+fn show(xs: List<i32>) {
+  var s = "${xs.count}:"
+  for x in xs {
+    s = s + " ${x}"
+  }
+  print(s)
+}
+
+fn attempt(f: () => unit) {
+  try {
+    f()
+    print("no error")
+  } catch (e: Error) {
+    print(e.message)
+  }
+}
+
+fn main() {
+  let xs: List<i32> = [1, 2, 3]
+  let alias = xs
+
+  xs.insert(0, 10)
+  xs.insert(4, 40)
+  xs.insert(2, 20)
+  show(xs)
+  print(xs.removeLast())
+  show(xs)
+  xs.removeAt(1)
+  show(xs)
+  xs.addAll([7, 8, 9])
+  show(xs)
+  xs.removeRange(1, 3)
+  show(xs)
+  xs.removeRange(3, 0)
+  show(xs)
+  xs.addAll(xs)
+  show(xs)
+  show(alias)
+
+  print(xs.indexOf(8))
+  print(xs.indexOf(99))
+  let names: List<string> = ["a", "b", "a"]
+  print(names.indexOf("a"))
+  print(xs.indexWhere((x) => x > 7))
+
+  // removeLast then add keeps the list dense (a PHP array would leave a hole).
+  xs.removeLast()
+  xs.add(5)
+  print(xs[xs.count - 1])
+
+  show(List.filled(3, 7))
+  show(List.filled(0, 7))
+  // One value, shared by every slot.
+  let boxes = List.filled(2, Box(1))
+  boxes[0].n = 5
+  print(boxes[1].n)
+
+  let one: List<i32> = [1]
+  attempt(() => { one.removeAt(-1) })
+  attempt(() => { one.removeAt(1) })
+  attempt(() => { one.insert(2, 0) })
+  attempt(() => { one.insert(-1, 0) })
+  attempt(() => { one.removeRange(0, 2) })
+  attempt(() => { one.removeRange(0, -1) })
+  attempt(() => { one.removeRange(1, 2147483647) })
+  attempt(() => { List.filled(-1, 0) })
+  one.removeLast()
+  attempt(() => { one.removeLast() })
+  show(one)
+
+  // Larger than any engine's argument limit, so a spread call would overflow the stack on TS.
+  let big = List.filled(200000, 1)
+  big.addAll(big)
+  print(big.count)
+  big.removeAll((x) => x == 2)
+  print(big.count)
+}

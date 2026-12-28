@@ -1,0 +1,66 @@
+// #74 F1: std.money. Integer minor units, an explicit rounding mode, and a product that may pass 2^63 on the way to a
+// result that fits. The naive `a * num / den` gives -1611686018427387904 for the 4e18 case on C#, TS and Python.
+import { List } from "std.collections"
+import { Rounding, divRound, mulDivRound, allocate } from "std.money"
+
+fn modes(a: i64, b: i64) {
+  let e = divRound(a, b, Rounding.HalfEven)
+  let h = divRound(a, b, Rounding.HalfAwayFromZero)
+  let t = divRound(a, b, Rounding.TowardZero)
+  let w = divRound(a, b, Rounding.AwayFromZero)
+  print("${e} ${h} ${t} ${w}")
+}
+
+fn show(xs: List<i64>) {
+  var s = ""
+  var sum = 0i64
+  for x in xs {
+    s = s + "${x} "
+    sum = sum + x
+  }
+  print("${s}= ${sum}")
+}
+
+fn attempt(f: () => unit) {
+  try {
+    f()
+    print("no error")
+  } catch (e: Error) {
+    print(e.message)
+  }
+}
+
+fn main() {
+  for a in [5i64, 7i64, -5i64, -7i64] {
+    modes(a, 2i64)
+    modes(a, -2i64)
+  }
+  modes(7i64, 3i64)
+  modes(8i64, 3i64)
+  modes(6i64, 3i64)
+  modes(0i64, 3i64)
+
+  // 1.15 at 50 % is 0.575: the half-cent case where doubles gave 0.57 and System.Decimal 0.58.
+  print(mulDivRound(115i64, 50i64, 100i64, Rounding.HalfAwayFromZero))
+  print(mulDivRound(115i64, 50i64, 100i64, Rounding.HalfEven))
+  print(mulDivRound(125i64, 50i64, 100i64, Rounding.HalfEven))
+
+  print(mulDivRound(4000000000000000000i64, 3i64, 4i64, Rounding.HalfEven))
+  print(mulDivRound(-9223372036854775807i64, 9223372036854775806i64, 9223372036854775807i64, Rounding.HalfEven))
+  print(mulDivRound(9223372036854775807i64, 9223372036854775805i64, 9223372036854775806i64, Rounding.HalfEven))
+
+  show(allocate(100i64, [1i64, 1i64, 1i64]))
+  show(allocate(-100i64, [1i64, 1i64, 1i64]))
+  show(allocate(5i64, [0i64, 1i64, 1i64]))
+  show(allocate(1000i64, [333i64, 333i64, 334i64]))
+  show(allocate(101i64, [50i64, 30i64, 20i64]))
+  show(allocate(0i64, [3i64, 4i64]))
+  show(allocate(9000000000000000000i64, [4000000000000000000i64, 5000000000000000000i64, 7i64]))
+
+  attempt(() => { divRound(1i64, 0i64, Rounding.HalfEven) })
+  attempt(() => { mulDivRound(9223372036854775807i64, 3i64, 2i64, Rounding.HalfEven) })
+  attempt(() => { mulDivRound(-9223372036854775807i64 - 1i64, 1i64, 1i64, Rounding.HalfEven) })
+  attempt(() => { allocate(1i64, [1i64, -1i64]) })
+  attempt(() => { allocate(1i64, [0i64, 0i64]) })
+  attempt(() => { allocate(1i64, [9223372036854775807i64, 1i64]) })
+}

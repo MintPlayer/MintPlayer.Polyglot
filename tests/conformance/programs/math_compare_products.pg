@@ -1,0 +1,24 @@
+// #111 item 6: Math.compareProducts(a, b, c, d) is the sign of a * b - c * d, exact although the products need 128 bits.
+import { Math } from "std.math"
+
+fn show(a: i64, b: i64, c: i64, d: i64) {
+  print(Math.compareProducts(a, b, c, d))
+}
+
+fn main() {
+  show(3i64, 4i64, 2i64, 6i64)
+  show(3i64, 5i64, 2i64, 7i64)
+  show(-3i64, 5i64, 2i64, 7i64)
+  show(-3i64, 5i64, 2i64, -7i64)
+  show(0i64, 5i64, 2i64, 0i64)
+  show(0i64, 5i64, 2i64, -1i64)
+
+  // 1 nm coordinates on a 300 mm board: the products pass 2^53, where doubles stop being exact.
+  show(300000001i64, 300000001i64, 300000000i64, 300000002i64)
+  show(300000000i64, 300000002i64, 300000001i64, 300000001i64)
+
+  // The products pass 2^63, where i64 wraps.
+  show(4000000000000000001i64, 4000000000000000001i64, 4000000000000000000i64, 4000000000000000002i64)
+  show(9223372036854775807i64, 9223372036854775807i64, 9223372036854775807i64, 9223372036854775807i64)
+  show(-9223372036854775807i64, 9223372036854775806i64, 9223372036854775807i64, -9223372036854775807i64)
+}
