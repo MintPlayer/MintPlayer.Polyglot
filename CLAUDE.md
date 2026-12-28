@@ -70,6 +70,7 @@ diverge at runtime.
 | Which **C++ Core/CLI** lines ran? | `ci.yml` `coverage` job (g++ `--coverage` + gcovr) · locally `pwsh scripts/coverage.ps1` (OpenCppCoverage, `choco install opencppcoverage`, HTML at `x64/coverage/`) |
 | Which **plugin template arms** ran? | the arm tracer — `polyglot --emit-arm-trace <file>` + `scripts/arm-trace-to-lcov.ps1`, one lcov per `plugins/<t>/polyglot-plugin.json` |
 | Do the four targets **agree at runtime**? | the differential conformance suite (`tests/conformance/`) |
+| Does the emitted **TypeScript type-check**? | `tests/library` (P46): `tsc --strict` over every conformance program, sample and std module, also as a browser project. The conformance suite strips the types, so it cannot see this |
 | Which **`.pg` lines ran in a CONSUMER's** coverage run? | `--origin-info` (P38, issue #69) — C# `#line` → PDB sequence points; TS/Python/PHP → a v3 sidecar (P39). Opt-in; off = byte-identical output |
 | How do those reports become **one `.pg` number** across targets? | `polyglot coverage remap` (P39, issue #71) — reads cobertura/lcov/istanbul/clover, projects generated lines onto `.pg` lines, writes the same formats. Branch data is emitted **count-only**; see `docs/coverage.md` |
 
@@ -218,6 +219,11 @@ emission. Python output is now a package (run with `python -m`).
 **P45** (issues #111–#117, #119, #120 and #74 F1; `docs/prd/issue-112-111-74-batch/`): the same result on every target. A checked
 `i128`, `HashMap`, `std.money` with `Fixed`, explicit `(f32)` casts that round, and list and array indexes that throw. A target
 plugin must now declare `indexCheck` and a `checkInt` entry for `i128`.
+
+**P46** (issues #122–#127; `docs/prd/issue-122-124-batch/`): the generated TypeScript type-checks, `std.math` works on a type
+parameter, and the scale guard judges instruction counts instead of seconds. Every leg of the full tier now runs in CI:
+**a leg that is only local is a leg nobody runs.** `polyglot --list-std` names the std modules; a new hand-written one needs a
+member program in `tests/library/std/`.
 
 **Next step:** issue #74 F2–F5, P23 verification, or the P22 tail.
 

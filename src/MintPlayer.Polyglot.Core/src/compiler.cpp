@@ -6198,4 +6198,12 @@ PhaseTimer::~PhaseTimer() {
     t.rows.push_back(PhaseTiming{phase_, seconds, 1});
 }
 
+
+std::vector<std::string> Compiler::stdModules() {
+    std::vector<std::string> names;
+    for (const auto& m : STD_MODULES) names.push_back(m.path);
+    for (const GeneratedStdModule* g = kGeneratedStdModules; g->path; ++g) names.push_back(g->path);
+    return names;
+}
+
 } // namespace mintplayer::polyglot

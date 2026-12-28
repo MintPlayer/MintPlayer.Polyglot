@@ -1,0 +1,13 @@
+import "std.io"
+import { Bytes } from "std.binary"
+fn main() {
+  writeText("t.txt", "a")
+  appendText("t.txt", "b")
+  print(readText("t.txt"))
+  print(fileExists("t.txt"))
+  writeBytes("t.bin", Bytes(3))
+  print(readBytes("t.bin").length)
+  deleteFile("t.txt")
+  deleteFile("t.bin")
+  print(fileExists("t.txt"))
+}

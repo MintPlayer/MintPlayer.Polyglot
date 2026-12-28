@@ -15,9 +15,10 @@
 #      noImplicitOverride, noPropertyAccessFromIndexSignature, noImplicitReturns, noFallthroughCasesInSwitch,
 #      isolatedModules, declaration + emitDeclarationOnly, ES2022 target and lib — P40 D10), so a type error or
 #      an undeclarable export in any emitted module — not just a missing export — fails the gate;
-#   5. re-checks every io-free program under MintPlayer.Spark's ng-spark tsconfig.lib.json flags VERBATIM
+#   5. re-checks every program under MintPlayer.Spark's ng-spark tsconfig.lib.json flags VERBATIM
 #      (importHelpers, module ES2022, lib ["ES2022","DOM"], declaration + source maps, NO `process` shim — the DOM
-#      leg: pins D10 to the consumer's real flag set, and proves unreached std-io code is not emitted — P40 §0).
+#      leg: pins D10 to the consumer's real flag set, and proves std.io needs no Node types — P46, #123).
+# It does the same for every std module (Stage-Std, #122).
 # Plus (P40 B2): docs/lang/samples, and an Angular-style `public-api.ts` barrel (`export *`) over the dedicated
 # two-module library in tests/library/barrel — module-local prelude copies must not collide through it.
 #
@@ -36,7 +37,7 @@
 
 #
 # P40 B1 (issue #73): a multi-library case — two PHP libraries defining the SAME function names, each in its
-# own namespace (set per pgconfig `include` rule via `targetOptions.php.namespace`), loaded by one consumer.
+# own namespace (pgconfig `targetOptions.php.namespace`), loaded by one consumer.
 # Without namespaces PHP fails with "Cannot redeclare". -MultiLibraryOnly runs just that case. (The C#
 # two-assembly case lives in tests/msbuild/run-nuget.ps1, fixture 9, because it needs the MSBuild package.)
 
@@ -180,13 +181,11 @@ function Write-SparkTsConfig([string]$path, [string[]]$include, [string]$outDir)
 $fail = 0
 function Fail($msg) { Write-Host "[FAIL] $msg"; $script:fail++ }
 
-# The DOM leg (P40 B2): programs whose sources never touch the std file API are ALSO type-checked under
-# lib ["ES2022","dom"] with NO `process` shim. Before §0 reachability every file failed 5x with TS2591 because the
-# unreached std-io functions were emitted anyway; this leg proves they no longer are. Collected during staging.
-$ioPattern = '\b(readText|writeText|appendText|fileExists|deleteFile)\b'
+# The DOM leg (P40 B2): every program is ALSO type-checked under lib ["ES2022","dom"] with NO `process` shim. Until P46
+# a program that used the std file API was exempt; since #123 those functions carry their own types, so nothing is.
+# Collected during staging.
 $domDirs = [System.Collections.Generic.List[string]]::new()
-function Register-DomLeg($dirName, $pgSources) {
-    foreach ($src in $pgSources) { if (Select-String -Path $src -Pattern $ioPattern -Quiet) { return } }
+function Register-DomLeg($dirName) {
     if (-not $script:domDirs.Contains($dirName)) { $script:domDirs.Add($dirName) }
 }
 
@@ -240,8 +239,34 @@ import * as m from "./$stem";
 void m;
 "@ | Set-Content (Join-Path $dir "_consumer.ts")
 
-    Register-DomLeg (Split-Path $dir -Leaf) $pgSources
+    Register-DomLeg (Split-Path $dir -Leaf)
     Write-Host "[stage] $name"
+}
+
+# P46 (#122): every std module, twice. `polyglot --list-std` names them, so a new module cannot be forgotten.
+#   - one program that only imports them all: a shared std file is written whole, also when nothing calls into it;
+#   - tests/library/std/<module>.pg, which calls the module's members: a template is emitted, and typed, only where it
+#     is used. A hand-written module without such a program fails here; the generated code pages (std.encoding.*) have
+#     no members of their own. core.pg covers the prelude, which is not a module.
+function Stage-Std {
+    $modules = @(& $Cli --list-std 2>$null | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($LASTEXITCODE -ne 0 -or $modules.Count -eq 0) { Fail "std: 'polyglot --list-std' did not list the std modules"; $modules = @() }
+    $stdDir = Join-Path $PSScriptRoot "std"
+    foreach ($m in $modules | Where-Object { $_ -notlike 'std.encoding.*' }) {
+        $stem = $m -replace '^std\.', ''
+        if (-not (Test-Path (Join-Path $stdDir "$stem.pg"))) { Fail "std: $m has no member program (tests/library/std/$stem.pg)" }
+    }
+    $src = Join-Path $work "_std_src"
+    New-Item -ItemType Directory -Force $src | Out-Null
+    $all = Join-Path $src "imports.pg"
+    ((@($modules | ForEach-Object { "import `"$_`"" }) + 'fn root(): i32 => 1') -join "`n") | Set-Content $all
+    foreach ($pg in @(Get-Item $all) + @(Get-ChildItem $stdDir -Filter *.pg | Sort-Object Name)) {
+        $dir = Join-Path $work ("std_" + $pg.BaseName)
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        & $Cli build $pg.FullName --target typescript --out $dir *> $null
+        if ($LASTEXITCODE -ne 0) { Fail "std $($pg.Name) (transpile failed)"; continue }
+        Assert-Consumable ("std " + $pg.BaseName) $pg.BaseName $dir @($pg.FullName)
+    }
 }
 
 # P40 B2: docs/lang/samples join the gate (self-emitted; prefixed dirs so a sample can't shadow a program).
@@ -268,7 +293,10 @@ function Stage-Barrel {
     if ($LASTEXITCODE -ne 0) { Fail "barrel: polyglot build failed (see $src\build.log)"; return }
     $dir = Join-Path $work "barrel"
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $mods = @(Get-ChildItem (Join-Path $src "out") -Filter *.ts | Sort-Object Name)
+    # The shared std files (P42 D21) come along, but they are not part of the library's public modules.
+    $emitted = @(Get-ChildItem (Join-Path $src "out") -Filter *.ts | Sort-Object Name)
+    $emitted | Where-Object { $_.Name -like "__polyglot_*" } | Copy-Item -Destination $dir
+    $mods = @($emitted | Where-Object { $_.Name -notlike "__polyglot_*" })
     if ($mods.Count -ne 2) { Fail "barrel: expected 2 emitted modules, got $($mods.Count)"; return }
     foreach ($m in $mods) {
         Copy-Item $m.FullName $dir
@@ -299,43 +327,43 @@ function Stage-Program($name, $stem, $cliArgs) {
     Assert-Consumable $name $stem $dir
 }
 
-# P40 B1: two PHP libraries with the same function names, namespaced per include rule, in one process.
+# P40 B1: two PHP libraries with the same function names, each in its own namespace, in one PHP process. They are two
+# projects: roots of one build share their std files, and those carry the namespace (P42 D21).
 function Test-PhpMultiLibrary {
     if (-not (Get-Command php -ErrorAction SilentlyContinue)) {
         Write-Host "[SKIP] PHP multi-library case: php not on PATH"
         return
     }
     $proj = Join-Path $work "_php_multilib"
-    New-Item -ItemType Directory -Force $proj | Out-Null
     # Same names in both: a function, a record, and (through `print`) the guarded io prelude.
-    foreach ($lib in "alpha", "beta") {
+    foreach ($lib in "Alpha", "Beta") {
+        $dir = Join-Path $proj $lib.ToLowerInvariant()
+        New-Item -ItemType Directory -Force $dir | Out-Null
         @"
 record Tag(name: string)
-fn greet(): string => "$lib"
-fn tag(): Tag => Tag("$lib")
+fn greet(): string => "$($lib.ToLowerInvariant())"
+fn tag(): Tag => Tag("$($lib.ToLowerInvariant())")
 fn shout() { print(greet()) }
-"@ | Set-Content (Join-Path $proj "$lib.pg")
-    }
-    @'
+"@ | Set-Content (Join-Path $dir "$($lib.ToLowerInvariant()).pg")
+        @"
 {
   "targets": ["php"],
   "lib": ["io"],
-  "include": [
-    { "pattern": "alpha.pg", "output": "out/%(Filename)", "targetOptions": { "php": { "namespace": "Libs\\Alpha" } } },
-    { "pattern": "beta.pg",  "output": "out/%(Filename)", "targetOptions": { "php": { "namespace": "Libs\\Beta" } } }
-  ]
+  "targetOptions": { "php": { "namespace": "Libs\\$lib" } },
+  "include": [ { "pattern": "*.pg", "output": "out/%(Filename)" } ]
 }
-'@ | Set-Content (Join-Path $proj "pgconfig.json")
-    Push-Location $proj
-    try { & $Cli build *> (Join-Path $proj "build.log") } finally { Pop-Location }
-    if ($LASTEXITCODE -ne 0) { Fail "PHP multi-library: polyglot build failed (see $proj\build.log)"; return }
+"@ | Set-Content (Join-Path $dir "pgconfig.json")
+        Push-Location $dir
+        try { & $Cli build *> (Join-Path $dir "build.log") } finally { Pop-Location }
+        if ($LASTEXITCODE -ne 0) { Fail "PHP multi-library: polyglot build failed (see $dir\build.log)"; return }
+    }
     @'
 <?php
-require __DIR__ . '/out/alpha.php';
-require __DIR__ . '/out/beta.php';
-echo \Libs\Alpha\greet() . "+" . \Libs\Beta\greet() . "+" . \Libs\Alpha\tag()->name . "+" . \Libs\Beta\tag()->name . "\n";
-\Libs\Alpha\shout();
-\Libs\Beta\shout();
+require __DIR__ . '/alpha/out/alpha.php';
+require __DIR__ . '/beta/out/beta.php';
+echo \Libs\Alpha\AlphaModule::greet() . "+" . \Libs\Beta\BetaModule::greet() . "+" . \Libs\Alpha\AlphaModule::tag()->name . "+" . \Libs\Beta\BetaModule::tag()->name . "\n";
+\Libs\Alpha\AlphaModule::shout();
+\Libs\Beta\BetaModule::shout();
 '@ | Set-Content (Join-Path $proj "consumer.php")
     $out = (& php (Join-Path $proj "consumer.php") 2>&1 | Out-String).Trim() -replace "`r", ""
     if ([string]::Equals($out, "alpha+beta+alpha+beta`nalpha`nbeta", [StringComparison]::Ordinal)) {
@@ -380,6 +408,7 @@ if ($Staged) {
 if (Test-Path $Cli) {
     Stage-Samples
     Stage-Barrel
+    Stage-Std
 } else {
     Fail "polyglot CLI not found at $Cli — the samples and the barrel case need it"
 }
@@ -412,17 +441,17 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host ""
-Write-Host "==> DOM leg: $($domDirs.Count) io-free program(s) under Spark's ng-spark tsconfig.lib.json flags verbatim (lib [ES2022, DOM], NO process shim)"
+Write-Host "==> DOM leg: $($domDirs.Count) program(s) under Spark's ng-spark tsconfig.lib.json flags verbatim (lib [ES2022, DOM], NO process shim)"
 if ($domDirs.Count -eq 0) {
-    Fail "DOM leg: no io-free program was staged (the leg would pass vacuously)"
+    Fail "DOM leg: no program was staged (the leg would pass vacuously)"
 } else {
     Write-SparkTsConfig (Join-Path $work "tsconfig.dom.json") @($domDirs | ForEach-Object { "$_/**/*.ts" }) "_dts-dom"
     $domOut = Invoke-Tsc -p (Join-Path $work "tsconfig.dom.json") 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) {
         Write-Host ((($domOut.Trim()) -split "`r?`n" | Select-Object -First 40) -join "`n")
-        Fail "tsc (DOM leg) reported errors — an io-free program still references Node-only surface (unreached std emitted?)"
+        Fail "tsc (DOM leg) reported errors — an emitted module does not type-check in a browser project"
     } else {
-        Write-Host "[PASS] io-free programs type-check under the DOM lib without any Node shim (reachability holds)"
+        Write-Host "[PASS] every program type-checks under the DOM lib without any Node shim"
     }
 }
 

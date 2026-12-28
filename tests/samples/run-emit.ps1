@@ -42,6 +42,7 @@ foreach ($f in Get-ChildItem $sampleDir -Filter *.pg | Sort-Object Name) {
     New-Item -ItemType Directory -Force $dir | Out-Null
 
     $ok = $true
+    $why = @() # what failed, for the log
     & $Cli build $f.FullName --out $dir *> $null
     if ($LASTEXITCODE -ne 0) {
         $ok = $false
@@ -52,9 +53,15 @@ foreach ($f in Get-ChildItem $sampleDir -Filter *.pg | Sort-Object Name) {
         continue
     } else {
         $r = Invoke-OracleCompile -Sources (Join-Path $dir "$stem.cs") -OutDll (Join-Path $dir "$stem.dll")
-        if (-not $r.Ok) { $ok = $false }
-        & node (Join-Path $dir "$stem.ts") *> $null
-        if ($LASTEXITCODE -ne 0) { $ok = $false }
+        if (-not $r.Ok) { $ok = $false; $why += "the emitted C# does not compile: $($r | Out-String)" }
+        # The std modules are files of their own since P43, imported without an extension, which Node does not resolve for
+        # a .ts it runs directly. The conformance runner rewrites the relative specifiers the same way.
+        foreach ($ts in Get-ChildItem $dir -Filter *.ts) {
+            $code = [System.IO.File]::ReadAllText($ts.FullName)
+            [System.IO.File]::WriteAllText($ts.FullName, [regex]::Replace($code, 'from "(\./[^"]+)"', 'from "$1.ts"'))
+        }
+        $nodeOut = & node (Join-Path $dir "$stem.ts") 2>&1
+        if ($LASTEXITCODE -ne 0) { $ok = $false; $why += @($nodeOut | Select-Object -First 8) }
     }
 
     $expectFail = $xfail.ContainsKey($f.Name)
@@ -67,6 +74,7 @@ foreach ($f in Get-ChildItem $sampleDir -Filter *.pg | Sort-Object Name) {
         Write-Host "[PASS] $($f.Name)  (C# compiles, TS runs)"
     } else {
         Write-Host "[FAIL] $($f.Name) — emitted C# didn't compile or TS didn't run (regression)."
+        $why | ForEach-Object { Write-Host "    $_" }
         $bad++
     }
 }

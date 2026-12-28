@@ -987,6 +987,13 @@ private:
         if (sawTrue && sawFalse) m.hasCatchAll = true;
     }
 
+    // P46 D5 (#126): marks a union case that is the value of a `match` or `if` arm (ir::MakeCase::isArm).
+    static void markArm(ir::ExprPtr& body) {
+        ir::Expr* x = body.get();
+        while (x && x->kind == ir::ExprKind::Cast) x = static_cast<ir::Cast*>(x)->operand.get();
+        if (x && x->kind == ir::ExprKind::MakeCase) static_cast<ir::MakeCase*>(x)->isArm = true;
+    }
+
     ir::ExprPtr matchExpr(const Expr& e) {
         auto m = std::make_unique<ir::Match>(e.pos, e.type, expr(*e.lhs));
         std::string scrutEnum, scrutUnion;
@@ -1000,6 +1007,7 @@ private:
             if (arm.guard) ia.guard = expr(*arm.guard);
             ia.body = (!arm.bodyIsBlock && arm.body) ? expr(*arm.body)
                                                      : std::make_unique<ir::IntLit>(e.pos, e.type, "0"); // block arms: P5-4b
+            markArm(ia.body);
             m->arms.push_back(std::move(ia));
         }
         setHasCatchAll(*m);
@@ -1072,6 +1080,7 @@ private:
         // infers through it (a C# generic call `present(n switch {…})`); a same-type Cast is the bare value on
         // the other targets (node.castSame).
         none.body = std::make_unique<ir::Cast>(e.pos, opt, std::make_unique<ir::MakeCase>(e.pos, opt, "Option", "None"));
+        markArm(none.body);
         m->arms.push_back(std::move(none));
         ir::MatchArm some;
         some.pattern.kind = ir::PatternKind::Binding;
@@ -1458,7 +1467,12 @@ private:
                 return mem;
             }
             case ExprKind::Match:     return matchExpr(e);
-            case ExprKind::IfExpr:    return std::make_unique<ir::Cond>(e.pos, e.type, expr(*e.lhs), expr(*e.rhs), expr(*e.extra));
+            case ExprKind::IfExpr: {
+                ir::ExprPtr test = expr(*e.lhs), yes = expr(*e.rhs), no = expr(*e.extra);
+                markArm(yes);
+                markArm(no);
+                return std::make_unique<ir::Cond>(e.pos, e.type, std::move(test), std::move(yes), std::move(no));
+            }
             case ExprKind::Lambda: {
                 auto lam = std::make_unique<ir::Lambda>(e.pos, e.type);
                 for (const auto& p : e.params) lam->params.push_back({p.name, p.type});

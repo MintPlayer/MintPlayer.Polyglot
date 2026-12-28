@@ -615,8 +615,9 @@ interface imported from another module — P40 review r7: TS/PHP emitted `extend
 Generic bounds use `<T: Bound>`, multiple via `<T: A & B>` (C# `where`; TS intersection /
 structural). One built-in bound is **`INumber`** — a core marker constraint (like .NET's
 `System.Numerics.INumber<T>`) satisfied by the numeric scalars (`i8`..`u64`, `i53`, `f32`, `f64`; not `i128`, §3); `std.math`'s
-`min`/`max`/`abs`/`round` use it, and a non-numeric type argument is rejected at Polyglot compile time. It is
-compile-time-only — erased from the emitted C#/TS, which already type-check numeric operations.
+`min`/`max`/`abs`/`sign`/`clamp`/`round` use it, and a non-numeric type argument is rejected at Polyglot compile time. A
+function over a `T: INumber` may call them on its own `T`, on every target (#125). The bound is compile-time-only — erased
+from the emitted C#/TS.
 Bounds are enforced on **generic types as well as functions** — on every spelled type
 (`let b: NumBox<string>` is refused for `class NumBox<T: INumber>`), on explicit construction type
 arguments, and on inferred ones (`NumBox("x")`). An interface/class bound needs that type or a subtype
@@ -696,6 +697,10 @@ union Shape {
   Empty                                       // payload-free case
 }
 ```
+
+A payload-free case of a generic union takes its type arguments from the slot it flows into. Without a slot, the arms of a
+`match` or an `if` agree on them: `match x { 2 => Some("two"), _ => None }` is an `Option<string>` (#126). Each arm fixes the
+arguments it knows, so `if c { Left(1) } else { Right("a") }` knows both.
 
 | | C# | TypeScript |
 |---|---|---|
@@ -1389,6 +1394,8 @@ from 0 to 18; the constructor refuses another one.
 - `==` compares units **and** scale: 1.0 and 1.00 differ until one is rescaled. `compareTo` answers for the value.
 - The operations are methods, not operators: PHP has no operator overloading for them, and `times` and `div` need a rounding.
 
+`Math.round` of an integer is that integer, exactly, at any size (#125).
+
 `std.math` has two exact helpers next to it: `Math.roundHalfAwayFromZero(x)` for an `f64` (`Math.round` is half-to-even), and
 `Math.compareProducts(a, b, c, d)`, the sign of `a * b - c * d` on `i64` values without an overflow.
 
@@ -1491,6 +1498,9 @@ leaving `position` unchanged. `remaining` is `length - position`, so it can be n
 a copy of the `length` bytes written. The buffer doubles as it fills (at least 16 bytes), up to 2³⁰ bytes.
 Moving `position` back overwrites in place; moving it past the end and writing zero-fills the gap. A capacity
 outside `[0, 2³⁰]` or a write at a negative position throws.
+
+The file functions of `std.io` need Node.js 20.16 or later (22.3 in the 22 line) on TS, and throw an `Error` that says so
+elsewhere. Their output needs no `@types/node`, so a browser project can import `std.io` for `print` (#123).
 
 `std.io`'s `readBytes(path): Bytes` / `writeBytes(path, data)` move whole files with no text mode. Because they
 take `Bytes`, std.io links std.binary, so `Bytes`, `BinaryReader` and `BinaryWriter` share the namespace of every
@@ -1716,7 +1726,7 @@ user modules. An interpolated string (`"…${}…"`) is rejected as a specifier.
 **Target names a user name may collide with.** A user identifier that is a target keyword is respelled on that
 target (C# `@switch`, Python/PHP `global_`) or, on a target with no escape (TS), refused. The generated code
 **qualifies the runtime names it uses** wherever the target allows it, so a user name that merely spells one keeps
-its name (P40 review r5): TS throws `globalThis.TypeError`/`globalThis.Error` and reaches `globalThis.process`;
+its name (P40 review r5): TS throws `globalThis.TypeError`/`globalThis.Error` and reads `process` from `globalThis`;
 Python calls every builtin through the `builtins` module (`builtins.len`, `builtins.range`, `builtins.isinstance(x,
 builtins.bool)`, `@builtins.property`; `import builtins` is emitted only when used) and imports `abc`/`asyncio` under
 compiler names (`_PG_abc`), so a function `max`, a field `id`, a parameter `len` or a local `str` is emitted as

@@ -1,0 +1,59 @@
+// #122 and #125: std.math over a type parameter, and Math.round on an integer.
+// On 0.11.0 the generic functions fail to compile on C# (and fail tsc --strict), and Math.round of an integer fails to
+// compile on C#, throws on TS for an i64, and loses the last digit of 9007199254740993 on Python and PHP.
+import { Math } from "std.math"
+
+fn low<T: INumber>(a: T, b: T): T => Math.min(a, b)
+fn high<T: INumber>(a: T, b: T): T => Math.max(a, b)
+fn size<T: INumber>(a: T): T => Math.abs(a)
+fn signOf<T: INumber>(a: T): T => Math.sign(a)
+fn within<T: INumber>(a: T, lo: T, hi: T): T => Math.clamp(a, lo, hi)
+fn nearest<T: INumber>(a: T): T => Math.round(a)
+
+fn main() {
+  let zero = 0.0
+  let nan = zero / zero
+
+  // An integer rounds to itself, exactly.
+  print(Math.round(5))
+  print(Math.round(9007199254740993i64))
+  print(Math.round(-9007199254740993i64))
+  print(Math.round((i53)7))
+  print(nearest(9007199254740993i64))
+  print(nearest(5))
+  print(nearest(2.5))
+  print(nearest(3.5))
+  print(nearest(2.5f32))
+  print(nearest(nan))
+  print(1.0 / nearest(-0.25))
+
+  print(low(1, 2))
+  print(low(9007199254740993i64, 9007199254740992i64))
+  print(low(nan, 1.0))
+  print(1.0 / low(zero, -zero))
+  print(high(1, 2))
+  print(high(9007199254740993i64, 9007199254740992i64))
+  print(high(1.0, nan))
+  print(size(-3))
+  print(size(-9007199254740993i64))
+  print(size(-2.5))
+
+  print(signOf(-5))
+  print(signOf(-7i64))
+  print(signOf(2.5))
+  print(signOf(nan))
+  print(signOf(-7i64) * signOf(3i64))
+  print(Math.sign(-7i64) * Math.sign(-3i64))
+  print(1.0 / Math.sign(-zero))
+
+  print(within(15, 0, 10))
+  print(within(9007199254740993i64, 0i64, 9007199254740992i64))
+  print(within(-1.5, 0.0, 2.0))
+  print(within(nan, 0.0, 1.0))
+
+  // The result of a call on literals is a plain number, not a literal type.
+  var k = Math.clamp(5, 0, 10)
+  k = k + 1
+  print(k)
+  print(Math.sign(5) == 1)
+}

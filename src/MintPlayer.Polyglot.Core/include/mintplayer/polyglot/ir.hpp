@@ -349,6 +349,9 @@ struct MakeCase : Expr { // union-case construction: C# `new Case(...)`, TS `{ t
     std::string unionName;
     std::string caseName;
     std::vector<MakeCaseField> fields;
+    // P46 D5 (#126): the value of a `match` or `if` arm (set in lowering). TS merges the object literals of several arms
+    // into one shape with optional payload fields, and infers a type parameter as `T | undefined` from it.
+    bool isArm = false;
     MakeCase(SourcePos p, Type t, std::string u, std::string c)
         : Expr(ExprKind::MakeCase, p, std::move(t)), unionName(std::move(u)), caseName(std::move(c)) {}
 };

@@ -1,0 +1,35 @@
+import { Math } from "std.math"
+import "std.io"
+fn main() {
+  let h: f64 = 0.5
+  print(Math.PI + Math.E)
+  print(Math.sqrt(h))
+  print(Math.isNaN(h))
+  print(Math.ln(h) + Math.log(h) + Math.log2(h) + Math.log10(h) + Math.exp(h) + Math.pow(h, h))
+  print(Math.sin(h) + Math.cos(h) + Math.tan(h) + Math.asin(h) + Math.acos(h) + Math.atan(h) + Math.atan2(h, h))
+  print(Math.sinh(h) + Math.cosh(h) + Math.tanh(h) + Math.asinh(h) + Math.acosh(2.0) + Math.atanh(h))
+  print(Math.trunc(h) + Math.floor(h) + Math.ceil(h))
+  print(Math.min(1, 2))
+  print(Math.min(1i64, 2i64))
+  print(Math.max(1, 2) == 2)
+  print(Math.abs(-3))
+  print(Math.abs(-3i64) * 2i64)
+  print(Math.sign(-3i64) * Math.sign(3i64))
+  print(Math.sign(5) == 1)
+  print(Math.clamp(5, 0, 10) == 3)
+  var k = Math.clamp(5, 0, 10)
+  k = k + 1
+  print(k)
+  print(Math.round(2.5))
+  print(Math.round(-0.5))
+  print(Math.round(2.5f32))
+  print(Math.roundHalfAwayFromZero(2.5))
+  print(Math.bigMul(3i64, 4i64))
+  print(Math.compareProducts(1i64, 2i64, 3i64, 4i64))
+  let z: f64 = -0.0
+  print(1.0 / Math.sign(z))
+  print(1.0 / Math.abs(z))
+  print(Math.sign(0.0 / 0.0))
+  print(Math.abs(0.0 / 0.0))
+  print(Math.clamp(0.0 / 0.0, 0.0, 1.0))
+}

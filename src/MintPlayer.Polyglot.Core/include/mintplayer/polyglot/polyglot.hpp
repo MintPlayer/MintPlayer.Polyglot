@@ -25,6 +25,9 @@ namespace mintplayer::polyglot {
 class Compiler {
 public:
     static std::string version();
+    // The logical name of every first-party std module (`std.io`, `std.encoding.cp1252`), in registry order. The prelude
+    // `std.core` is not a module. `polyglot --list-std` prints it, so a check can cover each module (P46 D7).
+    static std::vector<std::string> stdModules();
 };
 
 class Backend; // internal emit interface (backend.hpp); opaque on the public surface

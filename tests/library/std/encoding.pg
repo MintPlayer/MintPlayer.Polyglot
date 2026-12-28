@@ -1,0 +1,12 @@
+import { Encoding } from "std.encoding"
+import "std.io"
+fn main() {
+  for e in [Encoding.utf8(), Encoding.utf16le(), Encoding.ascii()] {
+    let x = e.withReplacementFallback()
+    let d = x.encode("ab")
+    print(x.decode(d))
+    print(x.decodeRange(d, 0, 1))
+    print(x.canEncode(65))
+    print(x.skipBom(d))
+  }
+}

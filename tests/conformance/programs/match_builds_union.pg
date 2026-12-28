@@ -1,0 +1,42 @@
+// #126: a lambda whose body is a `match` that builds a generic union, without a declared result type. On 0.11.0 the bare
+// `Nothing` came out as `new Nothing<T>()` on C#, where no `T` exists. On TS it ran, but `U` was inferred as
+// `string | undefined`, which fails `tsc --strict` (tests/library checks that).
+import { List } from "std.collections"
+import "std.sequences"
+import "std.strings"
+
+union Maybe<T> { Just(value: T), Nothing }
+
+fn put<U>(out: List<U>, v: U): bool {
+  out.add(v)
+  return true
+}
+
+fn collect<T, U>(xs: List<T>, f: (T) => Maybe<U>): List<U> {
+  let out: List<U> = []
+  for x in xs {
+    let kept = match f(x) {
+      Just(v) => put(out, v),
+      Nothing => false
+    }
+  }
+  return out
+}
+
+// The same through the prelude's Option: a native nullable crosses into `U?`.
+fn evenHalf(x: i32): i32? => if x % 2 == 0 { x / 2 } else { null }
+
+fn main() {
+  let xs: List<i32> = [1, 2, 3, 4]
+  let names = collect(xs, (x) => match x { 2 => Just("two"), 4 => Just("four"), _ => Nothing })
+  for n in names {
+    print(n.len())
+  }
+  var total = 0
+  for h in xs.mapNotNull((x) => evenHalf(x)) {
+    total += h
+  }
+  print(total)
+  // The same for an `if`, with the payload-free case first.
+  print(collect(xs, (x) => if x < 3 { Nothing } else { Just("big") }).count)
+}
