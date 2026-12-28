@@ -153,6 +153,10 @@ void d1Int128() {
     check(py.ok && has(py.code, "18446744073709551616") && has(py.code, "_pg_ck128("), "#111: Python checks the range");
     check(php.ok && has(php.code, "'18446744073709551616'") && has(php.code, "__pg_x128_mul("),
           "#111: PHP holds a large i128 as decimal text");
+    const std::string big = "import { Math } from \"std.math\"\nfn f(a: i64, b: i64): i53 => (i53)Math.bigMul(a, b)\n";
+    EmitResult mcs = compileStd(big, findTarget("csharp")), mphp = compileStd(big, findTarget("php"));
+    check(mcs.ok && has(mcs.code, "_pg_Math__bigMul(a, b)"), "#111: a std static with an expression body is called as its free function");
+    check(mphp.ok && has(mphp.code, "__pg_ck53("), "#111: PHP range-checks an i128 cast to i53");
     // #121: a literal beside a wider operand is a literal of that type, never a converted i32.
     const std::string beside = "fn f(x: i64, y: i128): bool => x == 9007199254740993 && y < 170141183460469231731687303715884105727\n";
     EmitResult bcs = compileStd(beside, findTarget("csharp")), bts = compileStd(beside, findTarget("typescript"));

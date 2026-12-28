@@ -239,7 +239,7 @@ public:
         for (const auto& c : unit.classes) {
             if (!c.isExtern) continue;
             for (const auto& mem : c.members) {
-                if (mem.kind != MemberKind::Method || !mem.bindings.empty() || mem.body.empty()) continue; // block bodies (free fns emit blocks)
+                if (mem.kind != MemberKind::Method || !mem.bindings.empty() || (mem.body.empty() && !mem.exprBody)) continue;
                 bool isStatic = false;
                 for (const auto& mod : mem.modifiers) if (mod == "static") isStatic = true;
                 const std::string fn = "_pg_" + c.name + "__" + mem.name;
@@ -688,7 +688,9 @@ public:
                 }
                 for (const auto& p : mem.params) f.params.push_back(irParam(p));
                 inExtension_ = instance; // `this` denotes the receiver -> `self`
-                f.body = block(mem.body);
+                // P45: a free function emits a block, so an expression body (`Math.bigMul`) becomes `return e`, as for a guard above
+                if (mem.exprBody) f.body.push_back(std::make_unique<ir::Return>(mem.exprBody->pos, expr(*mem.exprBody)));
+                else f.body = block(mem.body);
                 inExtension_ = false;
                 f.tempsUsed = endBody();
                 f.originModule = c.originModule;

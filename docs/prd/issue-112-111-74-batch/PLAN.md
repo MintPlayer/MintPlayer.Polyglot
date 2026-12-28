@@ -121,6 +121,7 @@ no runner, `gh run rerun <id> --failed` publishes, as it did for v0.10.10 and v0
 | Review of `7e8ad2c` | 2026-12-28: two findings in `Fixed`, both fixed (D20). Making it a class uncovered **#120**, new, fixed as D19 |
 | D1 | ✅ Built: `i128`, `Math.bigMul`, seven refusals. The expected output comes from `spikes/i128_expected.py`, not from a target |
 | A literal beside a wider operand | The `i128` test found **#121**, an older bug, fixed as D22; test `literal_beside_wide` |
+| CI on `i128` | Its test also found that a std static with an `=>` body was called as a bare `Math.bigMul`, and that PHP did not check an `i128` cast to `i53`. Both fixed |
 | S8 | ✅ Per call on TS: the `min` helper 6.1 ns, `Math.min` 5.9 ns; on `bigint` 26.6 ns against 30.0 ns for a bare comparison. The `typeof` test costs next to nothing |
 | C2 | ✅ SPEC §3, §4.1, §7.1, §7.2 and §9, the plugin guide, the C# and TS guides, the roadmap. SPEC §9 promised an opt-in strict-float mode that never existed; that claim is gone |
 

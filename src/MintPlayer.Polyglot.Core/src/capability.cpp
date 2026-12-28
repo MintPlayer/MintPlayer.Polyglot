@@ -92,8 +92,10 @@ public:
             // P40 B3: an extern class's .pg-bodied statics (std `string.fromCodePoint`) are real code — walk
             // them for the call/member-use records (missing bindings refuse), like any prelude body.
             if (d.isExtern) {
-                for (const auto& m : d.members)
+                for (const auto& m : d.members) {
                     for (const auto& s : m.body) stmt(s.get());
+                    if (m.exprBody) expr(m.exprBody.get());
+                }
                 continue;
             }
             // An `extern class` (e.g. the core prelude's Error/Iterable) is native-backed and not emitted —

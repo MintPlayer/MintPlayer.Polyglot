@@ -1272,6 +1272,7 @@
           [{"and": [{"eq": ["node.type", "i128"]}, {"eq": ["node.fromIsFloat", "true"]}]}, {"tmpl": [{"fn": "require", "args": ["pgX128"]}, "__pg_x128_float(", {"emit": "node.operand"}, ")"]}],
           [{"and": [{"eq": ["node.type", "i128"]}, {"eq": ["node.operandTypeName", "u64"]}]}, {"tmpl": [{"fn": "require", "args": ["pgX128"]}, "__pg_x128_u64(", {"emit": "node.operand"}, ")"]}],
           [{"and": [{"eq": ["node.type", "i128"]}, {"not": {"has": "node.convMethod"}}]}, {"emit": "node.operand"}],
+          [{"and": [{"eq": ["node.operandTypeName", "i128"]}, {"eq": ["node.type", "i53"]}]}, {"fn": "wrap", "args": [{"get": "node.type"}, {"emit": "node.operand"}]}],
           [{"and": [{"eq": ["node.operandTypeName", "i128"]}, {"eq": ["node.typeIsInt64", "true"]}]}, {"tmpl": [{"fn": "require", "args": ["pgX128"]}, "__pg_x128_i64(", {"emit": "node.operand"}, ")"]}],
           [{"and": [{"eq": ["node.operandTypeName", "i128"]}, {"eq": ["node.typeIsSmallInt", "true"]}]}, {"fn": "wrap", "args": [{"get": "node.type"}, {"tmpl": [{"fn": "require", "args": ["pgX128"]}, "__pg_x128_i64(", {"emit": "node.operand"}, ")"]}]}],
           [
