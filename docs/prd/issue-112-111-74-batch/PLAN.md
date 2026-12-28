@@ -112,8 +112,9 @@ no runner, `gh run rerun <id> --failed` publishes, as it did for v0.10.10 and v0
 | A4 (the two new functions), B1, B2, B3, C1 | 🔨 written 2026-12-28, syntax-checked; **not run** (CI). `std.money` is `polyfill/money.pg` with its helpers renamed |
 | S6 | ✅ by reading: a `.pg` body on an instance method of a generic extern class is supported (lower.cpp, "P42 slice 2"; `Bytes` does it). The static generic `List.filled` has no precedent, so CI decides |
 | S7 | ✅ by reading: `mergeDecls` and the per-module split carry enums from std modules; CI confirms |
-| S11 | 🔨 TS half measured: raw 0.90 ns, helper 1.71, inline check 1.79, `xs[i] ?? fail()` 0.87. The last form fires on a `null` element, so it is for non-nullable element types only. PHP and Python still to measure |
-| S8–S10; B4, D1, D2, C2 | ⬜ |
+| S9 | ✅ `spikes/i128.py`: PHP holds an `i128` as an int while it fits, else as a canonical decimal string. 4,000 pairs × 7 operations against Python: 0 wrong. `===`, the text and `Map` keys work on the value itself, without GMP or bcmath. A small add takes 98 ns, a large multiplication 3.9 µs, a large division 282 µs (digit by digit; improve it if a consumer divides large values in a loop) |
+| S11 | ✅ A read costs, in ns (raw / helper / inline): TS 0.90 / 1.71 / 0.87, PHP 52.8 / 103.2 / 39.2, Python 72.1 / 138.4 / 70.0. Inline is `xs[i] ?? fail()` on TS and PHP, and `xs[i] if i >= 0 else fail()` on Python. So the inline form is free, and no loop analysis is needed. `??` also fires on a `null` element, so a nullable or generic element type takes the helper; Python's inline form reads the index twice, so an index with effects does too |
+| S8, S10; B4, D1, D2, C2 | ⬜ B4 next. Writes need care: `xs[i] = v` checks after the value is evaluated, as C# does, and a compound `xs[i] += v` reads, checks and writes with the receiver and index evaluated once |
 
 **PHP cost note (B1):** `removeLast` copies the array, as `removeAt` always has: `offsetUnset` of the last item leaves a hole
 at the next `add`. It is O(n) there and O(1) on the other three. SPEC must say so (C2).
