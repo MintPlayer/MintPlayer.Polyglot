@@ -3788,13 +3788,16 @@ parentheses. #103 is size only. The maintainer allowed a split into two or three
 Evidence is in `ANALYSIS.md`, decisions D1–D10 in `PRD.md`, and spikes S1–S4, slices and the test matrix in its
 `PLAN.md`.
 
-## P45 — The same result on every target: #112, #111, #74 F1 — 📐 designed, red tests in (2026-12-28; PRD `docs/prd/issue-112-111-74-batch/`, 4-agent investigation, D1–D12 proposed, spikes S1–S5 run)
+## P45 — The same result on every target: #111–#117, #119, #120, #74 F1 — 🔨 built (2026-12-28; PRD `docs/prd/issue-112-111-74-batch/`, 4-agent investigation, D1–D21, spikes S1–S11)
 
 One pull request, branch `issue-112-111-74-batch`:
 - **#112:** an explicit `(f32)` cast rounds on every target, and an `i64`/`u64` rounds once.
 - **#111:** `HashMap`, `List` members with one bounds rule, `List.filled`, `min`/`max` that agree on NaN and −0,
-  `Math.roundHalfAwayFromZero` and `Math.compareProducts`. `unchecked`, `struct` and `i128` are not built (D10–D12).
-- **#74 F1:** `std.money` (`divRound`, `mulDivRound`, `allocate`), exact past 2^63.
+  `Math.roundHalfAwayFromZero`, `Math.compareProducts`, and a checked 128-bit `i128` with `Math.bigMul` (D13, D21). `unchecked` and
+  `struct` are declined on measurements (D11, D12).
+- **#74 F1:** `std.money` (`divRound`, `mulDivRound`, `allocate`, and the decimal `Fixed`), exact past 2^63.
+- **#113:** a list or array index outside `0..count` throws on every target (manifest key `indexCheck`).
+- **#119, #120:** a high `u64` on PHP, and `==` on record fields and nulls.
 
-The investigation also found bugs nobody had filed: `removeAt(-1)` removes the last item on three targets, `removeAll`
+The investigation also found bugs nobody had filed (#114–#117): `removeAt(-1)` removes the last item on three targets, `removeAll`
 overflows the stack on TS for a large list, and Python and PHP mishandle the edges of `floor`/`ceil`/`trunc`/`round`.

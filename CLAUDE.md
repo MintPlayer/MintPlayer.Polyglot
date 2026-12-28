@@ -215,7 +215,11 @@ emission. Python output is now a package (run with `python -m`).
 #104 adds a manifest key, `widenComparedRead`. TS writes a compared read that a call can change as
 `(c.code as number)`, because the language never narrows such a read and tsc did.
 
-**Next step:** P44 PR C (#103) to merge, issue #74, P23 verification, or the P22 tail.
+**P45** (issues #111–#117, #119, #120 and #74 F1; `docs/prd/issue-112-111-74-batch/`): the same result on every target. A checked
+`i128`, `HashMap`, `std.money` with `Fixed`, explicit `(f32)` casts that round, and list and array indexes that throw. A target
+plugin must now declare `indexCheck` and a `checkInt` entry for `i128`.
+
+**Next step:** issue #74 F2–F5, P23 verification, or the P22 tail.
 
 To verify a build: `pwsh scripts/build-and-test.ps1` (build → unit tests → differential C#/TS/Python
 conformance), or the **`/build-and-test`** skill.

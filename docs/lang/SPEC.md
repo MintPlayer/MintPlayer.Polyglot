@@ -71,7 +71,8 @@ reserved (§11).
 | `i8 i16 i32 i64` | `sbyte short int long` | `number` / `bigint` | `i64` → **`bigint`** in TS (§9); `i32` masked (§9) |
 | `u8 u16 u32 u64` | `byte ushort uint ulong` | `number` / `bigint` | `u64` → `bigint` in TS |
 | `i53` | `long` | `number` | **checked**, ±(2⁵³−1): a result outside the range throws (P42 R7, below); Python/PHP `int` |
-| `f32` | `float` | `number` | strict single-precision is opt-in (§9); see §3.D of the PRD |
+| `i128` | `System.Int128` (**.NET 7+**) | `bigint` | **checked**, ±(2¹²⁷−1): a result outside the range throws (P45, below); Python `int`, PHP `int` or decimal text |
+| `f32` | `float` | `number` | arithmetic runs in double precision outside C#; an `(f32)` cast rounds (below, §9) |
 | `f64` | `double` | `number` | the default float |
 | `bool` | `bool` | `boolean` | |
 | `char` | `char` | `number` (UTF-16 code unit) | a single UTF-16 code unit (§8) |
@@ -94,6 +95,11 @@ narrowing (`(i32)big`), lossy widening (`(f64)someI64` — loses precision past 
 `(f)(x)` stays a call and `(x) is Foo` a test (P43 D6). A narrow integer cast applies to the whole
 operand on every target (C# `(short)(c ? 1 : 0)`, P43 D2). A cast never fails silently and never miscompiles; it truncates toward zero (float→int)
 and wraps (narrowing) exactly as .NET does, mirrored on the JS side (`BigInt`/`Number`/`Math.trunc`/masking).
+**A cast the author writes always happens (P45, issue #112).** `(f32)x` rounds to the nearest `f32` on every target,
+also when `x` already has the type `f32`: `f32` arithmetic runs in double precision on TS, Python and PHP, so `(f32)(a * b)`
+is how a program asks for the C# result of one operation. An `i64` or `u64` cast to `f32` rounds once, straight from the
+integer; going through `f64` first would round twice and can give a neighbour. A cast that the compiler inserts for a
+lossless widening changes no value.
 Converting `string`↔number is **not** a cast — text parsing can fail (and C# can't cast `string`→`int`),
 so it is a fallible **static method on the type**: `i32.parse(s)` / `f64.parse(s)` (throwing an `Error`) and
 `i32.tryParse(s): i32?` / `f64.tryParse(s): f64?` (absent instead), on every integer and float scalar. A std
@@ -121,7 +127,7 @@ on C#, TS, Python and PHP (std.strings' `s.toI32()` is `i32.parse(s)`). Parsing 
   reads 64 bits and refuses a value outside ±(2⁵³−1).
 
 **The checked `i53` (P42 R7).** An integer of ±(2⁵³−1) that is a plain `number` on TS, so it is exact there without
-`bigint` and fast as a `Map` key. It is the one checked integer type: instead of wrapping (§9), every result
+`bigint` and fast as a `Map` key. It is a checked integer type (`i128`, below, is the other): instead of wrapping (§9), every result
 outside the range, and every cast into `i53` from a value outside it, throws an `Error` whose text is .NET's
 `"Arithmetic operation resulted in an overflow."` on all four targets.
 - Operators: `+ - * / %`, unary `-`, comparisons, and the compound forms (`h += d` is checked like `h = h + d`).
@@ -133,7 +139,27 @@ outside the range, and every cast into `i53` from a value outside it, throws an 
 - **Bitwise operators and shifts are refused on `i53`** (*"'&' is not supported on 'i53', a checked integer type
   (…); cast to 'i64' or 'u64' for bit operations"*): on JS numbers they act on 32 bits.
 - `i53` is an `IMapKey`, so it keys a `Map` or a `Set`.
+- **There is no `unchecked`** (P45 D11): out of range, a JS number rounds where C# and Python stay exact. In a hot line whose
+  operands are known to be small, compute in `f64` and cast once, which prints one check instead of one per operator:
+  `(i53)(((f64)cx + 33554432.0) * 67108864.0 + ((f64)cy + 33554432.0))`. Every intermediate must stay within ±2⁵³, or the result
+  is rounded without an error.
 - A plugin declares the check in `spec.checkInt` (`docs/plugin-authoring.md`); one without it is refused at load.
+
+**The checked `i128` (P45, issue #111).** An integer of ±(2¹²⁷−1), exact on every target, for the product of two `i64`
+values and sums of such products. `Math.bigMul(a: i64, b: i64): i128` is that product and never overflows. The range is
+symmetric, so `-x` always fits. It is checked as `i53` is, with the same `Error` text.
+- Every integer type widens into it implicitly, `u64` included. Literals go up to 2¹²⁷−1 (`170…727i128`, or without a
+  suffix where an `i128` is expected).
+- Operators: those of `i53`. The bitwise operators and shifts are refused.
+- Casts: into `i128`, a float truncates toward zero, and a NaN, an infinity or a value at or past ±2¹²⁷ throws. Out of it,
+  a cast to an `i64`, `u64` or narrower type keeps the low bits, a cast to `i53` is checked, and `(f64)` rounds to nearest.
+- `i128.parse` and `i128.tryParse` read decimal text. There is no `toHex` or `parseHex` on it.
+- It is an `IMapKey`, and `std.sequences` has the numeric operations for it.
+- **Refused, each with a message that names the alternative:** a literal pattern in `match`, a parameter default and a `for`
+  range (C#'s `Int128` has no constants); a cast to `f32` (.NET rounds it twice; cast to `f64` first); and a type argument
+  for `INumber`, so `Math.min`, `max`, `abs`, `sign` and `clamp` (PHP's own functions would compare a large one as a float).
+- **Cost:** C# and Python use native integers, and TS a `bigint`. PHP holds an `int` while the value fits and decimal text above
+  that, without GMP or bcmath: a small addition takes about 0.1 µs, a large multiplication 4 µs and a large division 0.3 ms.
 
 `f32.toBits(x): i32`, `f32.fromBits(b)`, `f64.toBits(x): i64` and `f64.fromBits(b)` reinterpret the IEEE-754
 bits (.NET's `BitConverter.SingleToInt32Bits` and friends). They are exact for every non-NaN value, ±0 and
@@ -200,6 +226,26 @@ sugar for the core `Array<T>` type (no import); the fixed-size contract is enfor
 **union** element composes safely on every target — e.g. `Node?[]` is C# `Node?[]` and TS `(Node | null)[]`
 (the union is parenthesized so the postfix `[]` binds correctly).
 
+**An index outside `0..count` throws (P45, issue #113)**, for reads and writes of a `List<T>` or a `T[]`, on every target.
+There is no index from the end, and a write never grows a list. The message is .NET's own: for a list *"Index was out of
+range. Must be non-negative and less than the size of the collection. (Parameter 'index')"*, for an array *"Index was
+outside the bounds of the array."* A store checks after its value has been computed, as C# does.
+
+**The members of `List<T>`** (P45, issue #111), next to `add`, `clear`, `removeAll` and `count`:
+
+| Member | Result |
+|---|---|
+| `insert(index, item)` | `index` may equal `count` |
+| `removeAt(index)` | |
+| `removeLast(): T` | the removed item; throws `Error("removeLast: the list is empty")` |
+| `removeRange(start, count)` | |
+| `addAll(items)` | reads the count first, so `xs.addAll(xs)` doubles the list |
+| `List.filled(n, value)` | a new list of `n` slots that all hold `value`: one class instance is shared by every slot |
+
+- A bad index or count is an `Error` with one text on every target, such as `"removeAt: index 5 is out of range for length 3"`.
+  On C# it is a `System.Exception`, not an `ArgumentOutOfRangeException`.
+- **Cost:** `removeLast` is O(1), except on PHP, where every removal copies the list: O(n).
+
 **Maps.** `std.collections` also declares an insertion-ordered dictionary (P40 B4):
 
 ```pg
@@ -233,6 +279,11 @@ extern class Map<K: IMapKey, V> {
 - **Costs:** `remove` is O(n) on C# (`OrderedDictionary` shifts its entry array) and O(1) elsewhere;
   `keys()`/`values()` copy, O(n). The PHP target keeps string keys prefixed so `"10"` never becomes the
   integer `10` (a bare PHP array coerces numeric strings), and decodes them in `keys()`.
+
+**`HashMap<K, V>`** (P45, issue #111) is the map without an order: `count`, `get`, `set`, `has`, `remove` and `clear`, each O(1)
+on every target, with `Map`'s keys and `Map`'s rule for `V`. It is a `Dictionary<K, V>` on C#; the other targets use what they
+use for `Map`. The targets would enumerate it in different orders, so it has no `keys()`, no `values()` and no `for`. Use `Map`
+where the order matters, and `HashMap` where C# removes from a large map.
 
 **Sets and queues.** `std.collections` also declares two `.pg` classes (P42 R6, D14), written once and emitted
 from the std collections file on TS, Python and PHP (§11):
@@ -563,7 +614,7 @@ interface imported from another module — P40 review r7: TS/PHP emitted `extend
 
 Generic bounds use `<T: Bound>`, multiple via `<T: A & B>` (C# `where`; TS intersection /
 structural). One built-in bound is **`INumber`** — a core marker constraint (like .NET's
-`System.Numerics.INumber<T>`) satisfied by the numeric scalars (`i8`..`u64`, `f32`, `f64`); `std.math`'s
+`System.Numerics.INumber<T>`) satisfied by the numeric scalars (`i8`..`u64`, `i53`, `f32`, `f64`; not `i128`, §3); `std.math`'s
 `min`/`max`/`abs`/`round` use it, and a non-numeric type argument is rejected at Polyglot compile time. It is
 compile-time-only — erased from the emitted C#/TS, which already type-check numeric operations.
 Bounds are enforced on **generic types as well as functions** — on every spelled type
@@ -1304,15 +1355,42 @@ changed.
 | `fold<A>(initial: A, f: (A, T) => A)` | `A`, left to right |
 | `sortWith(cmp: (T, T) => i32)` | a stable top-down merge sort into a new `List`; on a tie the earlier element goes first; the comparer calls are the same on every target, even for an inconsistent comparer |
 | `toList()` / `toArray()` | a copy |
-| `sum()` | numeric element types only: adds left to right and wraps like the element type's `+` (§3.C), unlike LINQ's checked `Sum`; an `f64` sum is not compensated (unlike Python 3.12's `sum()`). On `i53` it is checked like every `i53` result: a total past ±(2^53 − 1) throws instead of wrapping |
+| `sum()` | numeric element types only: adds left to right and wraps like the element type's `+` (§3.C), unlike LINQ's checked `Sum`; an `f64` sum is not compensated (unlike Python 3.12's `sum()`). On `i53` and `i128` it is checked like every result of those types: a total outside the range throws instead of wrapping |
 | `min()` / `max()` | numeric only; on an empty sequence they throw `Error("min: the sequence is empty")` / `Error("max: the sequence is empty")` |
 | `minOrNull()` / `maxOrNull()` | numeric only; `null` on an empty sequence |
+| `indexOf(item)` | `i32`, `-1` when absent; the element types of `contains` |
+| `indexWhere(pred)` | `i32`, the first accepted index or `-1` |
 | `contains(item)` | numeric, `string`, `bool` and `char` element types, whose `==` agrees on every target; for another element type write `xs.any((y) => y == x)` at a concrete type |
 
 On `f32`/`f64`, `min`, `max` and their `OrNull` forms return the **first NaN they meet** (NaN propagates, as JS
 `Math.min` does). The numeric operations are specializations (§6.3), one per element type, so calling them on
 a `List<T>` inside a generic body is a compile error (no extension applies), not a miscompile. A module that imports
 `std.sequences` but calls nothing from it emits nothing on C# and imports nothing on TS, Python and PHP.
+
+### 7.2 `std.money` and exact rounding (P45, issue #74 F1)
+
+`import "std.money"` computes with `i64` minor units (cents). It is written once in `.pg` and never leaves integers, so every
+target gives the same result. A result that does not fit an `i64` throws; nothing wraps.
+
+| Function | Result |
+|---|---|
+| `divRound(a, b, mode)` | `a / b`, rounded once |
+| `mulDivRound(a, num, den, mode)` | `a * num / den`, rounded once; the product may need 128 bits |
+| `allocate(total, weights)` | shares in proportion to the weights that always sum to `total` (largest remainder; on a tie the lower index) |
+
+`Rounding` is `HalfEven`, `HalfAwayFromZero`, `TowardZero` or `AwayFromZero`. The first two round to nearest and differ on a tie.
+
+**`Fixed(units, scale)`** is an immutable decimal, `units × 10^-scale`: `Fixed(1999, 2)` is 19.99. The scale is chosen at run time,
+from 0 to 18; the constructor refuses another one.
+- `plus`, `minus`, `compareTo` need equal scales; `rescale(digits, mode)` converts. `times` and `div` take the scale of the result
+  and a `Rounding`, and round once. They refuse operands and a result whose scales are more than 18 digits apart.
+- `negated()`, `split(weights)` (as `allocate`), `Fixed.parse(text, digits)` (more decimals than `digits` is an error, never a
+  rounding) and `toText()` (always `scale` decimals, no exponent, no culture).
+- `==` compares units **and** scale: 1.0 and 1.00 differ until one is rescaled. `compareTo` answers for the value.
+- The operations are methods, not operators: PHP has no operator overloading for them, and `times` and `div` need a rounding.
+
+`std.math` has two exact helpers next to it: `Math.roundHalfAwayFromZero(x)` for an `f64` (`Math.round` is half-to-even), and
+`Math.compareProducts(a, b, c, d)`, the sign of `a * b - c * d` on `i64` values without an overflow.
 
 ---
 
@@ -1499,12 +1577,15 @@ relaxation is **opt-in and named**, never silent:
 | `i32`/`u32`/sub-32 overflow | masked at op boundaries in TS (`\| 0`, `>>> 0`, `Math.imul`) so JS wraps like .NET; an unsigned bitwise result (`\|`/`&`/`^` on `u32`, `~` on any unsigned width) is masked to its width on TS, Python and PHP, and C# casts a sub-32 `~`/`-` back to its type | intermediate values below 2⁵³ that .NET would wrap are *not* re-masked unless typed `i32` — made explicit, not silent |
 | `i64`/`u64` | TS `bigint` (correct, slower) | — (the two-word `Long` once listed here was rejected in P42: every operator would become a call and `Map` keys by identity would break; when the values fit, the checked `i53` is the fast exact type) |
 | `i53` | **checked**: every result and every cast into `i53` outside ±(2⁵³−1) throws the same `Error` on every target (§3); exact on PHP too | — |
-| `f32` vs `f64` | `f32` rides a JS `number` (double); an `f32` literal is the nearest `f32` on every target, and `f32` **text** is faithful (the exact value widened to `f64`, §8) | `f32` **arithmetic** is relaxed: TS, Python and PHP compute it in double precision. Per-op `Math.fround` strict-float mode is opt-in (the Scala.js strict-floats tax) |
+| `i128` | **checked**: the same rule at ±(2¹²⁷−1) (§3); exact on PHP too | — |
+| list and array indexes | **checked**: an index outside `0..count` throws .NET's text on every target (§4.1) | — |
+| `f32` vs `f64` | `f32` rides a JS `number` (double); an `f32` literal is the nearest `f32` on every target, and `f32` **text** is faithful (the exact value widened to `f64`, §8) | `f32` **arithmetic** is relaxed: TS, Python and PHP compute it in double precision. An explicit `(f32)` cast around an operation rounds its result on every target (§3); there is no mode that does so for a whole program |
 | number text | **faithful**: integers invariant decimal, `f64` as ECMAScript `Number::toString`, culture- and ini-independent (§8) | — |
 | `toUpper`/`toLower` | **published best-effort tier:** JS and Python map full Unicode (`ß`→`SS`, final sigma), C# uses the invariant simple mapping, PHP is ASCII-only. ASCII text is identical everywhere | use the faithful `toUpperAscii`/`toLowerAscii` when identical output matters |
 | nullability | `null`/`undefined` normalized to one "absent" | — |
 | equality / hashing | `record` gets structural `==`/hash; `class` is identity; identity hash via side `WeakMap` in TS | — |
-| record fields in `==` | leaves compare strictly per their own `==`: value types and strings by value, `List<T>`/`T[]`/`Map<K, V>`/class fields by REFERENCE (the .NET default field comparer); nested records recurse structurally | — |
+| record fields in `==` | leaves compare strictly per their own `==`: value types and strings by value, `List<T>`/`T[]`/`Map<K, V>`/class fields by REFERENCE (the .NET default field comparer); nested records recurse structurally; a type's own `operator fn eq` wins (P45, issue #120). Two nulls are equal, and a null and a value are not | — |
+| `Math.min` / `Math.max` | as .NET on every target: a NaN on either side gives NaN, and −0 is smaller than +0 (P45, issue #111) | — |
 | `Math.round` half values | **half-to-even** (banker's — the .NET default) on every target; TS and PHP carry shims (their natives are half-up / half-away) | — |
 | shifts | count masked (`& 31` / `& 63`, the .NET rule) and result wrapped to the operand width on every target | — |
 | float `%` | C-style `fmod` (result takes the DIVIDEND's sign — the .NET/JS behavior); Python emits `math.fmod`, PHP `fmod()` | — |
@@ -1512,7 +1593,7 @@ relaxation is **opt-in and named**, never silent:
 | string index units | **faithful**: `len`/`charAt`/`codePointAt`/`substring`/`indexOf` count **UTF-16 code units** on every target — natively on C#/TS, through helpers on Python and PHP (§8; PHP requires `ext-iconv`). `"é".len()` is 1 and `"a😀b".len()` is 4 everywhere; `compareOrdinal` orders by code unit everywhere (an astral character sorts before U+E000–U+FFFF) | — |
 | lone surrogates | a `substring`/`charAt` that splits a pair holds the lone half faithfully (its `len`, `codePointAt` and printed U+FFFD agree everywhere), and every std search matches it by UTF-16 code unit on every target: `indexOf`, `contains`, `startsWith`, `endsWith`, `replaceAll` and `split` agree (`"a\u{1F600}".contains(hi)` is true and `split(hi)` gives 2 parts on all four; Python/PHP switch to the UTF-16 view only when an operand holds a lone half) | **published caveat:** on Python and PHP, two lone halves joined by `+` are not re-paired for `==` (`"\u{1F600}".substring(0, 1) + "\u{1F600}".substring(1, 2) == "\u{1F600}"` is true on C#/TS, false on Python/PHP); `print` still shows the paired character |
 | float bit casts | `f32/f64.toBits`/`fromBits` are exact for every non-NaN value (±0 and the infinities included), and binary reads/writes of floats go through them | **published caveat:** a NaN's payload is target-defined: JS engines may canonicalize a NaN written through a `DataView`, and C#'s `double.NaN` is a different bit pattern from JS's. A NaN stays a NaN everywhere |
-| PHP `u64` at or above 2⁶³ | a `u64` read from bytes, parsed by `parseHex` or produced by a bit cast keeps its **bit pattern** (a negative PHP int), so writing it back, `toHex` and the bitwise operators agree with C# | **published caveat:** its decimal text and ordering comparisons on PHP are those of the negative int (print it through `toHex`) |
+| PHP `u64` at or above 2⁶³ | a `u64` read from bytes, parsed by `parseHex`, written as a literal or produced by a bit cast keeps its **bit pattern** (a negative PHP int), so writing it back, `toHex`, the bitwise operators, `>>` and a cast to a float or an `i128` agree with C# (P45, issue #119) | **published caveat:** its decimal text and ordering comparisons on PHP are those of the negative int (print it through `toHex` or as an `i128`) |
 | `codePoints()` | iterates code points on every target | **published caveat:** a lone surrogate is U+FFFD on C# (`EnumerateRunes`) and kept as is on TS/Python; PHP's `preg_split('//u')` fails on the ill-formed string |
 | text encodings | **faithful to .NET 10**: `std.encoding` and its code pages are one `.pg` implementation over tables generated from .NET 10 (`scripts/gen-encoding-tables.ps1`), so every target encodes and decodes byte-for-byte as .NET 10 does, best-fit and replacement characters included (§8). No target's native codec is used | — (a later .NET that moves a mapping is a table regeneration, gated by CI's `encoding tables (-Verify)` job) |
 
