@@ -157,18 +157,20 @@ void run_p42_stdfiles() {
         check(noStdFile, "P42 D21: C# writes no std module file");
     }
 
-    // ---- Extern-only modules emit nothing; a linked module gets its file even when nothing calls it ----
+    // ---- A linked std module gets its file even when nothing calls it; only a file whose code is called is imported ----
     {
         EmitResult math = compile("import { Math } from \"std.math\"\nfn root(): f64 => Math.sqrt(4.0)\n",
                                   findTarget("typescript"));
-        check(math.ok && math.modules.empty() && !has(math.code, "__polyglot_std_"),
-              "P42 D21: std.math (extern-only) gets no file and no import");
-        // compileStd links io, math and collections; std.io and std.collections (Set, Queue: P42 slice 6) have
-        // emitted declarations, std.math has none.
+        // P45: std.math has code of its own now (compareProducts, roundHalfAwayFromZero), so it gets a file. A root
+        // that calls only its bindings still does not import it.
+        check(math.ok && stdFile(math, "__polyglot_std_math") && stdFileCount(math) == 1 &&
+                  !has(math.code, "__polyglot_std_"),
+              "P42 D21: a root that uses only std.math's bindings does not import its file");
+        // compileStd links io, math and collections, which all have emitted declarations.
         EmitResult linked = compileStd("fn f(): i32 => 1\n", findTarget("typescript"));
         const ModuleFile* io = stdFile(linked, "__polyglot_std_io");
         const ModuleFile* col = stdFile(linked, "__polyglot_std_collections");
-        check(linked.ok && io && io->stdModule && col && col->stdModule && stdFileCount(linked) == 2 &&
+        check(linked.ok && io && io->stdModule && col && col->stdModule && stdFileCount(linked) == 3 &&
                   !has(linked.code, "__polyglot_std_io") && !has(linked.code, "__polyglot_std_collections"),
               "P42 D21: a linked std.io and std.collections get their files although this root calls none of them "
               "(and imports neither)");

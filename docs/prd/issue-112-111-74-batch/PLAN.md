@@ -121,4 +121,5 @@ at the next `add`. It is O(n) there and O(1) on the other three. SPEC must say s
 
 | | |
 |---|---|
-| Draft pull request | opened 2026-12-28 so that CI can check the compiler slices; it is not ready for the queue until B4, D1, D2 and C2 are in |
+| CI round 1 | 2026-12-28: every new unit test passed, and every new conformance program except two on PHP: `round` on PHP before 8.4 (#116) and a `u64` literal above 2^63 (**#119**, new). Five older unit tests failed: two on the names of helper locals, three on facts this pull request changes (`std.math` now has code and gets a file). S6 and S7 are confirmed |
+| Draft pull request (#118) | opened 2026-12-28 so that CI can check the compiler slices; it is not ready for the queue until B4, D1, D2 and C2 are in |

@@ -494,6 +494,18 @@ std::string IrExprCtx::get(const std::string& path) const {
     if (path == "spec.nullLit")  return spec_.nullLit;
     if (path == "spec.trueLit")  return spec_.trueLit;
     if (path == "spec.falseLit") return spec_.falseLit;
+    // P45 (issue #119): a u64 literal above the i64 range, as the bitwise complement of its value, which always fits an
+    // i64. A target that keeps a u64's bit pattern in a signed 64-bit int spells the literal `~<this>`; "" otherwise.
+    if (path == "node.u64Complement" && e_.kind == ir::ExprKind::Int && e_.type.kind == TypeRef::Kind::Named &&
+        e_.type.name == "u64") {
+        std::string digits;
+        for (char c : static_cast<const ir::IntLit&>(e_).text) if (c != '_') digits += c;
+        int base = 10;
+        if (digits.size() > 2 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) base = 16;
+        else if (digits.size() > 2 && digits[0] == '0' && (digits[1] == 'b' || digits[1] == 'B')) base = 2;
+        const unsigned long long v = std::strtoull(digits.c_str() + (base == 10 ? 0 : 2), nullptr, base);
+        return v > 9223372036854775807ULL ? std::to_string(~v) : std::string();
+    }
     if (path == "node.text") {
         if (e_.kind == ir::ExprKind::Int)   return static_cast<const ir::IntLit&>(e_).text;
         if (e_.kind == ir::ExprKind::Float) return static_cast<const ir::FloatLit&>(e_).text;

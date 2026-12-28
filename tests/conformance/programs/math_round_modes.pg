@@ -34,4 +34,6 @@ fn main() {
   }
   print(1.0 / Math.trunc(-0.5))
   print(1.0 / Math.ceil(-0.5))
+  print(1.0 / Math.round(-0.49999999999999994))
+  print(Math.round(-1.5000000000000002))
 }
