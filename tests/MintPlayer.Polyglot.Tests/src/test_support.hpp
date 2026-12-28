@@ -205,3 +205,4 @@ void run_p42_scale();         // P42 (issue #83) slice 8: one read per module, t
 void run_p43();               // P43 (issues #85, #86, #89–#99): the spikes and the batch's pins
 void run_p44();               // P44 (issues #101–#104, #106–#108): the Mercator batch's pins
 void run_p45();               // P45 (issues #112, #111, #74 F1): the same result on every target
+void run_p46();               // P46 (issues #122-#126): the generated TypeScript type-checks

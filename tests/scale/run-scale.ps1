@@ -66,6 +66,7 @@ if ($NuGet) {
 if (-not $Work) { $Work = Join-Path ([System.IO.Path]::GetTempPath()) "polyglot-scale-$Target" }
 New-Item -ItemType Directory -Force $Work | Out-Null
 $gen = Join-Path $PSScriptRoot "gen-scale-project.ps1"
+. (Join-Path $PSScriptRoot "scale-verdict.ps1")
 
 $rows = [System.Collections.Generic.List[object]]::new()
 $failed = $false
@@ -198,7 +199,6 @@ foreach ($t in $Tops) {
     $cold = @($rows | Where-Object { $_.Tops -eq $t -and $_.Phase -eq 'cold' -and $_.Rc -eq 0 })
     # The 60 s gate reads EVERY cold build at the largest size: the slowest one must pass.
     $atLarge = $cold | Where-Object { $_.N -eq $large } | Sort-Object Seconds -Descending | Select-Object -First 1
-    $atSmall = $cold | Where-Object { $_.N -eq $small } | Select-Object -First 1
     if (-not $atLarge) { continue } # its failure is reported above
     $nCold = @($cold | Where-Object { $_.N -eq $large }).Count
     $slowest = if ($nCold -gt 1) { " (the slowest of $nCold)" } else { "" }
@@ -210,25 +210,11 @@ foreach ($t in $Tops) {
     } else {
         Write-Host "[PASS] $Target tops=$t`: the $large-module cold build took $($atLarge.Seconds) s$slowest (limit $limit s)"
     }
-    if ($atSmall -and $large -gt $small) {
-        # The ratio reads the FASTEST build of each size, over every phase and round: every phase is a full build
-        # (the CLI keeps nothing across processes), so the minimum steadies a ratio against runner noise.
-        $best = @{}
-        foreach ($sz in @($small, $large)) {
-            $best[$sz] = ($rows | Where-Object { $_.Tops -eq $t -and $_.N -eq $sz -and $_.Rc -eq 0 } |
-                Measure-Object -Property Seconds -Minimum).Minimum
-        }
-        $raw = $best[$large] / [math]::Max($best[$small], 0.001)
-        $workRatio = $atLarge.ClosureLines / [math]::Max($atSmall.ClosureLines, 1)
-        $ratio = [math]::Round($raw * ($large / $small) / $workRatio, 2)
-        $why = "best($large)/best($small) = $([math]::Round($raw, 2)) over x$([math]::Round($workRatio, 2)) the work" +
-               " = $ratio per x$([math]::Round($large / $small, 2)) work (limit $MaxRatio)"
-        if ($ratio -gt $MaxRatio) {
-            $failed = $true
-            Write-Host "[FAIL] $Target tops=$t`: $why"
-        } else {
-            Write-Host "[PASS] $Target tops=$t`: $why"
-        }
+    # The growth verdict is a pure function of the rows (test-scale-verdict.ps1 tests it without a compiler).
+    $verdict = Get-GrowthVerdict -Rows $rows -Tops $t -Small $small -Large $large -MaxRatio $MaxRatio
+    if ($verdict) {
+        if (-not $verdict.Pass) { $failed = $true }
+        Write-Host "[$(if ($verdict.Pass) { 'PASS' } else { 'FAIL' })] $Target tops=$t`: $($verdict.Why)"
     }
 }
 if ($failed) { exit 1 }

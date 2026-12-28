@@ -1,0 +1,10 @@
+import { MetaGroup, MetaMember } from "std.meta"
+import "std.collections"
+import "std.io"
+fn main() {
+  let ms = List<MetaMember<i32, string, i32>>()
+  ms.add(MetaMember<i32, string, i32>("a", "b", (t) => t, null))
+  let g = MetaGroup<i32, string, i32, string>("T", null, ms)
+  print(g.typeName)
+  print(g.members.count)
+}

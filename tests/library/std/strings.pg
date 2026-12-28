@@ -1,0 +1,21 @@
+import "std.strings"
+import "std.collections"
+import "std.io"
+fn main() {
+  let s = " Ab "
+  print(s.isEmpty())
+  print(s.len())
+  print(s.toUpper() + s.toLower() + s.toUpperAscii() + s.toLowerAscii() + s.trimAscii())
+  for c in s.codePoints() {
+    print(c)
+  }
+  print("12".toI32())
+  print(s.startsWith("a"))
+  print(s.endsWith("a"))
+  print(s.contains("a"))
+  print(compareOrdinal("a", "b"))
+  print(string.fromCodePoint(65))
+  print(s.charAt(0) + s.substring(0, 1) + s.replaceAll("A", "B"))
+  print(s.codePointAt(0) + s.indexOf("A") + s.indexOf("A", 1))
+  print(s.split("A").count)
+}

@@ -30,6 +30,8 @@ on:
       - 'plugins/**'
       - 'scripts/**'
       - 'CMakeLists.txt'
+      - 'package.json'
+      - 'package-lock.json'
       - '.github/workflows/ci.yml'
   push:
     branches: [master]
@@ -142,6 +144,13 @@ jobs:
             dotnet: 10.0.x
             node: 22
             run: pwsh -NoProfile -File tests/conformance/run-conformance.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot"
+
+          # P46 (#122, #123): tsc --strict over the TypeScript of every conformance program, sample and std module, as a
+          # library and as a browser project. The conformance leg strips the types, so only this leg sees a type error.
+          # -InstallTypeScript runs `npm ci` for the TypeScript pinned in package.json.
+          - leg: library
+            node: 22
+            run: pwsh -NoProfile -File tests/library/run-library.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" -InstallTypeScript
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -197,6 +206,10 @@ jobs:
 
       - name: Restore executable bits
         run: chmod +x build/polyglot build/polyglot-tests
+
+      # P46 (#124): the verdict itself, on recorded and constructed measurements. Needs no compiler.
+      - name: Test the scale verdict
+        run: pwsh -NoProfile -File tests/scale/test-scale-verdict.ps1
 
       - name: Build the scale fixture and check the gates
         run: pwsh -NoProfile -File tests/scale/run-scale.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" -Target ${{ matrix.target }} -Work /tmp/polyglot-scale

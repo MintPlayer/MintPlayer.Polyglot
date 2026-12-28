@@ -109,6 +109,7 @@
     <ClCompile Include="src\tests_p43.cpp" />
     <ClCompile Include="src\tests_p44.cpp" />
     <ClCompile Include="src\tests_p45.cpp" />
+    <ClCompile Include="src\tests_p46.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\test_support.hpp" />

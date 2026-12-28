@@ -1,0 +1,25 @@
+import "std.sequences"
+import "std.collections"
+import "std.io"
+fn run(l: List<i64>, a: i32[]) {
+  print(l.map((x) => x).count + l.mapNotNull((x) => x).count + l.filter((x) => true).count)
+  print(l.any((x) => true))
+  print(l.all((x) => true))
+  print(l.firstOrNull((x) => true) ?? 0i64)
+  print(l.lastOrNull((x) => true) ?? 0i64)
+  print(l.indexWhere((x) => true) + l.countWhere((x) => true))
+  print(l.fold(0i64, (s, x) => x))
+  print(l.sortWith((x, y) => 0).toList().toArray().count)
+  print(l.sum() + l.min() + l.max())
+  print(l.minOrNull() ?? 0i64)
+  print(l.maxOrNull() ?? 0i64)
+  print(l.contains(1i64))
+  print(l.indexOf(1i64))
+  print(a.map((x) => x).count + a.filter((x) => true).count + a.sum() + a.min() + a.max() + a.indexOf(1))
+  print(a.sortWith((x, y) => 0).toArray().count)
+}
+fn main() {
+  let l = List<i64>()
+  l.add(1i64)
+  run(l, [1, 2])
+}

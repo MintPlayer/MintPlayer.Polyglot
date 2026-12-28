@@ -1,0 +1,19 @@
+import { Fixed, Rounding, divRound, mulDivRound, allocate } from "std.money"
+import "std.collections"
+import "std.io"
+fn main() {
+  print(divRound(10i64, 3i64, Rounding.HalfEven))
+  print(mulDivRound(10i64, 2i64, 3i64, Rounding.TowardZero))
+  let w = List<i64>()
+  w.add(1i64)
+  w.add(2i64)
+  print(allocate(10i64, w).count)
+  let a = Fixed.parse("1.50", 2)
+  let b = Fixed(5i64, 1)
+  print(a.rescale(1, Rounding.AwayFromZero).toText())
+  print(a.plus(a).minus(a).negated().toText())
+  print(a.times(b, 2, Rounding.HalfAwayFromZero).div(b, 2, Rounding.HalfEven).toText())
+  print(a.compareTo(a))
+  print(a.split(w).count)
+  print(a == b)
+}
