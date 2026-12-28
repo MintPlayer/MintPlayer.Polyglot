@@ -125,6 +125,12 @@ void c1Money() {
         "fn vat(a: i64): i64 => mulDivRound(a, 21i64, 100i64, Rounding.HalfAwayFromZero)\n"
         "fn split(a: i64): List<i64> => allocate(a, [1i64, 1i64, 1i64])\n",
         "#74 F1: std.money");
+    // D14: the Fixed type, with its static parse and named methods.
+    compilesEverywhere(
+        "import { Fixed, Rounding } from \"std.money\"\n"
+        "fn vat(price: string): string => Fixed.parse(price, 2).times(Fixed(21i64, 2), 2, Rounding.HalfEven).toText()\n"
+        "fn total(a: Fixed, b: Fixed): Fixed => a.plus(b).rescale(3, Rounding.HalfEven)\n",
+        "#74 F1: std.money Fixed");
 }
 
 } // namespace

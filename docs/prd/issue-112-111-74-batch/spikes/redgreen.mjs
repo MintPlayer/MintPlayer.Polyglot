@@ -19,6 +19,8 @@ const all = ["cast_f32_rounds", "math_min_max_special", "math_round_modes", "mat
 
 const polyfilled = {
   money_rounding: s => s.replace('"std.money"', '"./money"'),
+  money_fixed: s => s.replace('import { Fixed, Rounding } from "std.money"',
+    'import { Fixed } from "./fixed"\nimport { Rounding } from "./money"'),
   math_round_modes: s => s.replaceAll("Math.roundHalfAwayFromZero", "roundHalfAwayFromZero")
     .replace('import { Math } from "std.math"', 'import { Math } from "std.math"\nimport { roundHalfAwayFromZero } from "./mathx"'),
   math_compare_products: s => s.replaceAll("Math.compareProducts", "compareProducts")
