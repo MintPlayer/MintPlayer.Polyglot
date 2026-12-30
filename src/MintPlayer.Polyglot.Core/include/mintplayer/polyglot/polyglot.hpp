@@ -204,6 +204,7 @@ enum class StdPackage { None, Use, Build };
 struct LibConfig {
     std::vector<std::string> libs;
     StdPackage stdPackage = StdPackage::None;
+    bool library = false; // P47 D17: this project is a library, so it emits every attribute, queried here or not
     // P47: says that a module (its canonical path) belongs to another library. Asked once per user module and target.
     // Unset, or no value = a module of this project.
     std::function<std::optional<ExternalModule>(const std::string& target, const std::string& origin)> externalModule;

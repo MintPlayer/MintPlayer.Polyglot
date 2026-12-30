@@ -6,6 +6,7 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -4207,6 +4208,29 @@ struct ModuleEdges {
     }
 };
 
+// P47 D8: removes every body of a library's files in which the checker ignored an error. That code has no complete types, and
+// it is not generated here, so lowering must not see it.
+static void dropBodies(CompilationUnit& unit, const std::set<int>& files) {
+    if (files.empty()) return;
+    for (auto& f : unit.functions)
+        if (files.count(f.pos.fileId)) f.body.clear();
+    for (auto& e : unit.extensions)
+        if (files.count(e.pos.fileId)) { e.body.clear(); e.exprBody.reset(); }
+    const auto members = [&](auto& decls) {
+        for (auto& d : decls)
+            if (files.count(d.pos.fileId))
+                for (auto& m : d.members) {
+                    m.body.clear();
+                    m.setterBody.clear();
+                    m.exprBody.reset();
+                    m.exprBodied = false;
+                    m.init.reset();
+                }
+    };
+    members(unit.records);
+    members(unit.classes);
+}
+
 bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfig& lib, DiagnosticBag& diags,
                  SemanticModel* model, const SemanticRequest* req, SourceMap* src, ImportGraph* graph = nullptr,
                  std::set<std::string>* importedStd = nullptr, ModuleEdges* edgesOut = nullptr,
@@ -4308,7 +4332,18 @@ bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfi
     }
     {
         PhaseTimer timer("sema"); // P43 S1
+        if (src && lib.externalModule) { // P47 D8
+            auto known = std::make_shared<std::map<int, bool>>();
+            diags.setForeignFiles([src, known, &lib](int fid) {
+                auto [at, isNew] = known->emplace(fid, false);
+                if (isNew && fid > 0 && fid < static_cast<int>(src->files.size()))
+                    at->second = lib.externalModule(std::string(), src->files[fid]).has_value();
+                return at->second;
+            });
+        }
         check(unit, diags, model, req, src ? &vis : nullptr);
+        diags.setForeignFiles(nullptr);
+        dropBodies(unit, diags.filesWithIgnoredErrors());
     }
     // D16: names are visible only to the module that imports them. Needs the per-module file ids (src).
     if (src && !diags.hasErrors()) {
@@ -5633,6 +5668,10 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         result.diagnostics = diags.items();
         return result;
     }
+    if (lib.library) // P47 D17: another project's `Meta` query may ask for an attribute that no query here does
+        for (const auto& r : unit.records)
+            if (r.isAttribute && std::find(unit.metaMaterialized.begin(), unit.metaMaterialized.end(), r.name) == unit.metaMaterialized.end())
+                unit.metaMaterialized.push_back(r.name);
     // P43 D14(c): each root's closure — what compileMany holds each root's result to. (The core-type check covers
     // every user module, roots included: runFrontEnd, slice 14b.)
     std::vector<std::set<std::string>> rootClosure; // per root: it, its imports' closure, the ambient modules

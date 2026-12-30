@@ -911,6 +911,7 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg,
     LibConfig lib = parseLibList(libArg);
     lib.externalModule = cli::externalModules(libraries);
     lib.stdPackage = usesLibraries(pc, {absInput}) ? StdPackage::Use : StdPackage::None; // P47 D20
+    lib.library = !pc.library.name.empty();
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
     // P38/issue #69: watch mode builds its own LibConfig, so an option threaded only through buildGroup
     // would silently not apply here. (P40 B1: target options ride on libForTarget, so they apply here too.)
@@ -1174,6 +1175,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
     const auto libraries = librariesOf(pc, entryDir, o.libraryDirs); // P47 D11
     lib.externalModule = cli::externalModules(libraries);
     lib.stdPackage = usesLibraries(pc, inputs) ? StdPackage::Use : StdPackage::None; // P47 D20
+    lib.library = !pc.library.name.empty();
     const auto noteLibraries = [&] { // the depfile: the .pg files of a library are in the closure, its manifest is not
         for (const auto& [name, l] : libraries->loaded())
             run.deps.insert(cli::utf8((l.dir / cli::kLibraryManifest).make_preferred()));
@@ -1894,6 +1896,7 @@ int runCheck(const std::vector<std::string>& args) {
     LibConfig lib = parseLibList(libArg);
     lib.externalModule = cli::externalModules(libraries);
     lib.stdPackage = usesLibraries(pc, {input}) ? StdPackage::Use : StdPackage::None; // P47 D20
+    lib.library = !pc.library.name.empty();
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
     lib.targetOptions = cli::targetOptionsFn(pc, {}, fs::absolute(input)); // P40 B1: same refusals as build
     lib.sourceRoot = sourceRootOf(pc);                                     // P43 D18: as build
@@ -1928,6 +1931,39 @@ int runCheck(const std::vector<std::string>& args) {
 // `polyglot pack --version <version> [--out <dir>] [--library <dir>]…` (P47 D6, issue #129): writes the `polyglot/` folder that
 // goes into every package of this library. It holds the .pg files the config's `include` rules match (without rules: all of
 // them under the source root) and everything they import. The code must compile for every language in `library.packages`.
+// P47 D15 (issue #129): a TypeScript project imports each module by its path (`@x/solver/geo/part`), and npm lets it do so only
+// for what `exports` in the package.json allows. Returns what is wrong, "" = every module can be imported. A folder without
+// that package's package.json is not judged: the package may be laid out elsewhere.
+std::string missingNpmExports(const fs::path& dir, const std::string& package, const std::map<std::string, std::string>& modules) {
+    std::string text, err;
+    if (!readFile(dir / "package.json", text)) return {};
+    const json::Value v = json::parse(text, err);
+    if (!err.empty() || v.kind != json::Value::Kind::Object) return {}; // npm reports a broken file better
+    if (v["name"].asString() != package) return {};
+    const std::string hint = "; add \"exports\": { \"./*\": { \"types\": \"./dist/*.d.ts\", \"default\": \"./dist/*.js\" } }, with the folder of your compiled files";
+    const json::Value& exports = v["exports"];
+    if (exports.isNull()) return "the package.json has no \"exports\", so nobody can import the library's modules by their path" + hint;
+    const auto exported = [&](const std::string& path) {
+        bool found = false;
+        if (exports.kind != json::Value::Kind::Object) return false;
+        for (const auto& [key, value] : exports.members) {
+            const std::size_t star = key.find('*');
+            const bool hit = star == std::string::npos
+                                 ? key == path
+                                 : path.size() >= key.size() && path.compare(0, star, key, 0, star) == 0 &&
+                                       path.compare(path.size() - (key.size() - star - 1), std::string::npos, key, star + 1, std::string::npos) == 0;
+            if (hit && value.isNull()) return false; // `"./internal/*": null` closes it
+            found = found || hit;
+        }
+        return found;
+    };
+    for (const auto& [rel, _] : modules) {
+        const std::string path = "./" + fs::path(rel).replace_extension().generic_string();
+        if (!exported(path)) return "\"exports\" in the package.json does not cover the module '" + path + "', so nobody can import it" + hint;
+    }
+    return {};
+}
+
 int runPack(const std::vector<std::string>& args) {
     std::string version;
     fs::path outArg;
@@ -2023,6 +2059,11 @@ int runPack(const std::vector<std::string>& args) {
         l.packages[target] = std::move(p);
     }
 
+    for (const BackendHandle& h : gate)
+        if (h.backend()->relativeImports().style == "esm") // its packages are npm packages
+            if (const std::string wrong = missingNpmExports(pc.dir, pc.library.packages.at(h.name()), files); !wrong.empty())
+                return refuse(1, wrong);
+
     // It compiles for every published language. A file that no other one imports is a root; the rest is checked with it.
     bool ok = true;
     std::set<std::string> compiled;
@@ -2032,6 +2073,7 @@ int runPack(const std::vector<std::string>& args) {
         LibConfig lib = parseLibList(pc.lib);
         lib.externalModule = cli::externalModules(libraries);
         lib.stdPackage = StdPackage::Use;
+        lib.library = true;
         lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
         lib.targetOptions = cli::targetOptionsFn(pc, options, canon);
         lib.sourceRoot = root.string();
@@ -2556,6 +2598,7 @@ struct LspServer {
         lib.forbiddenIdentifiers = ctx.forbidden;
         lib.externalModule = cli::externalModules(ctx.libraries);
         lib.stdPackage = usesLibraries(ctx.pc, {fs::path(uriToPath(uri))}) ? StdPackage::Use : StdPackage::None;
+        lib.library = !ctx.pc.library.name.empty();
         lib.targetOptions = cli::targetOptionsFn(ctx.pc, {}, fs::path(uriToPath(uri)));
         lib.sourceRoot = sourceRootOf(ctx.pc); // P43 D18: as build
         EmitResult r = compile(text_[uri], tgt, &resolver, lib,

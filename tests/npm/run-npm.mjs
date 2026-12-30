@@ -78,6 +78,12 @@ const project = (name, library, sources, extra = {}) => {
     b = run(process.execPath, [tsc, "-p", dir], dir);
     check(b.rc === 0, `${name}: tsc --strict accepts the output`, b.out);
     if (library) {
+        // `pack` refuses a package.json whose `exports` does not cover the modules (P47 D15)
+        const manifest = readFileSync(join(dir, "package.json"), "utf8");
+        put(join(dir, "package.json"), { ...JSON.parse(manifest), exports: { ".": "./dist/index.js" } });
+        b = run("npx", ["--no-install", "polyglot", "pack", "--version", "1.2.3"], dir);
+        check(b.rc === 1 && b.out.includes("does not cover the module"), `${name}: pack refuses a module that npm would hide`, b.out);
+        put(join(dir, "package.json"), manifest);
         b = run("npx", ["--no-install", "polyglot", "pack", "--version", "1.2.3"], dir);
         check(b.rc === 0, `${name}: polyglot pack`, b.out);
         b = run("npm", ["pack", "--pack-destination", dir], dir);

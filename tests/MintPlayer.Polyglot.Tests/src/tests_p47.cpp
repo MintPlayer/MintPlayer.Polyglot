@@ -460,9 +460,51 @@ void d1StdPackage() {
     }
 }
 
+// #129 (D8, D17): an error inside a library's body is not the user's; a library emits every attribute.
+void c6LibraryRules() {
+    const std::string lib = "/libs/circuits/";
+    auto config = [&] {
+        LibConfig l;
+        l.sourceRoot = "/app";
+        l.externalModule = [lib](const std::string&, const std::string& origin) -> std::optional<ExternalModule> {
+            if (origin.rfind(lib, 0) != 0) return std::nullopt;
+            return ExternalModule{"circuits", "circuits", origin.substr(lib.size(), origin.size() - lib.size() - 3), "/libs/circuits", {}};
+        };
+        return l;
+    };
+    const std::string part = "import { Part, twice, len2 } from \"circuits/part\"\n";
+    for (const char* t : {"csharp", "typescript", "python", "php"}) {
+        const std::string tag = std::string("P47 D8: on ") + t;
+        TwoRootResolver res;
+        res.files[lib + "part.pg"] =
+            "class Part {\n  let size: i32 = \"wide\"\n  fn load(): f64 => missing(1)\n  fn wide(): bool {\n    let x: i32 = \"a\"\n  }\n}\n"
+            "fn twice(p: Part): f64 {\n  let y: string = 3\n  return p.gone() * 2.0\n}\nextension fn string.len2(): i32 => this.nothing\n";
+        EmitResult r = compile(part + "class Bulb : Part {\n}\nfn f(): f64 => twice(Bulb()) + Part().load()\nfn g(): i32 => \"a\".len2()\n", findTarget(t), &res, config(), "/app/main.pg");
+        check(r.ok, tag + " errors inside a library's bodies do not stop a project that uses it (" + firstErr(r) + ")");
+        r = compile(part + "fn f(): f64 => missing(1)\n", findTarget(t), &res, config(), "/app/main.pg");
+        check(!r.ok && r.diagnostics.size() == 1, tag + " the project's own errors are reported, and only those");
+        r = compile(part + "fn f(p: Part): string => p.load()\n", findTarget(t), &res, config(), "/app/main.pg");
+        check(!r.ok, tag + " the library's signatures are checked");
+        res.files[lib + "part.pg"] = "class Part {\n  fn load(x: Gone): f64 => 1.0\n}\nfn twice(p: Part): f64 => 2.0\nextension fn string.len2(): i32 => 1\n";
+        r = compile(part + "fn f(p: Part): f64 => twice(p)\n", findTarget(t), &res, config(), "/app/main.pg");
+        check(!r.ok, tag + " an error in a library's signature is reported");
+    }
+    const std::string attribute = "attribute Label(text: string)\nfn f(): i32 => 1\n";
+    for (const char* t : {"csharp", "typescript", "python", "php"}) {
+        LibConfig l;
+        const EmitResult app = compile(attribute, findTarget(t), nullptr, l, "/app/main.pg");
+        l.library = true;
+        const EmitResult library = compile(attribute, findTarget(t), nullptr, l, "/app/main.pg");
+        check(app.ok && library.ok && !has(app.code, "Label") && has(library.code, "Label"),
+              std::string("P47 D17: on ") + t + " a library emits an attribute that it does not query, an application does not");
+    }
+}
+
 } // namespace
 
 void run_p47() {
+    std::cout << "\n[P47 #129 the rules for a library]\n";
+    c6LibraryRules();
     std::cout << "\n[P47 #129 the shared std package]\n";
     d1StdPackage();
     std::cout << "\n[P47 #129 finding libraries]\n";
