@@ -209,33 +209,8 @@ if (!function_exists(__NAMESPACE__.'\\__pg_u16')) {
         return array_map(fn($u) => __pg_u16_to8($u),__pg_u16_pieces($s, $sep));
     }
 }
-if (!function_exists(__NAMESPACE__.'\\__pg_chr8')) {
-    // a Unicode scalar value -> UTF-8 (string.fromCodePoint; no mbstring needed, S17)
-    function __pg_chr8($c) {
-        if ($c < 0x80) {
-            return chr($c);
-        }
-        if ($c < 0x800) {
-            return chr(0xC0 | ($c >> 6)) . chr(0x80 | ($c & 0x3F));
-        }
-        if ($c < 0x10000) {
-            return chr(0xE0 | ($c >> 12)) . chr(0x80 | (($c >> 6) & 0x3F)) . chr(0x80 | ($c & 0x3F));
-        }
-        return chr(0xF0 | ($c >> 18)) . chr(0x80 | (($c >> 12) & 0x3F)) . chr(0x80 | (($c >> 6) & 0x3F)) . chr(0x80 | ($c & 0x3F));
-    }
-}
 if (!\class_exists(__NAMESPACE__.'\\StdStringsModule', false)) {
     final class StdStringsModule {
-        public static function _pg_string__toI32($self_) {
-            return _pg_i32__parse($self_);
-        }
-        public static function _pg_string__charAt($self_, $index) {
-            $n = __pg_len16($self_);
-            if ($index < 0 || $index >= $n) {
-                throw new \Exception(("charAt: index " . ($index) . " is out of range for length " . ($n) . ""));
-            }
-            return __pg_u16_char($self_, $index);
-        }
         public static function _pg_string__codePointAt($self_, $index) {
             $n = __pg_len16($self_);
             if ($index < 0 || $index >= $n) {
@@ -250,92 +225,5 @@ if (!\class_exists(__NAMESPACE__.'\\StdStringsModule', false)) {
             }
             return __pg_u16_sub($self_, $start, $end);
         }
-        public static function _pg_string__indexOf($self_, $needle, $from = 0) {
-            $n = __pg_len16($self_);
-            if ($from < 0 || $from > $n) {
-                throw new \Exception(("indexOf: start " . ($from) . " is out of range for length " . ($n) . ""));
-            }
-            return __pg_u16_find($self_, $needle, $from);
-        }
-        public static function _pg_string__replaceAll($self_, $needle, $replacement) {
-            if (($needle === '')) {
-                throw new \Exception("replaceAll: the needle is empty");
-            }
-            return __pg_u16_replace($self_, $needle, $replacement);
-        }
-        public static function _pg_string__split($self_, $separator) {
-            if (($separator === '')) {
-                throw new \Exception("split: the separator is empty");
-            }
-            return new \ArrayObject(__pg_u16_split($self_, $separator));
-        }
-        public static function _pg_string__fromCodePoint($cp) {
-            if ($cp < 0 || $cp > 0x10FFFF || $cp >= 0xD800 && $cp <= 0xDFFF) {
-                throw new \Exception(("fromCodePoint: " . ($cp) . " is not a Unicode scalar value"));
-            }
-            return __pg_chr8($cp);
-        }
-        public static function compareOrdinal($a, $b) {
-            return __pg_cmp16($a, $b);
-        }
-    }
-}
-if (!function_exists(__NAMESPACE__.'\\_pg___pgText__isInt')) {
-    function _pg___pgText__isInt($s, $minMagnitude, $maxMagnitude) {
-        $n = strlen($s);
-        $i = 0;
-        $neg = false;
-        if ($n > 0) {
-            $c0 = ord($s[0]);
-            if ($c0 === 45) {
-                $neg = true;
-                $i = 1;
-            } else {
-                if ($c0 === 43) {
-                    $i = 1;
-                }
-            }
-        }
-        if ($i >= $n) {
-            return false;
-        }
-        $k = $i;
-        while ($k < $n) {
-            $c = ord($s[$k]);
-            if ($c < 48 || $c > 57) {
-                return false;
-            }
-            $k = (((($k + 1) & 0xffffffff) ^ 0x80000000) - 0x80000000);
-        }
-        while ($i < (((($n - 1) & 0xffffffff) ^ 0x80000000) - 0x80000000) && ord($s[$i]) === 48) {
-            $i = (((($i + 1) & 0xffffffff) ^ 0x80000000) - 0x80000000);
-        }
-        $bound = $maxMagnitude;
-        if ($neg) {
-            $bound = $minMagnitude;
-        }
-        $digits = (((($n - $i) & 0xffffffff) ^ 0x80000000) - 0x80000000);
-        $width = strlen($bound);
-        if ($digits !== $width) {
-            return $digits < $width;
-        }
-        $j = 0;
-        while ($j < $digits) {
-            $a = ord($s[(((($i + $j) & 0xffffffff) ^ 0x80000000) - 0x80000000)]);
-            $b = ord($bound[$j]);
-            if ($a !== $b) {
-                return $a < $b;
-            }
-            $j = (((($j + 1) & 0xffffffff) ^ 0x80000000) - 0x80000000);
-        }
-        return true;
-    }
-}
-if (!function_exists(__NAMESPACE__.'\\_pg_i32__parse')) {
-    function _pg_i32__parse($s) {
-        if (!_pg___pgText__isInt($s, "2147483648", "2147483647")) {
-            throw new \Exception(("i32.parse: '" . ($s) . "' is not a valid i32"));
-        }
-        return intval($s);
     }
 }

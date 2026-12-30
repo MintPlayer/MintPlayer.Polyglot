@@ -296,12 +296,6 @@ if (!\class_exists(__NAMESPACE__.'\\StdMoneyModule', false)) {
             $negative = (($a < 0) !== ($num < 0)) !== ($den < 0);
             return ($negative ? 0 - $m : $m);
         }
-        public static function divRound($a, $b, $mode) {
-            return StdMoneyModule::_pg_roundedQuotient($a, 1, $b, $mode, "divRound");
-        }
-        public static function mulDivRound($a, $num, $den, $mode) {
-            return StdMoneyModule::_pg_roundedQuotient($a, $num, $den, $mode, "mulDivRound");
-        }
         public static function allocate($total, $weights) {
             $sum = 0;
             foreach ($weights as $w) {

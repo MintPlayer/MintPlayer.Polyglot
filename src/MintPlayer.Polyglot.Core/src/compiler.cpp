@@ -5821,9 +5821,16 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // P47 D19: with the shared package, the std types come from it, like another library's module; the functions do not.
     std::map<std::string, std::string> packagedTypes; // their origin -> their std module
     std::set<std::string> packageKeeps;               // building the package: the names it holds
-    if (lib.stdPackage == StdPackage::Use)
+    if (lib.stdPackage == StdPackage::Use) {
         packagedTypes = moveStdTypesToPackage(whole, result.sources, target.backend()->preludePerFile());
-    else if (lib.stdPackage == StdPackage::Build)
+        // A std module gets a file here when this project's own modules import it or call it, not when a library does. The
+        // ambient modules (`lib`) include the libraries' too, so of those only a called one gets a file.
+        importedStd.clear();
+        for (const auto& [importer, imports] : moduleEdges.edges)
+            if (!externals.count(importer) && !ir::isStdOrigin(importer))
+                for (const auto& canon : imports)
+                    if (ir::isStdOrigin(canon)) importedStd.insert(canon);
+    } else if (lib.stdPackage == StdPackage::Build)
         packageKeeps = keepStdTypesOnly(whole, result.sources);
     for (const auto& [origin, mod] : packagedTypes)
         externals.emplace(origin, ExternalModule{"std", target.backend()->stdPackage(), stdPackageModule(mod), {}, {}});

@@ -42,56 +42,6 @@ if (!function_exists(__NAMESPACE__.'\\__pg_list_at')) {
         __pg_list_oob();
     }
 }
-if (!\class_exists(__NAMESPACE__.'\\StdCollectionsModule', false)) {
-    final class StdCollectionsModule {
-        public static function _pg_List__removeAt($self_, $index) {
-            $n = count($self_);
-            if ($index < 0 || $index >= $n) {
-                throw new \Exception(("removeAt: index " . ($index) . " is out of range for length " . ($n) . ""));
-            }
-            $self_->exchangeArray((function ($__a, $__i) { array_splice($__a, $__i, 1); return $__a; })($self_->getArrayCopy(), $index));
-        }
-        public static function _pg_List__removeLast($self_) {
-            $n = count($self_);
-            if ($n === 0) {
-                throw new \Exception("removeLast: the list is empty");
-            }
-            $last = __pg_list_at($self_, (((($n - 1) & 0xffffffff) ^ 0x80000000) - 0x80000000));
-            $self_->exchangeArray((function ($__a) { array_pop($__a); return $__a; })($self_->getArrayCopy()));
-            return $last;
-        }
-        public static function _pg_List__insert($self_, $index, $item) {
-            $n = count($self_);
-            if ($index < 0 || $index > $n) {
-                throw new \Exception(("insert: index " . ($index) . " is out of range for length " . ($n) . ""));
-            }
-            $self_->exchangeArray((function ($__a, $__i, $__v) { array_splice($__a, $__i, 0, [$__v]); return $__a; })($self_->getArrayCopy(), $index, $item));
-        }
-        public static function _pg_List__removeRange($self_, $start, $count) {
-            $n = count($self_);
-            if ($start < 0 || $count < 0 || $start > (((($n - $count) & 0xffffffff) ^ 0x80000000) - 0x80000000)) {
-                throw new \Exception(("removeRange: " . ($count) . " item(s) from index " . ($start) . " is out of range for length " . ($n) . ""));
-            }
-            $self_->exchangeArray((function ($__a, $__i, $__n) { array_splice($__a, $__i, $__n); return $__a; })($self_->getArrayCopy(), $start, $count));
-        }
-        public static function _pg_List__addAll($self_, $items) {
-            $n = count($items);
-            for ($i = 0; $i < $n; $i++) {
-                $self_[] = __pg_list_at($items, $i);
-            }
-        }
-        public static function _pg_List__filled($n, $value) {
-            if ($n < 0) {
-                throw new \Exception(("filled: " . ($n) . " is not a valid length"));
-            }
-            $out = new \ArrayObject();
-            for ($i = 0; $i < $n; $i++) {
-                $out[] = $value;
-            }
-            return $out;
-        }
-    }
-}
 // union Option -> tagged arrays: ["tag" => <case>, <field> => <value>, ...]
 if (!class_exists(__NAMESPACE__.'\\Set', false)) {
     class Set {

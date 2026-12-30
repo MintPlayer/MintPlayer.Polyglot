@@ -91,25 +91,6 @@ if (!function_exists(__NAMESPACE__.'\\__pg_bin_uint')) {
         return unpack($n === 4 ? ($le ? 'g' : 'G') : ($le ? 'e' : 'E'), $s)[1];
     }
 }
-if (!\class_exists(__NAMESPACE__.'\\StdBinaryModule', false)) {
-    final class StdBinaryModule {
-        public static function _pg_Bytes__copyTo($self_, $target, $targetOffset, $sourceOffset, $count) {
-            $n = count($self_);
-            $m = count($target);
-            if ($count < 0 || $sourceOffset < 0 || $targetOffset < 0 || $sourceOffset > (((($n - $count) & 0xffffffff) ^ 0x80000000) - 0x80000000) || $targetOffset > (((($m - $count) & 0xffffffff) ^ 0x80000000) - 0x80000000)) {
-                throw new \Exception(("copyTo: " . ($count) . " byte(s) from offset " . ($sourceOffset) . " of " . ($n) . " to offset " . ($targetOffset) . " of " . ($m) . " is out of range"));
-            }
-            __pg_bytes_copy($self_, $target, $targetOffset, $sourceOffset, $count);
-        }
-        public static function _pg_Bytes__slice($self_, $start, $end) {
-            $n = count($self_);
-            if ($start < 0 || $end > $n || $start > $end) {
-                throw new \Exception(("slice: range [" . ($start) . ", " . ($end) . ") is out of range for length " . ($n) . ""));
-            }
-            return __pg_bytes_slice($self_, $start, $end);
-        }
-    }
-}
 if (!class_exists(__NAMESPACE__.'\\BinaryReader', false)) {
     class BinaryReader {
         public $data;
