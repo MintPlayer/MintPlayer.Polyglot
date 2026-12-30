@@ -148,7 +148,7 @@ docs/lang/                      # SPEC.md + grammar.ebnf + samples/*.pg  (P1 des
 The full pipeline is built and shipping — this is a maturing project, not a skeleton.
 
 **Versions ship in LOCKSTEP** — the CLI, the NuGet package, the four target plugins
-(**csharp / typescript / python / php**) and the VS Code extension all carry the same number, enforced in
+(**csharp / typescript / python / php**) and the VS Code and Visual Studio extensions all carry the same number, enforced in
 `main.cpp` / `pluginresolve.hpp`. Nothing in-tree states it: every manifest says `0.0.0-dev` and the real
 number is stamped at release by `release.yml` / `publish-plugins.yml` / `publish-vscode.yml`. So the source
 of truth is the tags — `git tag --sort=-v:refname | head -1`. (This paragraph used to name a number; it

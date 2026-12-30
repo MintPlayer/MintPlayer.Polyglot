@@ -79,8 +79,11 @@ const lastRelease = () => { // the newest v* tag; CI's checkout has no tags, so 
     if (r.status !== 0) throw new Error(`git ls-remote: ${r.stderr}`);
     const tag = r.stdout.split("\n").map((l) => l.split("refs/tags/")[1]).find((t) => t && !t.includes("-"));
     if (!tag) return null;
-    const f = git("fetch", "--quiet", "--depth=1", "origin", `refs/tags/${tag}:refs/tags/${tag}`);
-    if (f.status !== 0 && git("rev-parse", "-q", "--verify", `refs/tags/${tag}`).status !== 0) throw new Error(`git fetch ${tag}: ${f.stderr}`);
+    if (git("rev-parse", "-q", "--verify", `refs/tags/${tag}`).status === 0) return tag;
+    // --depth cuts off the history of the whole clone, so only for one that is shallow already, as CI's is
+    const depth = git("rev-parse", "--is-shallow-repository").stdout.trim() === "true" ? ["--depth=1"] : [];
+    const f = git("fetch", "--quiet", ...depth, "origin", `refs/tags/${tag}:refs/tags/${tag}`);
+    if (f.status !== 0) throw new Error(`git fetch ${tag}: ${f.stderr}`);
     return tag;
 };
 
