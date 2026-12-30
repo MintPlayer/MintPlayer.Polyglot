@@ -19,8 +19,15 @@
     <PolyglotTargets Condition="'$(PolyglotTargets)' == ''"></PolyglotTargets>
   </PropertyGroup>
 
+  <!-- P47 (issue #129): the .pg files of installed libraries are not this project's. `polyglot\` is what `polyglot pack`
+       writes by default; a folder of that name with the project's own sources has no manifest and stays in. -->
+  <PropertyGroup>
+    <_PolyglotInstalled>**\node_modules\**;**\vendor\*\*\polyglot\**;**\site-packages\**</_PolyglotInstalled>
+    <_PolyglotInstalled Condition="Exists('$(MSBuildProjectDirectory)\polyglot\polyglot-library.json')">$(_PolyglotInstalled);polyglot\**</_PolyglotInstalled>
+  </PropertyGroup>
+
   <ItemGroup>
-    <PolyglotFile Include="**\*.pg" Exclude="$(DefaultItemExcludes);bin\**;obj\**" />
+    <PolyglotFile Include="**\*.pg" Exclude="$(DefaultItemExcludes);bin\**;obj\**;$(_PolyglotInstalled)" />
     <!-- Make .pg files visible in the IDE's solution explorer. -->
     <None Include="@(PolyglotFile)" Condition="'$(EnableDefaultItems)' != 'false'" />
     <!-- (UpToDateCheckInput is declared in the .targets, after the project body: P40 review r3.) -->

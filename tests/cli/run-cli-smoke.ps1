@@ -1583,6 +1583,8 @@ try {
 
         $r = Pg $l @("pack")
         Check ($r.Rc -eq 64 -and $r.Out -match '--version') "P47 #129: pack needs a version (exit $($r.Rc))"
+        $r = Pg $l @("pack", "--version", "1.2.0", "--package", "python=other")
+        Check ($r.Rc -eq 64 -and $r.Out -match "names it 'circuits'") "P47 #129: pack refuses another package name than the library block has (exit $($r.Rc))"
         $b = Pg $l @("build")
         if ($b.Rc -eq 0) { Copy-Item -Recurse (Join-Path $l "dist/python/circuits") $site }
         $pack = @("pack", "--version", "1.2.0", "--out", (Join-Path $site "circuits/polyglot"))

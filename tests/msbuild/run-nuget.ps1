@@ -758,6 +758,79 @@ System.Console.WriteLine(LibA.AModule.name() + LibB.BModule.name() + (va + vb));
     $r
 }
 
+# P47 (issue #129): the SDK. A library with a hand-written .cs, a second library that extends its class, and an app that uses
+# both, once through project references and once through packages. `Option` and `Set` cross every boundary, so the shared std
+# package must be the one definition of them.
+$sdkFixture = {
+    param($work, $pkgVer)
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $false
+    $r = [System.Collections.Generic.List[object]]::new()
+    function ck([bool]$c, [string]$n) { $r.Add([pscustomobject]@{ Name = $n; Passed = [bool]$c }) }
+    function errs([string]$log) { (@($log -split "`n" | Select-String 'error' | ForEach-Object { $_.Line.Trim() } | Select-Object -First 4 -Unique) -join ' | ') }
+
+    $root = Join-Path $work "Sdk"
+    function put([string]$p, [string]$t) { $f = Join-Path $root $p; New-Item -ItemType Directory -Force (Split-Path $f) | Out-Null; Set-Content -LiteralPath $f $t }
+    function proj([string]$props, [string]$items) {
+        "<Project Sdk=`"MintPlayer.Polyglot.Sdk/$pkgVer`"><PropertyGroup><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Version>1.2.3</Version>$props</PropertyGroup><ItemGroup>$items</ItemGroup></Project>"
+    }
+    put "PgGate.Acme/PgGate.Acme.csproj" (proj "" "")
+    put "PgGate.Acme/pgconfig.json" '{ "targets": ["csharp"], "library": { "name": "acme", "packages": { "csharp": "PgGate.Acme" } }, "targetOptions": { "csharp": { "namespace": "Acme" } } }'
+    $part = "import `"std.collections`"`nclass Part {`n  open fn load(): Option<f64> => Some(1.5)`n  fn tags(): Set<string> {`n    let s = Set<string>()`n    s.add(`"part`")`n    return s`n  }`n}`n"
+    put "PgGate.Acme/part.pg" $part
+    put "PgGate.Acme/Helpers.cs" "namespace Acme; public static class Helpers { public static int Tags(Part p) => p.tags().count; }"
+    put "PgGate.Spice/PgGate.Spice.csproj" (proj "" "<ProjectReference Include=`"../PgGate.Acme/PgGate.Acme.csproj`" />")
+    put "PgGate.Spice/pgconfig.json" '{ "targets": ["csharp"], "library": { "name": "spice", "packages": { "csharp": "PgGate.Spice" } }, "targetOptions": { "csharp": { "namespace": "Spice" } } }'
+    put "PgGate.Spice/bulb.pg" "import { Part } from `"acme/part`"`nclass Bulb : Part {`n  override fn load(): Option<f64> => Some(2.5)`n}`n"
+    foreach ($app in "AppProj", "AppPkg") {
+        $ref = if ($app -eq "AppProj") { "<ProjectReference Include=`"../PgGate.Spice/PgGate.Spice.csproj`" />" } else { "<PackageReference Include=`"PgGate.Spice`" Version=`"1.2.3`" />" }
+        put "$app/$app.csproj" (proj "<OutputType>Exe</OutputType>" $ref)
+        put "$app/pgconfig.json" '{ "targets": ["csharp"], "targetOptions": { "csharp": { "namespace": "App" } } }'
+        put "$app/main.pg" "import { Part } from `"acme/part`"`nimport { Bulb } from `"spice/bulb`"`nfn total(p: Part): f64 => match p.load() {`n  Some(x) => x,`n  None => 0.0,`n}`nfn describe(): f64 => total(Bulb()) + total(Part())`n"
+        put "$app/Program.cs" "Acme.Part b = new Spice.Bulb(); Console.WriteLine(App.MainModule.describe() + `" `" + App.MainModule.total(b).ToString(System.Globalization.CultureInfo.InvariantCulture) + `" `" + Acme.Helpers.Tags(b));"
+    }
+
+    # Project references: the first build packs both libraries, in the right order, and the app generates only its own module.
+    $app = Join-Path $root "AppProj"
+    $b = dotnet build $app --nologo -v q 2>&1 | Out-String
+    $rc = $LASTEXITCODE
+    $run = "$(dotnet run --project $app --no-build 2>&1)".Trim()
+    ck ($rc -eq 0 -and $run -eq "4 2.5 1") "P47 #129: an app uses two libraries through project references (exit $rc, prints '$run') $(errs $b)"
+    $gen = @(Get-ChildItem (Join-Path $app "obj/Debug/net10.0/polyglot") -Filter *.cs -ErrorAction SilentlyContinue | ForEach-Object Name | Sort-Object) -join ','
+    ck ($gen -eq "main.cs") "P47 #129: the app generates no library module and no std type ($gen)"
+
+    # An edit in the first library reaches the app, and a build without an edit transpiles nothing.
+    put "PgGate.Acme/part.pg" $part.Replace("Some(1.5)", "Some(3.5)")
+    $b = dotnet build $app --nologo -v q 2>&1 | Out-String
+    $run = "$(dotnet run --project $app --no-build 2>&1)".Trim()
+    ck ($run -eq "6 2.5 1") "P47 #129: an edit in a library reaches the app (prints '$run') $(errs $b)"
+    $stamps = { (Get-ChildItem $root -Recurse -File -Include polyglot.stamp, polyglot-library.json | Sort-Object FullName | ForEach-Object { $_.LastWriteTimeUtc.Ticks }) -join ',' }
+    $before = & $stamps
+    dotnet build $app --nologo -v q 2>&1 | Out-Null
+    ck ($before -ne "" -and $before -eq (& $stamps)) "P47 #129: a build without a change transpiles and packs nothing"
+
+    # Packages.
+    $log = ""
+    foreach ($l in "PgGate.Acme", "PgGate.Spice") { $log += dotnet pack (Join-Path $root $l) -c Release -o (Join-Path $work "feed") --nologo -v q 2>&1 | Out-String }
+    $nupkg = Join-Path $work "feed/PgGate.Spice.1.2.3.nupkg"
+    $files = @(); $nuspec = ""
+    if (Test-Path $nupkg) {
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($nupkg)
+        $files = @($zip.Entries | ForEach-Object FullName)
+        $s = [System.IO.StreamReader]::new(($zip.Entries | Where-Object FullName -like '*.nuspec').Open()); $nuspec = $s.ReadToEnd(); $s.Dispose(); $zip.Dispose()
+    }
+    ck ($files -contains "polyglot/polyglot-library.json" -and $files -contains "polyglot/bulb.pg" -and $files -notcontains "polyglot/part.pg") `
+        "P47 #129: the package holds the library's own .pg sources ($(@($files -like 'polyglot/*') -join ', ')) $(errs $log)"
+    ck ($nuspec -match 'id="PgGate.Acme"' -and $nuspec -match 'id="MintPlayer.Polyglot.Std"' -and $nuspec -notmatch 'MintPlayer.Polyglot.MSBuild' -and $nuspec -match 'polyglot-library') `
+        "P47 #129: the package depends on the other library and the std package, not on the transpiler"
+    $app = Join-Path $root "AppPkg"
+    $b = dotnet build $app --nologo -v q 2>&1 | Out-String
+    $rc = $LASTEXITCODE
+    $run = "$(dotnet run --project $app --no-build 2>&1)".Trim()
+    ck ($rc -eq 0 -and $run -eq "6 2.5 1") "P47 #129: the same app uses both libraries as NuGet packages (exit $rc, prints '$run') $(errs $b)"
+    $r
+}
+
 $downResults = [System.Collections.Generic.List[object]]::new()
 
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
@@ -765,6 +838,10 @@ New-Item -ItemType Directory -Force $feed | Out-Null
 # Same version every run: evict any cached extraction or restore serves a stale package.
 $cached = if ($Work) { Join-Path $env:NUGET_PACKAGES "mintplayer.polyglot.msbuild" } else { Join-Path ([Environment]::GetFolderPath('UserProfile')) ".nuget/packages/mintplayer.polyglot.msbuild" }
 if (Test-Path $cached) { Remove-Item -Recurse -Force $cached }
+foreach ($id in "mintplayer.polyglot.sdk", "mintplayer.polyglot.std", "pggate.acme", "pggate.spice") {
+    $c = Join-Path (Split-Path $cached) $id
+    if (Test-Path $c) { Remove-Item -Recurse -Force $c }
+}
 
 # 0. Pack from the working tree into a private feed. The version is read from the csproj so a bump
 # can never desync this gate from what actually packs.
@@ -787,6 +864,10 @@ if ($Cli) {
 }
 dotnet pack (Join-Path $repo "src/MintPlayer.Polyglot.MSBuild") -c Release -o $feed --nologo -v q @packArgs | Out-Null
 fck $packResults (Test-Path (Join-Path $feed "MintPlayer.Polyglot.MSBuild.$pkgVer.nupkg")) "package packs from the working tree ($pkgVer)"
+foreach ($p in "Sdk", "Std") { # P47 #129
+    $o = dotnet pack (Join-Path $repo "src/MintPlayer.Polyglot.$p") -c Release -o $feed --nologo -v q "-p:PolyglotTool=$cliPath" 2>&1 | Out-String
+    fck $packResults (Test-Path (Join-Path $feed "MintPlayer.Polyglot.$p.$pkgVer.nupkg")) "MintPlayer.Polyglot.$p packs $((@($o -split "`n" | Select-String 'error' | Select-Object -First 3 -Unique) -join ' | '))"
+}
 
 # Consumer solution: App (uses the package + a .pg) and Downstream (references App, has its own .pg,
 # must NOT transpile it).
@@ -839,7 +920,7 @@ fck $appResults ("$run".Trim() -eq "7") "the .pg record + fn are usable from C# 
 # the rest of the strictly-serial App/Downstream chain below. Recreate each block via
 # [scriptblock]::Create so it is unaffiliated with this runspace; all args are absolute paths.
 if (-not $Sequential) {
-    $jobs = @($sharedFixture, $multiFixture, $twinFixture, $noCfgFixture, $twoLibsFixture, $staleFixture, $sparkLayoutFixture, $internalLibsFixture, $upgradeFixture, $r3Fixture) | ForEach-Object {
+    $jobs = @($sharedFixture, $multiFixture, $twinFixture, $noCfgFixture, $twoLibsFixture, $staleFixture, $sparkLayoutFixture, $internalLibsFixture, $upgradeFixture, $r3Fixture, $sdkFixture) | ForEach-Object {
         Start-ThreadJob -ScriptBlock ([scriptblock]::Create($_.ToString())) -ArgumentList $work, $pkgVer, $cliPath
     }
 }
@@ -912,6 +993,7 @@ if ($Sequential) {
     $internalRes = @(& $internalLibsFixture $work $pkgVer)
     $upgradeRes = @(& $upgradeFixture $work $pkgVer)
     $r3Res = @(& $r3Fixture $work $pkgVer)
+    $sdkRes = @(& $sdkFixture $work $pkgVer)
 } else {
     # A thread job records a native command's stderr as an error record: `dotnet add package` restores, and
     # the .NET SDK prints "MSBuild server unavailable ... Falling back to an in-process build." there.
@@ -932,11 +1014,12 @@ if ($Sequential) {
     $internalRes = @(Receive-Fixture $jobs[7] "internal-libraries")
     $upgradeRes = @(Receive-Fixture $jobs[8] "upgrade")
     $r3Res = @(Receive-Fixture $jobs[9] "review-r3")
+    $sdkRes = @(Receive-Fixture $jobs[10] "SDK")
 }
 
 # ---- Deterministic output: fixed fixture order (identical to the serial run), never interleaved. ----
 $failures = 0
-foreach ($section in @($packResults, $appResults, $downResults, $sharedRes, $multiRes, $twinRes, $noCfgRes, $twoLibsRes, $staleRes, $sparkRes, $internalRes, $upgradeRes, $r3Res)) {
+foreach ($section in @($packResults, $appResults, $downResults, $sharedRes, $multiRes, $twinRes, $noCfgRes, $twoLibsRes, $staleRes, $sparkRes, $internalRes, $upgradeRes, $r3Res, $sdkRes)) {
     foreach ($res in $section) {
         if ($res.Passed) { Write-Host "[PASS] $($res.Name)" }
         else { Write-Host "[FAIL] $($res.Name)" -ForegroundColor Red; $failures++ }

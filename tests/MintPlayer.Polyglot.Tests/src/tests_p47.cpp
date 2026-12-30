@@ -2,6 +2,7 @@
 // How Node and Python load the output is checked by a conformance program (import_unexported), the CLI smoke and
 // tests/library. The checks here pin the import lines, so a red run names the cause.
 
+#include <chrono>
 #include "test_support.hpp"
 
 namespace {
@@ -341,6 +342,39 @@ void c5FindLibraries() {
         const auto inner = a ? r.locate("inner/geo/part", *a) : std::nullopt;
         check(inner && has(fs::path(*inner).generic_string(), "outer/node_modules/inner/polyglot/geo/part.pg"),
               "P47 D11: a library's own library is found from its package");
+    }
+    // NuGet: the packages that a restore lists, and the packed folder of a referenced project
+    {
+        const fs::path net = base / "net";
+        install(net / "cache" / "acme.core" / "1.0.0", "acme", "1.0.0", part);
+        for (const char* cfg : {"Release", "Debug"}) {
+            const fs::path obj = net / "Lib" / "obj" / cfg / "net10.0";
+            const bool old = std::string(cfg) == "Release";
+            install(obj, "acmelib", "1.0.0", {{"geo/part.pg", old ? "fn side(area: f64): f64 => 0.0\n" : "fn side(area: f64): f64 => area\n"}});
+            fs::rename(obj / cli::kLibraryFolder, obj / cli::kProjectLibraryFolder, ec);
+            if (old) {
+                const fs::path m = obj / cli::kProjectLibraryFolder / cli::kLibraryManifest;
+                fs::last_write_time(m, fs::last_write_time(m, ec) - std::chrono::hours(1), ec);
+            }
+        }
+        const std::string at = net.generic_string();
+        const std::string assets = "{\"libraries\":{\"Acme.Core/1.0.0\":{\"type\":\"package\",\"path\":\"acme.core/1.0.0\",\"files\":[\"polyglot/polyglot-library.json\"]},"
+                                   "\"Other/1.0.0\":{\"type\":\"package\",\"path\":\"other/1.0.0\",\"files\":[\"lib/x.dll\"]},"
+                                   "\"Lib/1.0.0\":{\"type\":\"project\",\"path\":\"../Lib/Lib.csproj\"}},"
+                                   "\"packageFolders\":{\"" + at + "/cache/\":{}},\"project\":{\"restore\":{\"projectPath\":\"" + at + "/App/App.csproj\"}}}";
+        fs::create_directories(net / "App" / "obj", ec);
+        fs::create_directories(net / "Elsewhere", ec);
+        cli::writeFile(net / "App" / "obj" / cli::kNugetAssets, assets);
+        check(located(net / "App", "acme/geo/part") == "net/cache/acme.core/1.0.0/polyglot/geo/part.pg", "P47 #129: a NuGet package is found through the restore");
+        check(located(net / "App", "acmelib/geo/part") == "net/Lib/obj/Debug/net10.0/polyglot-library/geo/part.pg",
+              "P47 #129: a referenced project is found, as it was packed last");
+        const fs::path release = net / "Lib" / "obj" / "Release" / "net10.0" / cli::kProjectLibraryFolder;
+        check(located(net / "App", "acmelib/geo/part", {release}) == "net/Lib/obj/Release/net10.0/polyglot-library/geo/part.pg",
+              "P47 #129: the folder that MSBuild passes wins over the newest one");
+        const fs::path file = net / "App" / "obj" / cli::kNugetAssets;
+        check(located(net / "Elsewhere", "acme/geo/part", {file}) == "net/cache/acme.core/1.0.0/polyglot/geo/part.pg" &&
+                  has(located(net / "Elsewhere", "acmelib/geo/part", {file}), "no Polyglot library"),
+              "P47 #129: a given project.assets.json brings its packages only");
     }
     fs::create_directories(base / "cfg", ec);
     cli::writeFile(base / "cfg" / "pgconfig.json", "{ \"targets\": [\"csharp\"], \"libraries\": [\"../loose\"] }");

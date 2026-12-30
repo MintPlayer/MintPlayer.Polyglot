@@ -4,7 +4,10 @@
 //   node_modules/<package>, node_modules/@<scope>/<package>      npm, from the project's folder upwards
 //   vendor/<vendor>/<package>                                    Composer, the same
 //   .venv or venv, else VIRTUAL_ENV / CONDA_PREFIX               pip: <package> in its site-packages (spike S11)
-//   `libraries` in pgconfig.json, and --library                  a folder by hand; MSBuild passes the NuGet ones
+//   obj/project.assets.json                                      NuGet: the packages of the last restore, and the referenced
+//                                                                projects, whose build packs into their obj folder
+//   `libraries` in pgconfig.json, and --library                  a folder by hand, or a project.assets.json. MSBuild passes
+//                                                                the exact ones of its build, so a stale obj folder never counts
 //
 // Nothing is searched until an import names a library.
 #pragma once
@@ -25,6 +28,9 @@
 
 namespace mintplayer::polyglot::cli {
 
+inline constexpr const char* kNugetAssets = "project.assets.json";
+inline constexpr const char* kProjectLibraryFolder = "polyglot-library"; // under obj/, see MintPlayer.Polyglot.MSBuild.targets
+
 class LibraryFinder {
 public:
     // `from`: the project's folder. `given`: folders named by hand, each a package or its `polyglot/` folder.
@@ -32,7 +38,7 @@ public:
         : from_(absolute(from)), given_(std::move(given)) {
         std::error_code ec;
         for (const auto& g : given_)
-            if (!std::filesystem::exists(g / kLibraryManifest, ec) && !std::filesystem::exists(g / kLibraryFolder / kLibraryManifest, ec))
+            if (g.filename() != kNugetAssets && !std::filesystem::exists(g / kLibraryManifest, ec) && !std::filesystem::exists(g / kLibraryFolder / kLibraryManifest, ec))
                 broken_.push_back("the given folder '" + g.string() + "' has no " + kLibraryManifest);
     }
 
@@ -50,12 +56,17 @@ public:
         if (const auto hit = done_.find(key); hit != done_.end()) return &loaded_.at(hit->second);
 
         std::vector<std::filesystem::path> dirs;
-        for (const auto& g : given_) match(name, {g, g / kLibraryFolder}, dirs);
+        for (const auto& g : given_)
+            if (g.filename() == kNugetAssets) match(name, nugetLibraries(g, false), dirs);
+            else match(name, {g, g / kLibraryFolder}, dirs);
+        const bool given = !dirs.empty();
         for (const Place place : {Place::Node, Place::Vendor, Place::Python})
             for (const auto& start : starts)
                 if (searchUp(name, place, start, dirs)) break;
+        for (const auto& start : starts)
+            if (given || searchUp(name, Place::Nuget, start, dirs)) break;
         if (dirs.empty()) {
-            err = "no Polyglot library '" + name + "' was found in node_modules, vendor or the Python environment of '" +
+            err = "no Polyglot library '" + name + "' was found in node_modules, vendor, the Python environment or the restored NuGet packages of '" +
                   starts.back().string() + "', or among the given libraries";
             for (const auto& b : broken_) err += "; " + b;
             return nullptr;
@@ -83,7 +94,7 @@ public:
     const std::map<std::string, PolyglotLibrary>& loaded() const { return loaded_; }
 
 private:
-    enum class Place { Node, Vendor, Python };
+    enum class Place { Node, Vendor, Python, Nuget };
     using Path = std::filesystem::path;
 
     static Path absolute(const Path& p) {
@@ -149,6 +160,7 @@ private:
         const auto [it, added] = listed_.emplace(std::make_pair(static_cast<int>(place), d.string()), std::vector<Path>());
         std::vector<Path>& out = it->second;
         if (!added) return out;
+        if (place == Place::Nuget) return out = nugetLibraries(d / "obj" / kNugetAssets, true);
         if (place == Place::Python) {
             std::error_code ec;
             for (const char* env : {".venv", "venv"})
@@ -182,6 +194,47 @@ private:
         return out;
     }
 
+    // The libraries that a restore listed. A package names its files, so nothing is searched on the disk. A referenced project
+    // has one packed folder per configuration and framework under its obj/; the newest is the one that was built last.
+    const std::vector<Path>& nugetLibraries(const Path& assets, bool projects) {
+        const auto [it, added] = nuget_.emplace(std::make_pair(assets.string(), projects), std::vector<Path>());
+        std::vector<Path>& out = it->second;
+        std::string text, jsonErr;
+        if (!added || !readFile(assets, text)) return out;
+        const json::Value v = json::parse(text, jsonErr);
+        if (!jsonErr.empty()) {
+            broken_.push_back("'" + assets.string() + "' cannot be read: " + jsonErr);
+            return out;
+        }
+        const Path project = utf8Path(v["project"]["restore"]["projectPath"].asString());
+        for (const auto& [id, l] : v["libraries"].members) {
+            const Path at = utf8Path(l["path"].asString());
+            if (l["type"].asString() == "package") {
+                const auto& files = l["files"].items();
+                const std::string manifest = std::string(kLibraryFolder) + "/" + kLibraryManifest;
+                if (std::any_of(files.begin(), files.end(), [&](const json::Value& f) { return f.asString() == manifest; }))
+                    for (const auto& [folder, unused] : v["packageFolders"].members) add(utf8Path(folder) / at, out);
+            } else if (projects && l["type"].asString() == "project" && !project.empty()) {
+                std::error_code ec;
+                std::filesystem::file_time_type newest{};
+                Path best;
+                std::filesystem::recursive_directory_iterator f((project.parent_path() / at).lexically_normal().parent_path() / "obj", ec), end;
+                for (; !ec && f != end; f.increment(ec)) {
+                    std::error_code fe;
+                    if (!f->is_directory(fe)) continue;
+                    const bool found = f->path().filename() == kProjectLibraryFolder;
+                    if (found || f.depth() >= 3) f.disable_recursion_pending(); // obj/<configuration>/<framework>[/<runtime>]
+                    const auto time = std::filesystem::last_write_time(f->path() / kLibraryManifest, fe);
+                    if (found && !fe && (best.empty() || time > newest)) { best = f->path(); newest = time; }
+                }
+                if (!best.empty()) out.push_back(best);
+            }
+        }
+        return out;
+    }
+
+    static Path utf8Path(const std::string& s) { return Path(std::u8string(s.begin(), s.end())); }
+
     static void add(const Path& package, std::vector<Path>& out) {
         std::error_code ec;
         if (std::filesystem::exists(package / kLibraryFolder / kLibraryManifest, ec)) out.push_back(package / kLibraryFolder);
@@ -192,6 +245,7 @@ private:
     std::map<std::string, PolyglotLibrary> loaded_;               // by name
     std::map<std::pair<std::string, std::string>, std::string> done_; // (name, start folder) -> name
     std::map<std::pair<int, std::string>, std::vector<Path>> listed_;
+    std::map<std::pair<std::string, bool>, std::vector<Path>> nuget_; // (project.assets.json, with projects) -> folders
     std::map<std::string, std::string> names_; // `polyglot/` folder -> library name
     std::vector<std::string> broken_;
 };

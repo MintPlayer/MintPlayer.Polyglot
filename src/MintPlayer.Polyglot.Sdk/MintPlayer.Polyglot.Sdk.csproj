@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- P47 D22 (issue #129): the MSBuild SDK. Only two small files; see Sdk/Sdk.targets. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+    <PackageId>MintPlayer.Polyglot.Sdk</PackageId>
+    <PackageType>MSBuildSdk</PackageType>
+    <!-- Dev placeholder; the release packs with -p:Version=<tag>. -->
+    <Version>0.0.0-dev</Version>
+    <Authors>MintPlayer</Authors>
+    <Description>An MSBuild SDK for C# projects with .pg (Polyglot) sources: Microsoft.NET.Sdk plus the Polyglot transpiler. Packs and finds Polyglot libraries.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/MintPlayer/MintPlayer.Polyglot</RepositoryUrl>
+    <PackageTags>polyglot;transpiler;msbuild;sdk</PackageTags>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_PackSdkVersion</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="Sdk\*" Pack="true" PackagePath="Sdk\" />
+    <None Include="..\MintPlayer.Polyglot.MSBuild\build\MintPlayer.Polyglot.Library.props" Pack="true" PackagePath="Sdk\" />
+  </ItemGroup>
+
+  <!-- The SDK references the other packages at its own version (lockstep). -->
+  <Target Name="_PackSdkVersion">
+    <WriteLinesToFile File="$(IntermediateOutputPath)Version.props" Overwrite="true"
+                      Lines="&lt;Project&gt;&lt;PropertyGroup&gt;&lt;PolyglotSdkVersion&gt;$(PackageVersion)&lt;/PolyglotSdkVersion&gt;&lt;/PropertyGroup&gt;&lt;/Project&gt;" />
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="$(IntermediateOutputPath)Version.props" PackagePath="Sdk" />
+    </ItemGroup>
+  </Target>
+
+</Project>

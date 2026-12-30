@@ -87,7 +87,8 @@ void printUsage() {
         << "                            [--outputs-list <file>] [--adopt] [--build-owned <dir>]\n"
         << "  polyglot fmt <input.pg>\n"
         << "  polyglot check <input.pg> [--json] [--lib <a,b>] [--library <dir>]... [--watch]\n"
-        << "  polyglot pack --version <version> [--out <dir>] [--library <dir>]...\n"
+        << "  polyglot pack --version <version> [--out <dir>] [--library <dir>]... [--package <target>=<name>]\n"
+        << "                [--target-option <target>.<name>=<value>]\n"
         << "  polyglot lsp\n"
         << "  polyglot install <plugin-dir | npm-package> [--update]\n"
         << "  polyglot coverage remap <report> --target <name> --out <path>\n"
@@ -1930,12 +1931,20 @@ int runPack(const std::vector<std::string>& args) {
     std::string version;
     fs::path outArg;
     std::vector<fs::path> libraryDirs;
+    cli::TargetOptionsByTarget options;
+    std::map<std::string, std::string> expected; // --package: the package this is packed for
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& a = args[i];
         if (a == "--version" && i + 1 < args.size()) version = args[++i];
         else if (a == "--out" && i + 1 < args.size()) outArg = args[++i];
         else if (a == "--library" && i + 1 < args.size()) libraryDirs.push_back(cli::absoluteDir(args[++i]));
-        else { std::cerr << "polyglot: pack: unknown option '" << a << "'\n"; return 64; }
+        else if (a == "--target-option" && i + 1 < args.size()) {
+            std::string err;
+            if (!cli::parseTargetOptionFlag(args[++i], options, err)) { std::cerr << "polyglot: pack: " << err << "\n"; return 64; }
+        } else if (a == "--package" && i + 1 < args.size() && args[i + 1].find('=') != std::string::npos) {
+            const std::string& p = args[++i];
+            expected[p.substr(0, p.find('='))] = p.substr(p.find('=') + 1);
+        } else { std::cerr << "polyglot: pack: unknown option '" << a << "'\n"; return 64; }
     }
     const auto refuse = [](int rc, const std::string& m) { std::cerr << "polyglot: pack: " << m << "\n"; return rc; };
     if (version.empty() || version[0] < '0' || version[0] > '9')
@@ -1944,6 +1953,13 @@ int runPack(const std::vector<std::string>& args) {
     if (const int refused = refuseInvalidConfig(pc)) return refused;
     if (!pc.found || pc.library.name.empty())
         return refuse(64, "this project is no library: its pgconfig.json has no \"library\" block with a name and packages");
+    for (const auto& [target, package] : expected) {
+        const auto at = pc.library.packages.find(target);
+        if (at == pc.library.packages.end() || at->second != package)
+            return refuse(64, "this is the '" + target + "' package '" + package + "', but library.packages in the pgconfig.json " +
+                                  (at == pc.library.packages.end() ? "has no '" + target + "'" : "names it '" + at->second + "'") +
+                                  "; write \"" + target + "\": \"" + package + "\" there");
+    }
     const fs::path root = sourceRootOf(pc);
     const fs::path out = cli::absoluteDir(outArg.empty() ? pc.dir / cli::kLibraryFolder : outArg);
 
@@ -1998,8 +2014,10 @@ int runPack(const std::vector<std::string>& args) {
     for (const auto& [target, package] : pc.library.packages) {
         const auto o = pc.targetOptions.find(target);
         cli::LibraryPackage p{package, o == pc.targetOptions.end() ? std::map<std::string, std::string>() : o->second};
+        if (const auto flags = options.find(target); flags != options.end())
+            for (const auto& [name, value] : flags->second) p.options[name] = value;
         for (const auto& [rel, canon] : canonOf) // one set of options describes the package, whatever module is imported
-            if (cli::fileTargetOptions(pc, {}, canon, target) != p.options)
+            if (cli::fileTargetOptions(pc, options, canon, target) != p.options)
                 return refuse(1, "an \"include\" rule gives '" + rel + "' other '" + target + "' options than the project; a library needs the same for every file");
         l.packages[target] = std::move(p);
     }
@@ -2014,7 +2032,7 @@ int runPack(const std::vector<std::string>& args) {
         lib.externalModule = cli::externalModules(libraries);
         lib.stdPackage = StdPackage::Use;
         lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
-        lib.targetOptions = cli::targetOptionsFn(pc, {}, canon);
+        lib.targetOptions = cli::targetOptionsFn(pc, options, canon);
         lib.sourceRoot = root.string();
         cli::FileModuleResolver r(fs::path(canon).parent_path(), libraries);
         const EmitResult result = checkForTargets(files[rel], gate, &r, lib, canon);

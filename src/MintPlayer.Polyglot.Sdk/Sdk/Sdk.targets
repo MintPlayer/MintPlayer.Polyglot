@@ -1,0 +1,18 @@
+<Project>
+
+  <!-- The SDK is thin on purpose (P47 D23): everything it does is in MintPlayer.Polyglot.MSBuild, which it references at its
+       own version, so a project with a PackageReference to that package behaves the same. The one thing a package cannot do
+       is add another package, because its files are not there yet during a restore: a library needs the shared std package.
+       A project that only USES a library gets that package through the library. -->
+  <Import Project="$(MSBuildThisFileDirectory)Version.props" />
+  <Import Project="$(MSBuildThisFileDirectory)MintPlayer.Polyglot.Library.props" />
+
+  <ItemGroup>
+    <PackageReference Include="MintPlayer.Polyglot.MSBuild" Version="$(PolyglotSdkVersion)" PrivateAssets="all" IsImplicitlyDefined="true" />
+    <PackageReference Include="MintPlayer.Polyglot.Std" Version="$(PolyglotSdkVersion)" IsImplicitlyDefined="true"
+                      Condition="'$(IsPolyglotLibrary)' == 'true'" />
+  </ItemGroup>
+
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+
+</Project>
