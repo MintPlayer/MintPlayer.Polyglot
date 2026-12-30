@@ -166,6 +166,7 @@ jobs:
             run: |
               rc=0 # one red check must not hide the next
               node scripts/php-std.mjs --cli "$GITHUB_WORKSPACE/build/polyglot" --verify || rc=1
+              node scripts/std-surface.mjs --cli "$GITHUB_WORKSPACE/build/polyglot" --verify || rc=1 # D21, all four languages
               node tests/pip-composer/run-pip-composer.mjs --cli "$GITHUB_WORKSPACE/build/polyglot" || rc=1
               exit $rc
 
@@ -306,11 +307,13 @@ jobs:
         run: sudo python3 -m pip install -q gcovr==5.0
 
       # No `-g` (P43): gcov reads the .gcno/.gcda arcs, never DWARF, and debug info is a large share of an -O0
-      # template-heavy compile and of the link. Still Debug otherwise (-O0, asserts on), so line attribution holds.
+      # template-heavy compile and of the link. Still Debug otherwise (asserts on). `-Og` instead of -O0 (P47): the
+      # instrumented run is about 700 core-seconds at -O0, and on a slow runner the job hit the 5-minute wall. -Og keeps
+      # the optimizations that leave the source lines as they are.
       - name: Build (Debug, --coverage)
         run: |
           cmake -S . -B build-cov -DCMAKE_BUILD_TYPE=Debug -DPOLYGLOT_VERSION=0.0.0-dev \
-            -DCMAKE_CXX_FLAGS_DEBUG=-O0 -DCMAKE_CXX_FLAGS=--coverage -DCMAKE_EXE_LINKER_FLAGS=--coverage
+            -DCMAKE_CXX_FLAGS_DEBUG=-Og -DCMAKE_CXX_FLAGS=--coverage -DCMAKE_EXE_LINKER_FLAGS=--coverage
           cmake --build build-cov -j"$(nproc)"
 
       # ONE process pool runs the unit suite and every sweep (P43: as separate steps the single-threaded unit run

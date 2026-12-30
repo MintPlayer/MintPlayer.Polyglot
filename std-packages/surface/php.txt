@@ -1,0 +1,508 @@
+binary: BinaryReader: public $data
+binary: BinaryReader: public $position
+binary: BinaryReader: public function __construct($data)
+binary: BinaryReader: public function _pg_take($n)
+binary: BinaryReader: public function length()
+binary: BinaryReader: public function readBytes($n)
+binary: BinaryReader: public function readF32()
+binary: BinaryReader: public function readF32BE()
+binary: BinaryReader: public function readF64()
+binary: BinaryReader: public function readF64BE()
+binary: BinaryReader: public function readI16()
+binary: BinaryReader: public function readI16BE()
+binary: BinaryReader: public function readI32()
+binary: BinaryReader: public function readI32BE()
+binary: BinaryReader: public function readI64()
+binary: BinaryReader: public function readI64BE()
+binary: BinaryReader: public function readI8()
+binary: BinaryReader: public function readU16()
+binary: BinaryReader: public function readU16BE()
+binary: BinaryReader: public function readU32()
+binary: BinaryReader: public function readU32BE()
+binary: BinaryReader: public function readU64()
+binary: BinaryReader: public function readU64BE()
+binary: BinaryReader: public function readU8()
+binary: BinaryReader: public function remaining()
+binary: BinaryWriter: public $_pg_buf
+binary: BinaryWriter: public $_pg_len
+binary: BinaryWriter: public $position
+binary: BinaryWriter: public function __construct($capacity = 256)
+binary: BinaryWriter: public function _pg_room($n)
+binary: BinaryWriter: public function _pg_store($p, $v, $n, $le)
+binary: BinaryWriter: public function _pg_store64($v, $le)
+binary: BinaryWriter: public function length()
+binary: BinaryWriter: public function toBytes()
+binary: BinaryWriter: public function writeBytes($b)
+binary: BinaryWriter: public function writeF32($v)
+binary: BinaryWriter: public function writeF32BE($v)
+binary: BinaryWriter: public function writeF64($v)
+binary: BinaryWriter: public function writeF64BE($v)
+binary: BinaryWriter: public function writeI16($v)
+binary: BinaryWriter: public function writeI16BE($v)
+binary: BinaryWriter: public function writeI32($v)
+binary: BinaryWriter: public function writeI32BE($v)
+binary: BinaryWriter: public function writeI64($v)
+binary: BinaryWriter: public function writeI64BE($v)
+binary: BinaryWriter: public function writeI8($v)
+binary: BinaryWriter: public function writeU16($v)
+binary: BinaryWriter: public function writeU16BE($v)
+binary: BinaryWriter: public function writeU32($v)
+binary: BinaryWriter: public function writeU32BE($v)
+binary: BinaryWriter: public function writeU64($v)
+binary: BinaryWriter: public function writeU64BE($v)
+binary: BinaryWriter: public function writeU8($v)
+binary: StdBinaryModule: public static function _pg_Bytes__copyTo($self_, $target, $targetOffset, $sourceOffset, $count)
+binary: StdBinaryModule: public static function _pg_Bytes__slice($self_, $start, $end)
+binary: class BinaryReader
+binary: class BinaryWriter
+binary: final class StdBinaryModule
+collections: Queue: public $head
+collections: Queue: public $items
+collections: Queue: public function __construct()
+collections: Queue: public function clear()
+collections: Queue: public function count()
+collections: Queue: public function dequeue()
+collections: Queue: public function enqueue($item)
+collections: Queue: public function isEmpty()
+collections: Queue: public function peek()
+collections: Queue: public function toList()
+collections: Set: public $items
+collections: Set: public function __construct()
+collections: Set: public function add($item)
+collections: Set: public function clear()
+collections: Set: public function count()
+collections: Set: public function has($item)
+collections: Set: public function remove($item)
+collections: Set: public function toList()
+collections: StdCollectionsModule: public static function _pg_List__addAll($self_, $items)
+collections: StdCollectionsModule: public static function _pg_List__filled($n, $value)
+collections: StdCollectionsModule: public static function _pg_List__insert($self_, $index, $item)
+collections: StdCollectionsModule: public static function _pg_List__removeAt($self_, $index)
+collections: StdCollectionsModule: public static function _pg_List__removeLast($self_)
+collections: StdCollectionsModule: public static function _pg_List__removeRange($self_, $start, $count)
+collections: class Queue
+collections: class Set
+collections: final class StdCollectionsModule
+encoding: Encoding: public $_pg_bestFit
+encoding: Encoding: public $_pg_kind
+encoding: Encoding: public $_pg_table
+encoding: Encoding: public $codePage
+encoding: Encoding: public function __construct($codePage, $kind, $bestFit, $table)
+encoding: Encoding: public function _pg_decode($data, $offset, $count)
+encoding: Encoding: public function _pg_encodeTable($units, $dst)
+encoding: Encoding: public function canEncode($codePoint)
+encoding: Encoding: public function decode($data)
+encoding: Encoding: public function decodeRange($data, $offset, $count)
+encoding: Encoding: public function encode($s)
+encoding: Encoding: public function skipBom($data)
+encoding: Encoding: public function withReplacementFallback()
+encoding: Encoding: public static function _pg_decodeUtf16($data, $start, $stop, $cps)
+encoding: Encoding: public static function _pg_decodeUtf8($data, $start, $stop, $cps)
+encoding: Encoding: public static function _pg_encodeUtf16($units, $dst)
+encoding: Encoding: public static function _pg_encodeUtf8($units, $dst)
+encoding: Encoding: public static function _pg_fromTable($codePage, $blob)
+encoding: Encoding: public static function ascii()
+encoding: Encoding: public static function utf16le()
+encoding: Encoding: public static function utf8()
+encoding: class Encoding
+encoding_codepages: StdEncodingCodepagesModule: public static function codePage($cp)
+encoding_codepages: final class StdEncodingCodepagesModule
+encoding_cp10000: StdEncodingCp10000Module: public static $_pg_cp10000
+encoding_cp10000: StdEncodingCp10000Module: public static function cp10000()
+encoding_cp10000: final class StdEncodingCp10000Module
+encoding_cp1250: StdEncodingCp1250Module: public static $_pg_cp1250
+encoding_cp1250: StdEncodingCp1250Module: public static function cp1250()
+encoding_cp1250: final class StdEncodingCp1250Module
+encoding_cp1251: StdEncodingCp1251Module: public static $_pg_cp1251
+encoding_cp1251: StdEncodingCp1251Module: public static function cp1251()
+encoding_cp1251: final class StdEncodingCp1251Module
+encoding_cp1252: StdEncodingCp1252Module: public static $_pg_cp1252
+encoding_cp1252: StdEncodingCp1252Module: public static function cp1252()
+encoding_cp1252: final class StdEncodingCp1252Module
+encoding_cp1253: StdEncodingCp1253Module: public static $_pg_cp1253
+encoding_cp1253: StdEncodingCp1253Module: public static function cp1253()
+encoding_cp1253: final class StdEncodingCp1253Module
+encoding_cp1254: StdEncodingCp1254Module: public static $_pg_cp1254
+encoding_cp1254: StdEncodingCp1254Module: public static function cp1254()
+encoding_cp1254: final class StdEncodingCp1254Module
+encoding_cp1255: StdEncodingCp1255Module: public static $_pg_cp1255
+encoding_cp1255: StdEncodingCp1255Module: public static function cp1255()
+encoding_cp1255: final class StdEncodingCp1255Module
+encoding_cp1256: StdEncodingCp1256Module: public static $_pg_cp1256
+encoding_cp1256: StdEncodingCp1256Module: public static function cp1256()
+encoding_cp1256: final class StdEncodingCp1256Module
+encoding_cp1257: StdEncodingCp1257Module: public static $_pg_cp1257
+encoding_cp1257: StdEncodingCp1257Module: public static function cp1257()
+encoding_cp1257: final class StdEncodingCp1257Module
+encoding_cp1258: StdEncodingCp1258Module: public static $_pg_cp1258
+encoding_cp1258: StdEncodingCp1258Module: public static function cp1258()
+encoding_cp1258: final class StdEncodingCp1258Module
+encoding_cp1361: StdEncodingCp1361Module: public static $_pg_cp1361
+encoding_cp1361: StdEncodingCp1361Module: public static function cp1361()
+encoding_cp1361: final class StdEncodingCp1361Module
+encoding_cp28591: StdEncodingCp28591Module: public static $_pg_cp28591
+encoding_cp28591: StdEncodingCp28591Module: public static function cp28591()
+encoding_cp28591: final class StdEncodingCp28591Module
+encoding_cp28592: StdEncodingCp28592Module: public static $_pg_cp28592
+encoding_cp28592: StdEncodingCp28592Module: public static function cp28592()
+encoding_cp28592: final class StdEncodingCp28592Module
+encoding_cp28593: StdEncodingCp28593Module: public static $_pg_cp28593
+encoding_cp28593: StdEncodingCp28593Module: public static function cp28593()
+encoding_cp28593: final class StdEncodingCp28593Module
+encoding_cp28594: StdEncodingCp28594Module: public static $_pg_cp28594
+encoding_cp28594: StdEncodingCp28594Module: public static function cp28594()
+encoding_cp28594: final class StdEncodingCp28594Module
+encoding_cp28595: StdEncodingCp28595Module: public static $_pg_cp28595
+encoding_cp28595: StdEncodingCp28595Module: public static function cp28595()
+encoding_cp28595: final class StdEncodingCp28595Module
+encoding_cp28596: StdEncodingCp28596Module: public static $_pg_cp28596
+encoding_cp28596: StdEncodingCp28596Module: public static function cp28596()
+encoding_cp28596: final class StdEncodingCp28596Module
+encoding_cp28597: StdEncodingCp28597Module: public static $_pg_cp28597
+encoding_cp28597: StdEncodingCp28597Module: public static function cp28597()
+encoding_cp28597: final class StdEncodingCp28597Module
+encoding_cp28598: StdEncodingCp28598Module: public static $_pg_cp28598
+encoding_cp28598: StdEncodingCp28598Module: public static function cp28598()
+encoding_cp28598: final class StdEncodingCp28598Module
+encoding_cp28599: StdEncodingCp28599Module: public static $_pg_cp28599
+encoding_cp28599: StdEncodingCp28599Module: public static function cp28599()
+encoding_cp28599: final class StdEncodingCp28599Module
+encoding_cp28603: StdEncodingCp28603Module: public static $_pg_cp28603
+encoding_cp28603: StdEncodingCp28603Module: public static function cp28603()
+encoding_cp28603: final class StdEncodingCp28603Module
+encoding_cp28605: StdEncodingCp28605Module: public static $_pg_cp28605
+encoding_cp28605: StdEncodingCp28605Module: public static function cp28605()
+encoding_cp28605: final class StdEncodingCp28605Module
+encoding_cp437: StdEncodingCp437Module: public static $_pg_cp437
+encoding_cp437: StdEncodingCp437Module: public static function cp437()
+encoding_cp437: final class StdEncodingCp437Module
+encoding_cp720: StdEncodingCp720Module: public static $_pg_cp720
+encoding_cp720: StdEncodingCp720Module: public static function cp720()
+encoding_cp720: final class StdEncodingCp720Module
+encoding_cp737: StdEncodingCp737Module: public static $_pg_cp737
+encoding_cp737: StdEncodingCp737Module: public static function cp737()
+encoding_cp737: final class StdEncodingCp737Module
+encoding_cp775: StdEncodingCp775Module: public static $_pg_cp775
+encoding_cp775: StdEncodingCp775Module: public static function cp775()
+encoding_cp775: final class StdEncodingCp775Module
+encoding_cp850: StdEncodingCp850Module: public static $_pg_cp850
+encoding_cp850: StdEncodingCp850Module: public static function cp850()
+encoding_cp850: final class StdEncodingCp850Module
+encoding_cp852: StdEncodingCp852Module: public static $_pg_cp852
+encoding_cp852: StdEncodingCp852Module: public static function cp852()
+encoding_cp852: final class StdEncodingCp852Module
+encoding_cp855: StdEncodingCp855Module: public static $_pg_cp855
+encoding_cp855: StdEncodingCp855Module: public static function cp855()
+encoding_cp855: final class StdEncodingCp855Module
+encoding_cp857: StdEncodingCp857Module: public static $_pg_cp857
+encoding_cp857: StdEncodingCp857Module: public static function cp857()
+encoding_cp857: final class StdEncodingCp857Module
+encoding_cp860: StdEncodingCp860Module: public static $_pg_cp860
+encoding_cp860: StdEncodingCp860Module: public static function cp860()
+encoding_cp860: final class StdEncodingCp860Module
+encoding_cp861: StdEncodingCp861Module: public static $_pg_cp861
+encoding_cp861: StdEncodingCp861Module: public static function cp861()
+encoding_cp861: final class StdEncodingCp861Module
+encoding_cp863: StdEncodingCp863Module: public static $_pg_cp863
+encoding_cp863: StdEncodingCp863Module: public static function cp863()
+encoding_cp863: final class StdEncodingCp863Module
+encoding_cp864: StdEncodingCp864Module: public static $_pg_cp864
+encoding_cp864: StdEncodingCp864Module: public static function cp864()
+encoding_cp864: final class StdEncodingCp864Module
+encoding_cp865: StdEncodingCp865Module: public static $_pg_cp865
+encoding_cp865: StdEncodingCp865Module: public static function cp865()
+encoding_cp865: final class StdEncodingCp865Module
+encoding_cp866: StdEncodingCp866Module: public static $_pg_cp866
+encoding_cp866: StdEncodingCp866Module: public static function cp866()
+encoding_cp866: final class StdEncodingCp866Module
+encoding_cp869: StdEncodingCp869Module: public static $_pg_cp869
+encoding_cp869: StdEncodingCp869Module: public static function cp869()
+encoding_cp869: final class StdEncodingCp869Module
+encoding_cp874: StdEncodingCp874Module: public static $_pg_cp874
+encoding_cp874: StdEncodingCp874Module: public static function cp874()
+encoding_cp874: final class StdEncodingCp874Module
+encoding_cp932: StdEncodingCp932Module: public static $_pg_cp932
+encoding_cp932: StdEncodingCp932Module: public static function cp932()
+encoding_cp932: final class StdEncodingCp932Module
+encoding_cp936: StdEncodingCp936Module: public static $_pg_cp936
+encoding_cp936: StdEncodingCp936Module: public static function cp936()
+encoding_cp936: final class StdEncodingCp936Module
+encoding_cp949: StdEncodingCp949Module: public static $_pg_cp949
+encoding_cp949: StdEncodingCp949Module: public static function cp949()
+encoding_cp949: final class StdEncodingCp949Module
+encoding_cp950: StdEncodingCp950Module: public static $_pg_cp950
+encoding_cp950: StdEncodingCp950Module: public static function cp950()
+encoding_cp950: final class StdEncodingCp950Module
+io: StdIoModule: public static function appendText($path, $content)
+io: StdIoModule: public static function deleteFile($path)
+io: StdIoModule: public static function fileExists($path)
+io: StdIoModule: public static function print_($x)
+io: StdIoModule: public static function readBytes($path)
+io: StdIoModule: public static function readText($path)
+io: StdIoModule: public static function writeBytes($path, $data)
+io: StdIoModule: public static function writeText($path, $content)
+io: final class StdIoModule
+math: StdMathModule: public static function _pg_Math__bigMul($a, $b)
+math: StdMathModule: public static function _pg_Math__compareProducts($a, $b, $c, $d)
+math: StdMathModule: public static function _pg_Math__roundHalfAwayFromZero($x)
+math: final class StdMathModule
+meta: MetaGroup: public $classAttr
+meta: MetaGroup: public $members
+meta: MetaGroup: public $typeName
+meta: MetaGroup: public function __construct($typeName, $classAttr, $members)
+meta: MetaMember: public $attr
+meta: MetaMember: public $get
+meta: MetaMember: public $name
+meta: MetaMember: public $set
+meta: MetaMember: public function __construct($name, $attr, $get, $set)
+meta: class MetaGroup
+meta: class MetaMember
+money: Fixed: public $scale
+money: Fixed: public $units
+money: Fixed: public function __construct($units, $scale)
+money: Fixed: public function compareTo($other)
+money: Fixed: public function div($other, $digits, $mode)
+money: Fixed: public function eq($other)
+money: Fixed: public function hash()
+money: Fixed: public function minus($other)
+money: Fixed: public function negated()
+money: Fixed: public function plus($other)
+money: Fixed: public function rescale($digits, $mode)
+money: Fixed: public function split($weights)
+money: Fixed: public function times($other, $digits, $mode)
+money: Fixed: public function toText()
+money: Fixed: public static function parse($text, $digits)
+money: Rounding: const AwayFromZero = 3
+money: Rounding: const HalfAwayFromZero = 1
+money: Rounding: const HalfEven = 0
+money: Rounding: const TowardZero = 2
+money: StdMoneyModule: public static function _pg_checkScale($scale, $what)
+money: StdMoneyModule: public static function _pg_checkedSum($a, $b, $what)
+money: StdMoneyModule: public static function _pg_magnitude($x, $what)
+money: StdMoneyModule: public static function _pg_mulDiv($a, $n, $d, $what)
+money: StdMoneyModule: public static function _pg_power10($n, $what)
+money: StdMoneyModule: public static function _pg_roundedQuotient($a, $num, $den, $mode, $what)
+money: StdMoneyModule: public static function _pg_sameScale($a, $b, $what)
+money: StdMoneyModule: public static function allocate($total, $weights)
+money: StdMoneyModule: public static function divRound($a, $b, $mode)
+money: StdMoneyModule: public static function mulDivRound($a, $num, $den, $mode)
+money: class Fixed
+money: class Rounding
+money: final class StdMoneyModule
+sequences: StdSequencesModule: public static function _pg_Array____pgSortRange($self_, $lo, $hi, $cmp)
+sequences: StdSequencesModule: public static function _pg_Array__all($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_Array__any($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_Array__countWhere($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_Array__filter($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_Array__firstOrNull($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_Array__fold($self_, $initial, $f)
+sequences: StdSequencesModule: public static function _pg_Array__indexWhere($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_Array__lastOrNull($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_Array__map($self_, $f)
+sequences: StdSequencesModule: public static function _pg_Array__mapNotNull($self_, $f)
+sequences: StdSequencesModule: public static function _pg_Array__sortWith($self_, $cmp)
+sequences: StdSequencesModule: public static function _pg_Array__toList($self_)
+sequences: StdSequencesModule: public static function _pg_Array_bool__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_bool__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_char__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_char__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_f32__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_f32__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_f32__max($self_)
+sequences: StdSequencesModule: public static function _pg_Array_f32__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_f32__min($self_)
+sequences: StdSequencesModule: public static function _pg_Array_f32__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_f32__sum($self_)
+sequences: StdSequencesModule: public static function _pg_Array_f64__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_f64__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_f64__max($self_)
+sequences: StdSequencesModule: public static function _pg_Array_f64__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_f64__min($self_)
+sequences: StdSequencesModule: public static function _pg_Array_f64__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_f64__sum($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i128__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_i128__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_i128__max($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i128__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i128__min($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i128__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i128__sum($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i16__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_i16__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_i16__max($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i16__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i16__min($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i16__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i16__sum($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i32__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_i32__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_i32__max($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i32__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i32__min($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i32__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i32__sum($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i53__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_i53__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_i53__max($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i53__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i53__min($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i53__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i53__sum($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i64__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_i64__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_i64__max($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i64__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i64__min($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i64__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i64__sum($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i8__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_i8__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_i8__max($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i8__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i8__min($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i8__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_i8__sum($self_)
+sequences: StdSequencesModule: public static function _pg_Array_string__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_string__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_u16__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_u16__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_u16__max($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u16__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u16__min($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u16__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u16__sum($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u32__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_u32__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_u32__max($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u32__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u32__min($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u32__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u32__sum($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u64__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_u64__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_u64__max($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u64__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u64__min($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u64__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u64__sum($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u8__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_u8__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_Array_u8__max($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u8__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u8__min($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u8__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_Array_u8__sum($self_)
+sequences: StdSequencesModule: public static function _pg_List____pgSortRange($self_, $lo, $hi, $cmp)
+sequences: StdSequencesModule: public static function _pg_List__all($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_List__any($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_List__countWhere($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_List__filter($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_List__firstOrNull($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_List__fold($self_, $initial, $f)
+sequences: StdSequencesModule: public static function _pg_List__indexWhere($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_List__lastOrNull($self_, $pred)
+sequences: StdSequencesModule: public static function _pg_List__map($self_, $f)
+sequences: StdSequencesModule: public static function _pg_List__mapNotNull($self_, $f)
+sequences: StdSequencesModule: public static function _pg_List__sortWith($self_, $cmp)
+sequences: StdSequencesModule: public static function _pg_List__toList($self_)
+sequences: StdSequencesModule: public static function _pg_List_bool__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_bool__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_char__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_char__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_f32__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_f32__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_f32__max($self_)
+sequences: StdSequencesModule: public static function _pg_List_f32__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_f32__min($self_)
+sequences: StdSequencesModule: public static function _pg_List_f32__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_f32__sum($self_)
+sequences: StdSequencesModule: public static function _pg_List_f64__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_f64__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_f64__max($self_)
+sequences: StdSequencesModule: public static function _pg_List_f64__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_f64__min($self_)
+sequences: StdSequencesModule: public static function _pg_List_f64__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_f64__sum($self_)
+sequences: StdSequencesModule: public static function _pg_List_i128__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_i128__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_i128__max($self_)
+sequences: StdSequencesModule: public static function _pg_List_i128__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_i128__min($self_)
+sequences: StdSequencesModule: public static function _pg_List_i128__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_i128__sum($self_)
+sequences: StdSequencesModule: public static function _pg_List_i16__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_i16__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_i16__max($self_)
+sequences: StdSequencesModule: public static function _pg_List_i16__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_i16__min($self_)
+sequences: StdSequencesModule: public static function _pg_List_i16__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_i16__sum($self_)
+sequences: StdSequencesModule: public static function _pg_List_i32__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_i32__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_i32__max($self_)
+sequences: StdSequencesModule: public static function _pg_List_i32__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_i32__min($self_)
+sequences: StdSequencesModule: public static function _pg_List_i32__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_i32__sum($self_)
+sequences: StdSequencesModule: public static function _pg_List_i53__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_i53__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_i53__max($self_)
+sequences: StdSequencesModule: public static function _pg_List_i53__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_i53__min($self_)
+sequences: StdSequencesModule: public static function _pg_List_i53__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_i53__sum($self_)
+sequences: StdSequencesModule: public static function _pg_List_i64__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_i64__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_i64__max($self_)
+sequences: StdSequencesModule: public static function _pg_List_i64__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_i64__min($self_)
+sequences: StdSequencesModule: public static function _pg_List_i64__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_i64__sum($self_)
+sequences: StdSequencesModule: public static function _pg_List_i8__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_i8__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_i8__max($self_)
+sequences: StdSequencesModule: public static function _pg_List_i8__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_i8__min($self_)
+sequences: StdSequencesModule: public static function _pg_List_i8__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_i8__sum($self_)
+sequences: StdSequencesModule: public static function _pg_List_string__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_string__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_u16__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_u16__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_u16__max($self_)
+sequences: StdSequencesModule: public static function _pg_List_u16__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_u16__min($self_)
+sequences: StdSequencesModule: public static function _pg_List_u16__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_u16__sum($self_)
+sequences: StdSequencesModule: public static function _pg_List_u32__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_u32__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_u32__max($self_)
+sequences: StdSequencesModule: public static function _pg_List_u32__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_u32__min($self_)
+sequences: StdSequencesModule: public static function _pg_List_u32__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_u32__sum($self_)
+sequences: StdSequencesModule: public static function _pg_List_u64__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_u64__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_u64__max($self_)
+sequences: StdSequencesModule: public static function _pg_List_u64__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_u64__min($self_)
+sequences: StdSequencesModule: public static function _pg_List_u64__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_u64__sum($self_)
+sequences: StdSequencesModule: public static function _pg_List_u8__contains($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_u8__indexOf($self_, $item)
+sequences: StdSequencesModule: public static function _pg_List_u8__max($self_)
+sequences: StdSequencesModule: public static function _pg_List_u8__maxOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_u8__min($self_)
+sequences: StdSequencesModule: public static function _pg_List_u8__minOrNull($self_)
+sequences: StdSequencesModule: public static function _pg_List_u8__sum($self_)
+sequences: final class StdSequencesModule
+strings: StdStringsModule: public static function _pg_string__charAt($self_, $index)
+strings: StdStringsModule: public static function _pg_string__codePointAt($self_, $index)
+strings: StdStringsModule: public static function _pg_string__fromCodePoint($cp)
+strings: StdStringsModule: public static function _pg_string__indexOf($self_, $needle, $from = 0)
+strings: StdStringsModule: public static function _pg_string__replaceAll($self_, $needle, $replacement)
+strings: StdStringsModule: public static function _pg_string__split($self_, $separator)
+strings: StdStringsModule: public static function _pg_string__substring($self_, $start, $end)
+strings: StdStringsModule: public static function _pg_string__toI32($self_)
+strings: StdStringsModule: public static function compareOrdinal($a, $b)
+strings: final class StdStringsModule

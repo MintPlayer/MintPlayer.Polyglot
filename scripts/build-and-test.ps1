@@ -152,6 +152,8 @@ if ($LASTEXITCODE -ne 0) { Write-Host "`nNPM GATE FAILED."; exit 1 }
 Write-Host "`n==> The committed PHP std package matches the compiler"
 & node (Join-Path $repo "scripts\php-std.mjs") --cli (Join-Path $repo "x64\$Configuration\MintPlayer.Polyglot.Cli.exe") --verify
 if ($LASTEXITCODE -ne 0) { Write-Host "`nPHP STD GATE FAILED."; exit 1 }
+& node (Join-Path $repo "scripts\std-surface.mjs") --cli (Join-Path $repo "x64\$Configuration\MintPlayer.Polyglot.Cli.exe") --verify
+if ($LASTEXITCODE -ne 0) { Write-Host "`nSTD SURFACE GATE FAILED."; exit 1 }
 
 Write-Host "`n==> pip and Composer gate (the std package and two libraries)"
 if (Get-Command composer -ErrorAction SilentlyContinue) {

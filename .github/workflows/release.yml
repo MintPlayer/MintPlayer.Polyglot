@@ -490,14 +490,14 @@ jobs:
     env:
       PACKAGE: mintplayer/polyglot-std
       BODY: '{"repository":"https://github.com/MintPlayer/MintPlayer.Polyglot"}'
-      PACKAGIST_USERNAME: ${{ vars.PACKAGIST_USERNAME }}
+      PACKAGIST_USERNAME: ${{ secrets.PACKAGIST_USERNAME }}
       PACKAGIST_TOKEN: ${{ secrets.PACKAGIST_TOKEN }}
     steps:
       - name: Submit or update the package on Packagist
         run: |
           set -euo pipefail
           if [ -z "$PACKAGIST_USERNAME" ] || [ -z "$PACKAGIST_TOKEN" ]; then
-            echo "::error::the variable PACKAGIST_USERNAME or the secret PACKAGIST_TOKEN is not set, so $PACKAGE is not published"; exit 1
+            echo "::error::the secret PACKAGIST_USERNAME or PACKAGIST_TOKEN is not set, so $PACKAGE is not published"; exit 1
           fi
           call() { # <endpoint>: prints the answer; fails unless Packagist reports success
             local code
