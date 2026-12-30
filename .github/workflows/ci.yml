@@ -160,10 +160,10 @@ jobs:
               npm ci --no-audit --no-fund --ignore-scripts
               node tests/npm/run-npm.mjs --cli "$GITHUB_WORKSPACE/build/polyglot"
 
-          # P47 (#129): the same through pip and Composer. python3, php and composer are preinstalled on the image.
-          - leg: pip-composer
+          # P47 (#129): the same through pip. python3 is preinstalled on the image.
+          - leg: pip
             node: 22
-            run: node tests/pip-composer/run-pip-composer.mjs --cli "$GITHUB_WORKSPACE/build/polyglot"
+            run: node tests/pip/run-pip.mjs --cli "$GITHUB_WORKSPACE/build/polyglot"
 
           # P46: the legs that used to run only in the local full tier. Nobody ran that tier, and the library leg had gone
           # stale there unnoticed. The parser round-trip, the samples, the nullable annotations, the number texts and the

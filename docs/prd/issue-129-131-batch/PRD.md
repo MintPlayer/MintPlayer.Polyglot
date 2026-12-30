@@ -99,6 +99,7 @@ A **Polyglot library** is one set of `.pg` files, published as one package per e
 |---|---|
 | D19 | **The std types that a target emits as its own type come from one package** on each registry: `Option`, `Set`, `Queue`, `Fixed`, `Encoding`, the binary reader and writer, and the `Meta` types. `List`, `Map`, `Bytes` and other native types need nothing. |
 | D20 | **Only libraries, and projects that use one, reference it.** Any other project gets exactly the output it gets today, without a new dependency. |
+| D28 | **No libraries on PHP** (maintainer, 2026-12-30). Packagist reads a package only from the root of a git repository, so the std package would need a repository of its own, or generated PHP in this one. The PHP target itself stays as it was; it declares no `stdPackage`, so it refuses a library, and a project that uses one, with that reason. The code generation for it is built and passed the same test through Composer (commit 1275ada), so adding it later is a manifest line, a package and a release step |
 | D21 | **The std package stays compatible across versions.** Two libraries built with different Polyglot versions share one copy at run time. A CI check compares its public surface with the previous release. This is an **exception to the rule of clean breaks** that holds elsewhere. |
 
 ### The SDK
@@ -135,8 +136,8 @@ A **Polyglot library** is one set of `.pg` files, published as one package per e
 
 ## 7. Question for the maintainer
 
-1. **Accounts.** The std package needs publishing rights on PyPI and Packagist. As far as we know, Packagist reads one package per
-   repository, so PHP may need a small extra repository (S12).
+1. **Accounts.** Answered 2026-12-30: PyPI from the maintainer's personal account, moved to the MintPlayer organisation once PyPI approves it. No
+   Packagist (D28).
 
 ## 8. Settled in the question round (2026-12-30)
 
@@ -146,6 +147,6 @@ A **Polyglot library** is one set of `.pg` files, published as one package per e
 | What a package contains | The complete `.pg` sources next to the generated code (D7) |
 | An SDK | Yes, as a layer; the final say was left to the design (D22–D24) |
 | A language nobody published | Left to the design (D14) |
-| Scope | All four languages in this pull request |
+| Scope | C#, TypeScript and Python. PHP was part of it until 2026-12-30 (D28) |
 | Public `let` | The engine's own constants require it (D16) |
 | Naming a library in an import | A path that is not relative is a library (D25), as a breaking change |
