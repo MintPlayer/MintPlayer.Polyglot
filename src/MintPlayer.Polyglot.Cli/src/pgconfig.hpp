@@ -272,6 +272,7 @@ struct PgConfig {
     // `pg/io/dwg/reader.pg` is `<root>.Io.Dwg`, not `<root>.Pg.Io.Dwg`.
     std::string sourceRoot;
     LibraryBlock library; // P47 D5
+    std::vector<std::filesystem::path> libraries; // P47 D11: folders of Polyglot libraries that no package manager installed
     std::vector<std::string> errors;  // malformed-manifest diagnostics (a broken rule must not silently no-op)
     std::filesystem::path dir; // where the config was found (file: deps + the lockfile resolve against it)
 };
@@ -538,11 +539,11 @@ inline void validatePgConfigShape(const json::Value& v, std::vector<std::string>
     };
     static const char* const kKeys[] = {"$schema", "root", "lib", "targets", "targetOptions", "originInfo",
                                         "dependencies", "forbiddenIdentifiers", "include", "sharedOutput", "sourceRoot",
-                                        "library", "access"};
+                                        "library", "libraries", "access"};
     for (const auto& [key, val] : v.members) {
         if (std::find_if(std::begin(kKeys), std::end(kKeys), [&](const char* k) { return key == k; }) == std::end(kKeys)) {
             errors.push_back("pgconfig.json: unknown key \"" + key + "\" (known keys: lib, targets, targetOptions, "
-                             "originInfo, dependencies, forbiddenIdentifiers, include, sharedOutput, sourceRoot, library)");
+                             "originInfo, dependencies, forbiddenIdentifiers, include, sharedOutput, sourceRoot, library, libraries)");
             continue;
         }
         if (key == "root") // P47 D27: refused by name, like `access`, never ignored
@@ -554,7 +555,11 @@ inline void validatePgConfigShape(const json::Value& v, std::vector<std::string>
         else if (key == "sourceRoot" && (val.kind != K::String || blank(val.asString())))
             errors.push_back("pgconfig.json: \"sourceRoot\" must be a non-empty folder, relative to the pgconfig.json "
                              "(the folder C#/PHP namespaces are relative to)");
-        else if (key == "library") {
+        else if (key == "libraries") {
+            bool ok = val.kind == K::Array;
+            if (ok) for (const auto& e : val.items()) ok = ok && e.kind == K::String && !blank(e.asString());
+            if (!ok) errors.push_back("pgconfig.json: \"libraries\" must be an array of folders, relative to the pgconfig.json");
+        } else if (key == "library") {
             if (val.kind != K::Object) {
                 errors.push_back("pgconfig.json: \"library\" must be an object with \"name\" and \"packages\"");
                 continue;
@@ -650,6 +655,8 @@ inline PgConfig loadPgConfig(const std::filesystem::path& startDir) {
             pc.sharedOutput = v["sharedOutput"].asString(); // P43 D11
             pc.sourceRoot = v["sourceRoot"].asString();     // P44 D6
             pc.library.name = v["library"]["name"].asString(); // P47 D5
+            for (const auto& e : v["libraries"].items())
+                if (e.kind == json::Value::Kind::String) pc.libraries.push_back((d / std::filesystem::path(e.asString())).lexically_normal());
             for (const auto& [target, pkg] : v["library"]["packages"].members) pc.library.packages[target] = pkg.asString();
             for (const auto& e : v["targets"].items())
                 if (e.kind == json::Value::Kind::String) pc.targets.push_back(e.asString());

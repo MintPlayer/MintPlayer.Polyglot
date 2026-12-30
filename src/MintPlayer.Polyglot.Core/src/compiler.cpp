@@ -3090,6 +3090,15 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
         if (scope) scope->fileOf[canon] = fileId;
         CompilationUnit mod; // P42 R8 (D16): parsed once per process, whichever closure reaches it first
         if (!parseCached(canon, source, fileId, diags, mod)) return;
+        if (!isStd) // P47 S6: `mod` is this compile's own copy, so the cached parse keeps the imports as written
+            for (const std::string& path : resolver->implicitImports(canon)) {
+                if (std::any_of(mod.imports.begin(), mod.imports.end(), [&](const ImportDecl& d) { return d.path == path; })) continue;
+                ImportDecl d;
+                d.path = path;
+                d.pos.fileId = fileId;
+                d.pos.line = d.pos.col = 1;
+                mod.imports.push_back(std::move(d));
+            }
 
         {
             std::unordered_set<std::string> exports = exportsOf(mod);
@@ -5476,6 +5485,9 @@ public:
     std::string explain(const std::string& spec, const std::string& from) override {
         return inner_ ? inner_->explain(spec, from) : std::string();
     }
+    std::vector<std::string> implicitImports(const std::string& canon) override {
+        return inner_ ? inner_->implicitImports(canon) : std::vector<std::string>();
+    }
 
 private:
     ModuleResolver* inner_;
@@ -5667,7 +5679,10 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
 
     // P19 §7: user identifiers colliding with the target's generated names/globals (or pgconfig-forbidden
     // names) refuse here — the silent-collision miscompiles, made loud.
-    checkReservedNames(unit, *target.backend(), lib.forbiddenIdentifiers, diags, &optionReserved);
+    std::set<int> libraryFiles; // P47: a library's names were accepted when it was packed, under its own config
+    for (std::size_t i = 1; i < result.sources.files.size(); ++i)
+        if (externals.count(result.sources.files[i])) libraryFiles.insert(static_cast<int>(i));
+    checkReservedNames(unit, *target.backend(), lib.forbiddenIdentifiers, diags, &optionReserved, &libraryFiles);
     if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
 
     // §4.5 / issue #14: for a multi-file PROJECT build, a target may hoist the shared prelude

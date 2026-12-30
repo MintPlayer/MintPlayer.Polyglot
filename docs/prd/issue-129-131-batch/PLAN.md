@@ -22,9 +22,9 @@ This plan goes with [PRD.md](./PRD.md). Evidence is in [ANALYSIS.md](./ANALYSIS.
 | S8 | What does the circuit engine use across its modules? | ✅ `List`, `Map`, its own extern arrays, classes and three constants. No emitted std type → D16 |
 | S9 | Does an extern class with ordinary methods still work when its name is left out of the import? | ✅ Yes: the helper of a method with a body is imported on its own (`_pg_Numbers__twice`) → D1 |
 | S10 | Can an SDK on `Microsoft.NET.Sdk` carry the `.pg` folder to consumers? | ✅ Through project and package references, also indirect ones, with a hand-written `.cs` in the library → D11, D22 |
-| S11 | How does the native CLI find Python packages? | ⏳ `VIRTUAL_ENV`, `.venv`, or asking `python`. **If none is reliable,** the user gives the path in `libraries` → D11 |
+| S11 | How does the native CLI find Python packages? | ✅ Without starting Python: `.venv` or `venv` of the project, else `VIRTUAL_ENV` or `CONDA_PREFIX`; then `Lib/site-packages` or `lib/python3.x/site-packages`. Not found: an editable install, and a system-wide Python. Those need `libraries` → D11 |
 | S12 | Can PyPI and Packagist publish from this repository? | ⏳ Read their current rules. **If Packagist cannot take a subfolder,** use a read-only split repository → PRD question 1 |
-| S13 | Do pip and Composer packages keep a `polyglot/` folder? | ⏳ Build one of each by hand and install it → D6 |
+| S13 | Do pip and Composer packages keep a `polyglot/` folder? | pip: ✅ yes, `site-packages/<package>/polyglot/`, with `package-data`. Composer: ⏳ → D6 |
 | S14 | Can the checker skip errors in bodies and still infer return types? | ⏳ Read sema. **If not,** `polyglot pack` writes the inferred types into the packed sources → D8 |
 
 **Reproduce** (`spikes/`):
@@ -105,4 +105,5 @@ Push, read CI, and the maintainer queues. The first release of the std package f
 | Slice C1, the format | ✅ built 2026-12-30: `library.hpp` and the `library` block; its tests pass in CI |
 | Slices C2, C4 and the `let` of C6, in the compiler | built 2026-12-30: `LibConfig::externalModule`. The CLI does not set it yet (C3, C5). Open: errors in a library's bodies (D8), and `forbiddenIdentifiers` must skip library modules |
 | Slice C3, the import rule | built 2026-12-30: `moduleresolver.hpp`; `root`, `--root` and `PolyglotRoot` are gone. The unit tests that use an in-memory resolver keep names like `"lib"`: the rule is the CLI's, and in the Core a specifier is whatever the host's resolver accepts |
+| Slice C5, finding libraries | built 2026-12-30: `librarysearch.hpp`, `libraries` in `pgconfig.json`, `--library`. A library's own `lib` modules are visible in its modules only (S6), and `forbiddenIdentifiers` skips library modules. MSBuild does not pass `--library` yet (E1) |
 | The rest | ⏳ not started |

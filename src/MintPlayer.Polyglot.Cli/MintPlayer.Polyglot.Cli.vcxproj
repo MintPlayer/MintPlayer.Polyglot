@@ -79,6 +79,7 @@
     <ClInclude Include="src\coverage_cmd.hpp" />
     <ClInclude Include="src\watch.hpp" />
     <ClInclude Include="src\library.hpp" />
+    <ClInclude Include="src\librarysearch.hpp" />
     <ClInclude Include="src\moduleresolver.hpp" />
     <ClInclude Include="src\outputsink.hpp" />
   </ItemGroup>

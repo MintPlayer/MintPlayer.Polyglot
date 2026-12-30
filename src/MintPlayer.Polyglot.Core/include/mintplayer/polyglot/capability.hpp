@@ -1,5 +1,6 @@
 #pragma once
 
+#include <set>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,7 @@ void checkCapabilities(const CompilationUnit& unit, const Backend& backend, Diag
 void checkReservedNames(const CompilationUnit& unit, const Backend& backend,
                         const std::vector<std::pair<std::string, std::string>>& forbidden,
                         DiagnosticBag& diags,
-                        const std::vector<std::pair<std::string, std::string>>* optionReserved = nullptr);
+                        const std::vector<std::pair<std::string, std::string>>* optionReserved = nullptr,
+                        const std::set<int>* skipFiles = nullptr); // source file ids of other libraries' modules (P47)
 
 } // namespace mintplayer::polyglot

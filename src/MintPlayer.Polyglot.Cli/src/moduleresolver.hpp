@@ -9,7 +9,7 @@
 #include <string>
 #include <utility>
 
-#include "library.hpp"
+#include "librarysearch.hpp"
 #include "mintplayer/polyglot/polyglot.hpp"
 #include "pgconfig.hpp"
 
@@ -20,10 +20,14 @@ inline bool isRelativeSpecifier(const std::string& spec) { return spec.rfind("./
 class FileModuleResolver : public ModuleResolver {
 public:
     // `entryDir`: the folder of the module that has no canonical path of its own (the entry of a compile).
-    explicit FileModuleResolver(std::filesystem::path entryDir) : entryDir_(std::move(entryDir)) {}
+    // `libraries`: the installed Polyglot libraries; null = none.
+    explicit FileModuleResolver(std::filesystem::path entryDir, std::shared_ptr<LibraryFinder> libraries = nullptr)
+        : entryDir_(std::move(entryDir)), libraries_(std::move(libraries)) {}
 
     std::optional<std::string> locate(const std::string& spec, const std::string& importer) override {
-        const std::optional<std::filesystem::path> file = candidate(spec, importer);
+        std::string why;
+        const std::optional<std::filesystem::path> file =
+            isRelativeSpecifier(spec) ? candidate(spec, importer) : libraryModule(spec, importer, why);
         std::error_code ec;
         if (!file || !std::filesystem::is_regular_file(*file, ec)) return std::nullopt;
         const std::filesystem::path canon = std::filesystem::weakly_canonical(*file, ec);
@@ -61,7 +65,16 @@ public:
         if (!splitLibraryImport(spec, library, module))
             return "a path that does not start with './' or '../' names a module of a Polyglot library, "
                    "such as \"circuits/part\" or \"@mintplayer/circuits/part\"";
-        return "no Polyglot library '" + library + "' was found (a file is imported by its relative path, starting with './' or '../')";
+        std::string why;
+        if (libraryModule(spec, importer, why)) return "library '" + library + "' has no module '" + module + "'";
+        return why;
+    }
+
+    std::vector<std::string> implicitImports(const std::string& canonicalPath) override {
+        std::vector<std::string> out;
+        if (const PolyglotLibrary* l = libraries_ ? libraries_->owner(canonicalPath) : nullptr)
+            for (const auto& name : l->lib) out.push_back(name.find('.') != std::string::npos ? name : "std." + name);
+        return out;
     }
 
     // The file this resolver WOULD load for a relative specifier, for watch mode: it also polls the files of unresolved
@@ -75,7 +88,17 @@ private:
     std::filesystem::path baseOf(const std::string& importer) const {
         return importer.empty() ? entryDir_ : std::filesystem::path(importer).parent_path();
     }
+    // Where the module `spec` of an installed library is, or would be. No value, with the reason: there is no such library.
+    std::optional<std::filesystem::path> libraryModule(const std::string& spec, const std::string& importer, std::string& why) const {
+        std::string library, module;
+        if (!splitLibraryImport(spec, library, module)) return std::nullopt;
+        if (!libraries_) { why = "no Polyglot library '" + library + "' was found"; return std::nullopt; }
+        const PolyglotLibrary* l = libraries_->find(library, importer, why);
+        if (!l) return std::nullopt;
+        return l->dir / (module + ".pg");
+    }
     std::filesystem::path entryDir_;
+    std::shared_ptr<LibraryFinder> libraries_;
 };
 
 } // namespace mintplayer::polyglot::cli

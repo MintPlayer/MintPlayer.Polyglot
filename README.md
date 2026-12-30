@@ -113,7 +113,7 @@ in a shipped release yet; C# / TypeScript / Python are full targets, PHP is a pa
 ## Using the CLI
 
 ```
-polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>] [--lib <a,b>]
+polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>] [--lib <a,b>] [--library <dir>]...
                [--target-option <target>.<name>=<value>] [--origin-info]
                [--check] [--watch] [--record <file>] [--depfile <file>]
 polyglot check <input.pg> [--json] [--watch]   # diagnostics only, no output files

@@ -574,9 +574,17 @@ bool matchesReserved(const std::string& entry, const std::string& name) {
 void checkReservedNames(const CompilationUnit& unit, const Backend& backend,
                         const std::vector<std::pair<std::string, std::string>>& forbidden,
                         DiagnosticBag& diags,
-                        const std::vector<std::pair<std::string, std::string>>* optionReserved) {
+                        const std::vector<std::pair<std::string, std::string>>* optionReserved,
+                        const std::set<int>* skipFiles) {
     NameCollector nc;
     nc.run(unit);
+    if (skipFiles && !skipFiles->empty()) {
+        const auto other = [&](const std::pair<std::string, SourcePos>& n) { return skipFiles->count(n.second.fileId) != 0; };
+        std::erase_if(nc.stdReserved, other);
+        std::erase_if(nc.compilerReserved, other);
+        std::erase_if(nc.classNames, other);
+        std::erase_if(nc.names, [&](const NameCollector::Declared& n) { return skipFiles->count(n.pos.fileId) != 0; });
+    }
     std::set<std::string> reportedStd; // one diagnostic per site (a name is collected per use)
     for (const auto& [name, pos] : nc.stdReserved)
         if (reportedStd.insert(std::to_string(pos.fileId) + ":" + std::to_string(pos.line) + ":" + std::to_string(pos.col)).second)

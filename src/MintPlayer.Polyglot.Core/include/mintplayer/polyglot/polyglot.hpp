@@ -176,6 +176,9 @@ public:
     // P47 D27: why `locate` found nothing, for the "unknown module" diagnostic. Empty = nothing to add. A resolver
     // that wraps another one forwards this.
     virtual std::string explain(const std::string& /*specifier*/, const std::string& /*importerCanonicalPath*/) { return {}; }
+    // P47 S6: std modules (`std.math`) that a module sees without importing them, because the library it belongs to has
+    // them in its own `lib`. They are visible in that module only. (A project's `lib` is LibConfig::libs.)
+    virtual std::vector<std::string> implicitImports(const std::string& /*canonicalPath*/) { return {}; }
 };
 
 // P47 (issue #129): a module of ANOTHER Polyglot library, for the target being compiled. It is parsed and checked like any

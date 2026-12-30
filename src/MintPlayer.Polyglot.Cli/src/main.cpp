@@ -80,12 +80,12 @@ void printUsage() {
         << "  polyglot --version\n"
         << "  polyglot --list-std\n"
         << "  polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>]\n"
-        << "                            [--lib <a,b>] [--target-option <target>.<name>=<value>]\n"
+        << "                            [--lib <a,b>] [--library <dir>]... [--target-option <target>.<name>=<value>]\n"
         << "                            [--origin-info] [--check] [--watch] [--timings]\n"
         << "                            [--record <file>] [--depfile <file>]\n"
         << "                            [--outputs-list <file>] [--adopt] [--build-owned <dir>]\n"
         << "  polyglot fmt <input.pg>\n"
-        << "  polyglot check <input.pg> [--json] [--lib <a,b>] [--watch]\n"
+        << "  polyglot check <input.pg> [--json] [--lib <a,b>] [--library <dir>]... [--watch]\n"
         << "  polyglot lsp\n"
         << "  polyglot install <plugin-dir | npm-package> [--update]\n"
         << "  polyglot coverage remap <report> --target <name> --out <path>\n"
@@ -438,6 +438,12 @@ std::string sinkPut(cli::OutputSink& sink, const fs::path& out, const std::strin
         case cli::OutputSink::Put::Failed: return "cannot write '" + out.string() + "'";
         default: return {};
     }
+}
+
+// P47 D11 (issue #129): the installed Polyglot libraries of one project. `flags`: the --library folders.
+std::shared_ptr<cli::LibraryFinder> librariesOf(const PgConfig& pc, const fs::path& entryDir, std::vector<fs::path> flags = {}) {
+    flags.insert(flags.end(), pc.libraries.begin(), pc.libraries.end());
+    return std::make_shared<cli::LibraryFinder>(pc.found ? pc.dir : cli::absoluteDir(entryDir), std::move(flags));
 }
 
 // Build the LibConfig the compiler sees for one (closure, target): on a `crossDirImports` target
@@ -813,7 +819,8 @@ struct WatchCycle {
 WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg,
                           const std::string& targetArg, const std::string& libArgIn, bool checkOnly,
                           bool flagRouted, bool originInfo, const std::vector<std::string>& only,
-                          const cli::TargetOptionsByTarget& optionFlags, bool adopt, bool outDirGiven) {
+                          const cli::TargetOptionsByTarget& optionFlags, bool adopt, bool outDirGiven,
+                          const std::vector<fs::path>& libraryDirs) {
     WatchCycle c;
     const fs::path absInput = fs::absolute(input).lexically_normal();
     c.watched.push_back(absInput);
@@ -867,10 +874,12 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg,
 
     std::string libArg = libArgIn;
     if (libArg.empty() && pc.found) libArg = pc.lib;
-    cli::FileModuleResolver fileResolver(entryDir);
+    const auto libraries = librariesOf(pc, entryDir, libraryDirs);
+    cli::FileModuleResolver fileResolver(entryDir, libraries);
     cli::RecordingResolver resolver(fileResolver);
 
     LibConfig lib = parseLibList(libArg);
+    lib.externalModule = cli::externalModules(libraries);
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
     // P38/issue #69: watch mode builds its own LibConfig, so an option threaded only through buildGroup
     // would silently not apply here. (P40 B1: target options ride on libForTarget, so they apply here too.)
@@ -1010,6 +1019,7 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg,
     }
 
     for (const auto& p : resolver.loaded()) c.watched.push_back(p);
+    for (const auto& [name, l] : libraries->loaded()) c.watched.push_back(l.dir / cli::kLibraryManifest); // P47: a reinstall
     // Unresolved imports: poll the file each one WOULD load, so creating it triggers the rebuild.
     for (const auto& [spec, importer] : resolver.unresolved())
         if (const auto file = fileResolver.candidate(spec, importer)) c.watched.push_back(*file);
@@ -1019,7 +1029,8 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg,
 int runWatch(const fs::path& input, const fs::path& outDir,
              const std::string& target, const std::string& libArg, bool checkOnly, bool flagRouted,
              bool originInfo = false, const std::vector<std::string>& only = {},
-             const cli::TargetOptionsByTarget& optionFlags = {}, bool adopt = false, bool outDirGiven = false) {
+             const cli::TargetOptionsByTarget& optionFlags = {}, bool adopt = false, bool outDirGiven = false,
+             const std::vector<fs::path>& libraryDirs = {}) {
     cli::PollingFileWatcher watcher;
 #ifdef _WIN32
     g_watchStopTarget = &watcher;
@@ -1031,7 +1042,7 @@ int runWatch(const fs::path& input, const fs::path& outDir,
         std::cout << clockStamp() << " polyglot watch: " << verb << " " << absInput.string() << "\n";
         // --adopt is one-time: only the first cycle takes over unmarked outputs (they carry the header after it).
         WatchCycle c = watchBuildOnce(input, outDir, target, libArg, checkOnly, flagRouted, originInfo, only,
-                                      optionFlags, adopt && std::string(verb) == "building", outDirGiven);
+                                      optionFlags, adopt && std::string(verb) == "building", outDirGiven, libraryDirs);
         std::cout << clockStamp() << " polyglot watch: " << c.errors
                   << " error(s) - watching for changes\n";
         std::cout.flush();
@@ -1071,7 +1082,8 @@ std::vector<fs::path> discoverIncludeInputs(const PgConfig& pc) {
         std::error_code tec;
         if (it->is_directory(tec)) {
             if ((!name.empty() && (name[0] == '.' || name == "node_modules" || name == "bin" || name == "obj")) ||
-                fs::exists(p / "pgconfig.json", tec))
+                fs::exists(p / "pgconfig.json", tec) ||
+                fs::exists(p / cli::kLibraryManifest, tec)) // P47: an installed library's sources (vendor/, venv/)
                 it.disable_recursion_pending();
             continue;
         }
@@ -1105,6 +1117,7 @@ struct BuildOpts {
     fs::path outDir;               // absolute (P40 A5)
     bool outDirGiven = false;
     std::string libArg;
+    std::vector<fs::path> libraryDirs; // --library <dir> (P47 D11), repeatable, absolute
     cli::TargetOptionsByTarget optionFlags; // --target-option <target>.<name>=<value> (P40 B1), repeatable
     bool originInfo = false;
 };
@@ -1123,6 +1136,12 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
 
     LibConfig lib = parseLibList(libArg);
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
+    const auto libraries = librariesOf(pc, entryDir, o.libraryDirs); // P47 D11
+    lib.externalModule = cli::externalModules(libraries);
+    const auto noteLibraries = [&] { // the depfile: the .pg files of a library are in the closure, its manifest is not
+        for (const auto& [name, l] : libraries->loaded())
+            run.deps.insert(cli::utf8((l.dir / cli::kLibraryManifest).make_preferred()));
+    };
     // P38/issue #69: --origin-info wins over the pgconfig key (flags win).
     lib.originInfo = o.originInfo || pc.originInfo;
     const char* originSource = o.originInfo ? "--origin-info" : "pgconfig.json \"originInfo\"";
@@ -1216,10 +1235,11 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
     if (inputs.size() == 1) { // single input: emit its closure (entry + any imported user modules)
         std::string source;
         if (!readFile(firstInput, source)) { std::cerr << "polyglot: cannot open '" << firstInput.string() << "'\n"; return 66; }
-        cli::FileModuleResolver resolver(entryDir);
+        cli::FileModuleResolver resolver(entryDir, libraries);
         for (const auto& t : targets)
             ok &= emitOne(run, newSection(t.first), source, firstInput, defaultSink, t.first, t.second.c_str(),
                           &resolver, lib, pc, flagRouted, o.optionFlags);
+        noteLibraries();
         return ok ? 0 : 1;
     }
 
@@ -1243,7 +1263,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
     auto dirOf = [](const fs::path& p) { return cli::absoluteDir(p.has_parent_path() ? p.parent_path() : fs::path(".")); };
     std::set<std::string> importedCanons;
     for (const auto& e : ins) {
-        cli::FileModuleResolver r(dirOf(e.path));
+        cli::FileModuleResolver r(dirOf(e.path), libraries);
         for (const auto& spec : importSpecifiers(e.source))
             if (auto canon = r.locate(spec, e.canon)) importedCanons.insert(*canon);
     }
@@ -1261,7 +1281,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
         if (roots.size() > 1) {
             std::vector<RootSource> rs;
             for (const In* e : roots) rs.push_back({e->canon, e->source});
-            cli::FileModuleResolver r(dirOf(roots[0]->path));
+            cli::FileModuleResolver r(dirOf(roots[0]->path), libraries);
             const LibConfig l = closureLib(run, roots[0]->path, defaultSink, t.first, t.second.c_str(), lib, pc,
                                            flagRouted, o.optionFlags);
             shared = compileMany(rs, t.first, &r, l);
@@ -1273,13 +1293,14 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
                                         flagRouted, &prelude);
                 continue;
             }
-            cli::FileModuleResolver r(dirOf(e.path));
+            cli::FileModuleResolver r(dirOf(e.path), libraries);
             targetOk &= emitOne(run, sec, e.source, e.path, defaultSink, t.first, t.second.c_str(), &r, lib, pc,
                                 flagRouted, o.optionFlags, &prelude);
         }
         if (targetOk) targetOk = writeSharedPrelude(run, sec, prelude, t.first, lib);
         ok &= targetOk;
     }
+    noteLibraries();
     return ok ? 0 : 1;
 }
 
@@ -1502,6 +1523,8 @@ int runBuildCommand(const std::vector<std::string>& args) {
             o.outDir = args[++i];
         } else if (a == "--lib" && i + 1 < args.size()) {
             o.libArg = args[++i];
+        } else if (a == "--library" && i + 1 < args.size()) {
+            o.libraryDirs.push_back(cli::absoluteDir(args[++i]));
         } else if (a == "--target-option" && i + 1 < args.size()) {
             std::string err;
             if (!cli::parseTargetOptionFlag(args[++i], o.optionFlags, err)) {
@@ -1584,7 +1607,7 @@ int runBuildCommand(const std::vector<std::string>& args) {
         if (!recordArg.empty() || !depfileArg.empty())
             std::cout << "polyglot: --watch keeps no outputs record or depfile and never deletes anything\n";
         return runWatch(firstInput, o.outDir, o.target, o.libArg, /*checkOnly=*/false, flagRouted,
-                        o.originInfo, o.only, o.optionFlags, adopt, o.outDirGiven);
+                        o.originInfo, o.only, o.optionFlags, adopt, o.outDirGiven, o.libraryDirs);
     }
 
     std::cout << "polyglot build";
@@ -1797,6 +1820,7 @@ std::string diagnosticsToJson(const std::vector<Diagnostic>& diags, const Source
 int runCheck(const std::vector<std::string>& args) {
     fs::path input;
     std::string libArg;
+    std::vector<fs::path> libraryDirs;
     bool json = false;
     bool watch = false;
 
@@ -1805,6 +1829,7 @@ int runCheck(const std::vector<std::string>& args) {
         if (a == "--json") json = true;
         else if (a == "--watch") watch = true;
         else if (a == "--lib" && i + 1 < args.size()) libArg = args[++i];
+        else if (a == "--library" && i + 1 < args.size()) libraryDirs.push_back(cli::absoluteDir(args[++i]));
         else if (!a.empty() && a[0] == '-') { std::cerr << "polyglot: unknown option '" << a << "'\n"; return 64; }
         else if (input.empty()) input = a;
         else { std::cerr << "polyglot: unexpected argument '" << a << "'\n"; return 64; }
@@ -1812,7 +1837,8 @@ int runCheck(const std::vector<std::string>& args) {
     if (input.empty()) { std::cerr << "polyglot: 'check' needs an input file\n"; return 64; }
     if (watch && json) { std::cerr << "polyglot: --json and --watch cannot be combined\n"; return 64; }
     if (watch) return runWatch(input, /*outDir=*/{}, /*target=*/{}, libArg, /*checkOnly=*/true,
-                               /*flagRouted=*/false);
+                               /*flagRouted=*/false, /*originInfo=*/false, /*only=*/{}, /*optionFlags=*/{},
+                               /*adopt=*/false, /*outDirGiven=*/false, libraryDirs);
 
     std::string source;
     if (!readFile(input, source)) {
@@ -1826,9 +1852,11 @@ int runCheck(const std::vector<std::string>& args) {
     // P40 review r3: offline — check never needs a registry plugin.
     if (const int refused = refuseInvalidConfig(pc, /*dryRun=*/true, {}, /*offline=*/true)) return refused;
     if (libArg.empty() && pc.found) libArg = pc.lib;
-    cli::FileModuleResolver resolver(entryDir);
+    const auto libraries = librariesOf(pc, entryDir, libraryDirs);
+    cli::FileModuleResolver resolver(entryDir, libraries);
 
     LibConfig lib = parseLibList(libArg);
+    lib.externalModule = cli::externalModules(libraries);
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
     lib.targetOptions = cli::targetOptionsFn(pc, {}, fs::absolute(input)); // P40 B1: same refusals as build
     lib.sourceRoot = sourceRootOf(pc);                                     // P43 D18: as build
@@ -2098,6 +2126,7 @@ public:
         return disk_.read(canonicalPath);
     }
     std::string explain(const std::string& spec, const std::string& importer) override { return disk_.explain(spec, importer); }
+    std::vector<std::string> implicitImports(const std::string& canon) override { return disk_.implicitImports(canon); }
 private:
     ModuleResolver& disk_;
     const std::map<std::string, std::string>& buffers_;
@@ -2107,6 +2136,7 @@ private:
 struct LspServer {
     std::map<std::string, std::string> text_;    // uri -> current source (Full-sync buffer)
     std::map<std::string, SemanticModel> model_; // uri -> latest analyzed model
+    mutable std::map<std::string, std::shared_ptr<cli::LibraryFinder>> libraries_; // project folder -> its libraries (P47)
     std::map<std::string, SourceMap> sources_;   // uri -> its fileId->origin map (for cross-module locations)
     std::string lib_ = "io,math";
     bool utf16_ = false;  // negotiated position encoding: false = utf-8 (byte columns, no conversion) / true = utf-16.
@@ -2127,7 +2157,11 @@ struct LspServer {
     bool pending() const { return !dirty_.empty(); }
     std::chrono::steady_clock::time_point due() const { return due_; }
 
+    // P47: searching node_modules and hashing a library on every keystroke would be slow, so the result is kept until a
+    // document is opened or a watched file (the pgconfig.json) changes. That also picks up a newly installed package.
+    void forgetLibraries() { libraries_.clear(); }
     void open(const std::string& uri, std::string text) {
+        forgetLibraries();
         text_[uri] = std::move(text);
         const std::string canon = lspCanonicalPath(uri);
         canonOf_[uri] = canon;
@@ -2158,6 +2192,7 @@ struct LspServer {
     }
     // A file changed or vanished on disk (or pgconfig.json changed): every open document may read it.
     void watchedFilesChanged(const json::Value& changes) {
+        forgetLibraries();
         for (const auto& ch : changes.items())
             if (ch["type"].asInt() == 3) { // Deleted: its parse can never be served again
                 const std::string u = ch["uri"].asString();
@@ -2228,6 +2263,7 @@ struct LspServer {
     // pgconfig.json takes effect on the next analysis.
     struct DocContext {
         fs::path entryDir;
+        std::shared_ptr<cli::LibraryFinder> libraries; // P47 D11: kept between edits, see forgetLibraries
         std::string libStr;
         std::vector<std::string> targets; // the project's target set (reserved-name squiggles run per target)
         std::vector<std::pair<std::string, std::string>> forbidden; // pgconfig forbiddenIdentifiers
@@ -2243,13 +2279,15 @@ struct LspServer {
         std::vector<std::string> targets = pc.targets.empty() ? backendNames() : pc.targets;
         std::string libStr = pc.found ? pc.lib : lib_;
         auto forbidden = pc.forbiddenIdentifiers;
-        return { entryDir, std::move(libStr), std::move(targets), std::move(forbidden), std::move(pc) };
+        auto& libraries = libraries_[cli::utf8(pc.found ? pc.dir : cli::absoluteDir(entryDir))];
+        if (!libraries) libraries = librariesOf(pc, entryDir);
+        return { entryDir, libraries, std::move(libStr), std::move(targets), std::move(forbidden), std::move(pc) };
     }
 
     void analyzeDoc(const std::string& uri) {
         dirty_.erase(uri);
         DocContext ctx = contextFor(uri);
-        cli::FileModuleResolver disk(ctx.entryDir);
+        cli::FileModuleResolver disk(ctx.entryDir, ctx.libraries);
         BufferResolver resolver(disk, text_, uriByCanon_); // see unsaved edits in open imported modules
         AnalysisResult a = analyze(text_[uri], &resolver, parseLibList(ctx.libStr), uriToPath(uri));
         // Reserved/forbidden identifiers are per-target, which analyze() has no notion of — run the check
@@ -2265,7 +2303,10 @@ struct LspServer {
             if (resolveTargetOptions(*h.backend(), cli::fileTargetOptions(ctx.pc, {}, uriToPath(uri), t), opts, oerr))
                 for (const auto& d : h.backend()->options())
                     if (d.reserve && !opts[d.name].empty()) optReserved.push_back({d.name, opts[d.name]});
-            checkReservedNames(a.unit, *h.backend(), ctx.forbidden, reserved, &optReserved);
+            std::set<int> libraryFiles; // P47: as in a build
+            for (std::size_t i = 1; i < a.sources.files.size(); ++i)
+                if (ctx.libraries->owner(a.sources.files[i])) libraryFiles.insert(static_cast<int>(i));
+            checkReservedNames(a.unit, *h.backend(), ctx.forbidden, reserved, &optReserved, &libraryFiles);
         }
         for (const auto& d : reserved.items()) a.diagnostics.push_back(d);
         model_[uri] = std::move(a.model);
@@ -2285,7 +2326,7 @@ struct LspServer {
     // parses) to resolve the receiver's type. Does not store/publish anything.
     SemanticModel analyzeText(const std::string& uri, const std::string& text) {
         DocContext ctx = contextFor(uri);
-        cli::FileModuleResolver disk(ctx.entryDir);
+        cli::FileModuleResolver disk(ctx.entryDir, ctx.libraries);
         BufferResolver resolver(disk, text_, uriByCanon_);
         return std::move(analyze(text, &resolver, parseLibList(ctx.libStr), uriToPath(uri)).model);
     }
@@ -2305,11 +2346,12 @@ struct LspServer {
         BackendHandle tgt = findTarget(targetName);
         if (!tgt.ok()) return empty();
         DocContext ctx = contextFor(uri);
-        cli::FileModuleResolver disk(ctx.entryDir);
+        cli::FileModuleResolver disk(ctx.entryDir, ctx.libraries);
         BufferResolver resolver(disk, text_, uriByCanon_); // preview reflects unsaved edits in open imported modules
         // P40 B1: the preview honours the same targetOptions a build would (it ignored `access` before).
         LibConfig lib = parseLibList(ctx.libStr);
         lib.forbiddenIdentifiers = ctx.forbidden;
+        lib.externalModule = cli::externalModules(ctx.libraries);
         lib.targetOptions = cli::targetOptionsFn(ctx.pc, {}, fs::path(uriToPath(uri)));
         lib.sourceRoot = sourceRootOf(ctx.pc); // P43 D18: as build
         EmitResult r = compile(text_[uri], tgt, &resolver, lib,

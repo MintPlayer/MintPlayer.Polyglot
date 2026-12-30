@@ -222,7 +222,9 @@ void c3ImportRule() {
     cli::writeFile(base / "geo" / "util.pg", "fn half(x: f64): f64 => x / 2.0\n");
     cli::FileModuleResolver r(base / "app");
     auto build = [&](const std::string& spec) {
-        return compile("import { one } from \"" + spec + "\"\nfn two(): f64 => one() * 2.0\n", findTarget("csharp"), &r, {},
+        LibConfig lib;
+        lib.sourceRoot = base.string(); // as the CLI does: the pgconfig's folder
+        return compile("import { one } from \"" + spec + "\"\nfn two(): f64 => one() * 2.0\n", findTarget("csharp"), &r, lib,
                        (base / "app" / "main.pg").string());
     };
     EmitResult ok = build("../geo/shapes");
@@ -238,9 +240,122 @@ void c3ImportRule() {
     fs::remove_all(base, ec);
 }
 
+// #129 (D8, D9, D11, S6): installed libraries are found on disk, per package manager, and checked against their hash.
+void c5FindLibraries() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path base = fs::weakly_canonical(fs::temp_directory_path(), ec) / "polyglot-p47-libraries";
+    fs::remove_all(base, ec);
+    // Writes the `polyglot/` folder of a package, as `polyglot pack` will.
+    auto install = [&](const fs::path& package, const std::string& name, const std::string& version,
+                       const std::map<std::string, std::string>& sources, const std::vector<std::string>& ambient = {}) {
+        const fs::path dir = package / cli::kLibraryFolder;
+        for (const auto& [file, text] : sources) {
+            fs::create_directories((dir / file).parent_path(), ec);
+            cli::writeFile(dir / file, text);
+        }
+        cli::PolyglotLibrary l;
+        l.name = name;
+        l.version = version;
+        l.polyglot = "0.13.0";
+        l.lib = ambient;
+        l.packages = {{"typescript", {name, {}}}, {"python", {"circuits", {}}},
+                      {"csharp", {"X.Circuits", {{"namespace", "X.Circuits"}, {"access", "public"}}}}};
+        std::string err;
+        cli::librarySourceHash(dir, l.sourceHash, err);
+        cli::writeFile(dir / cli::kLibraryManifest, cli::printLibraryManifest(l));
+    };
+    const std::map<std::string, std::string> part = {{"geo/part.pg", "fn side(area: f64): f64 => Math.sqrt(area)\n"}};
+    const fs::path app = base / "repo" / "app";
+    fs::create_directories(app, ec);
+    auto located = [&](const fs::path& from, const std::string& spec, std::vector<fs::path> given = {}) {
+        cli::FileModuleResolver r(from, std::make_shared<cli::LibraryFinder>(from, std::move(given)));
+        const auto at = r.locate(spec, "");
+        return at ? fs::path(*at).lexically_relative(base).generic_string() : "none: " + r.explain(spec, "");
+    };
+
+    // npm: scoped, in a parent folder (a workspace)
+    install(base / "repo" / "node_modules" / "@x" / "circuits", "@x/circuits", "1.0.0", part, {"math"});
+    check(located(app, "@x/circuits/geo/part") == "repo/node_modules/@x/circuits/polyglot/geo/part.pg", "P47 #129: an npm package is found from a folder below");
+    check(has(located(app, "@x/circuits/geo/nothing"), "library '@x/circuits' has no module 'geo/nothing'"), "P47 #129: a missing module names the library");
+    check(has(located(app, "other/part"), "no Polyglot library 'other' was found"), "P47 #129: an unknown library is refused");
+
+    // The whole path: S6's ambient `math` is visible in the library, and not in the project; nothing of the library is emitted.
+    {
+        auto finder = std::make_shared<cli::LibraryFinder>(app);
+        cli::FileModuleResolver r(app, finder);
+        LibConfig lib;
+        lib.sourceRoot = app.string();
+        lib.externalModule = cli::externalModules(finder);
+        lib.forbiddenIdentifiers = {{"*", "area"}};
+        const std::string use = "import { side } from \"@x/circuits/geo/part\"\nfn f(): f64 => side(4.0)\n";
+        const std::map<std::string, std::string> refs = {{"typescript", "from \"@x/circuits/geo/part\""}, {"python", "from circuits.geo.part import"},
+                                                         {"csharp", "global::X.Circuits.Geo.PartModule.side("}};
+        for (const auto& [t, ref] : refs) {
+            EmitResult e = compile(use, findTarget(t), &r, lib, (app / "main.pg").string());
+            bool emitted = false;
+            for (const auto& m : e.modules) emitted = emitted || (has(m.sourcePath, "part") && !m.stdModule);
+            check(e.ok && has(e.code, ref) && !emitted, "P47 #129: on " + t + " an installed library is used, not generated (" + firstErr(e) + ")");
+        }
+        EmitResult php = compile(use, findTarget("php"), &r, lib, (app / "main.pg").string());
+        check(has(firstErr(php), "is not published for target 'php'"), "P47 #129: an installed library without a PHP package is refused on php");
+        EmitResult leak = compile("import { side } from \"@x/circuits/geo/part\"\nfn f(): f64 => Math.sqrt(side(4.0))\n", findTarget("typescript"),
+                                  &r, lib, (app / "main.pg").string());
+        check(!leak.ok && has(firstErr(leak), "Math"), "P47 S6: a library's ambient std modules do not leak into the project");
+    }
+
+    // Composer and pip; the nearest folder wins
+    install(app / "vendor" / "x" / "resistors", "resistors", "1.0.0", part);
+    check(located(app, "resistors/geo/part") == "repo/app/vendor/x/resistors/polyglot/geo/part.pg", "P47 #129: a Composer package is found");
+    for (const char* site : {"Lib/site-packages", "lib/python3.13/site-packages"}) {
+        const fs::path proj = base / (std::string("py-") + (site[0] == 'L' ? "win" : "posix"));
+        install(proj / ".venv" / site / "coils", "coils", "1.0.0", part);
+        install(proj / ".venv" / site / "mintplayer" / "diodes", "diodes", "1.0.0", part);
+        cli::writeFile(proj / ".venv" / "pyvenv.cfg", "home = x\n");
+        check(has(located(proj, "coils/geo/part"), "coils/polyglot/geo/part.pg") && has(located(proj, "diodes/geo/part"), "mintplayer/diodes/polyglot"),
+              std::string("P47 S11: a pip package is found in ") + site);
+    }
+
+    // D9: the npm and the pip package of one library agree, or the build stops
+    install(app / "vendor" / "x" / "circuits", "@x/circuits", "1.0.0", part, {"math"});
+    check(has(located(app, "@x/circuits/geo/part"), "geo/part.pg") && !has(located(app, "@x/circuits/geo/part"), "none"),
+          "P47 D9: two packages with the same sources are one library");
+    install(app / "vendor" / "x" / "circuits", "@x/circuits", "1.1.0", {{"geo/part.pg", "fn side(area: f64): f64 => area\n"}});
+    check(has(located(app, "@x/circuits/geo/part"), "have different sources") && has(located(app, "@x/circuits/geo/part"), "1.1.0"),
+          "P47 D9: two packages with different sources stop the build, with both versions");
+
+    // A folder by hand, a changed source, and a library that uses another one (nested, as npm installs a second version)
+    install(base / "loose", "loose", "1.0.0", part);
+    check(located(app, "loose/geo/part", {base / "loose"}) == "loose/polyglot/geo/part.pg" &&
+              located(app, "loose/geo/part", {base / "loose" / "polyglot"}) == "loose/polyglot/geo/part.pg",
+          "P47 D11: a library can be given by its folder");
+    check(has(located(app, "loose/geo/part", {base / "nowhere"}), "nowhere"), "P47 D11: a given folder without a library is named");
+    cli::writeFile(base / "loose" / "polyglot" / "geo" / "part.pg", "fn side(area: f64): f64 => 0.0\n");
+    check(has(located(app, "loose/geo/part", {base / "loose"}), "was changed after it was packed"), "P47 D9: changed sources are refused");
+    const fs::path outer = app / "node_modules" / "outer";
+    install(outer, "outer", "1.0.0", {{"a.pg", "import { side } from \"inner/geo/part\"\nfn a(): f64 => side(1.0)\n"}});
+    install(outer / "node_modules" / "inner", "inner", "2.0.0", part, {"math"});
+    {
+        cli::FileModuleResolver r(app, std::make_shared<cli::LibraryFinder>(app));
+        const auto a = r.locate("outer/a", "");
+        const auto inner = a ? r.locate("inner/geo/part", *a) : std::nullopt;
+        check(inner && has(fs::path(*inner).generic_string(), "outer/node_modules/inner/polyglot/geo/part.pg"),
+              "P47 D11: a library's own library is found from its package");
+    }
+    fs::create_directories(base / "cfg", ec);
+    cli::writeFile(base / "cfg" / "pgconfig.json", "{ \"targets\": [\"csharp\"], \"libraries\": [\"../loose\"] }");
+    const cli::PgConfig pc = cli::loadPgConfig(base / "cfg");
+    check(pc.errors.empty() && pc.libraries.size() == 1 && pc.libraries[0] == (base / "loose").lexically_normal(), "P47 D11: `libraries` is relative to its pgconfig.json");
+    cli::writeFile(base / "cfg" / "pgconfig.json", "{ \"libraries\": \"../loose\" }");
+    check(!cli::loadPgConfig(base / "cfg").errors.empty(), "P47 D11: `libraries` must be an array");
+    fs::remove_all(base, ec);
+}
+
 } // namespace
 
 void run_p47() {
+    std::cout << "\n[P47 #129 finding libraries]\n";
+    c5FindLibraries();
     std::cout << "\n[P47 #129 the import rule]\n";
     c3ImportRule();
     std::cout << "\n[P47 #129 modules of another library]\n";

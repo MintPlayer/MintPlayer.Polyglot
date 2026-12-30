@@ -136,6 +136,7 @@ public:
     std::string explain(const std::string& specifier, const std::string& importerCanonicalPath) override {
         return inner_.explain(specifier, importerCanonicalPath);
     }
+    std::vector<std::string> implicitImports(const std::string& canonicalPath) override { return inner_.implicitImports(canonicalPath); }
 
     const std::set<std::string>& loaded() const { return loaded_; }
     const std::set<std::pair<std::string, std::string>>& unresolved() const { return unresolved_; }
