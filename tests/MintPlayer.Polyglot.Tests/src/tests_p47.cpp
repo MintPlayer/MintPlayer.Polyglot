@@ -316,7 +316,11 @@ void c5FindLibraries() {
             check(e.ok && has(e.code, ref) && !emitted, "P47 #129: on " + t + " an installed library is used, not generated (" + firstErr(e) + ")");
         }
         EmitResult php = compile(use, findTarget("php"), &r, lib, (app / "main.pg").string());
-        check(has(firstErr(php), "is not published for target 'php'"), "P47 #129: an installed library without a PHP package is refused on php");
+        check(php.ok && !php.modules.empty(), "P47 D14: an application generates an installed library without a PHP package (" + firstErr(php) + ")");
+        LibConfig asLibrary = lib;
+        asLibrary.externalModule = cli::externalModules(finder, false);
+        php = compile(use, findTarget("php"), &r, asLibrary, (app / "main.pg").string());
+        check(has(firstErr(php), "is not published for target 'php'"), "P47 #129: in a library, an installed library without a PHP package is refused on php");
         EmitResult leak = compile("import { side } from \"@x/circuits/geo/part\"\nfn f(): f64 => Math.sqrt(side(4.0))\n", findTarget("typescript"),
                                   &r, lib, (app / "main.pg").string());
         check(!leak.ok && has(firstErr(leak), "Math"), "P47 S6: a library's ambient std modules do not leak into the project");
