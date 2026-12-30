@@ -3814,7 +3814,7 @@ One pull request, branch `issue-122-124-batch`:
 No workflow ran `tests/library`, the only leg that type-checks the emitted TypeScript. It joins CI and covers every std module, and so do the
 six other legs that only the local full tier ran.
 
-## P47 — Polyglot libraries: #129–#131 — 📐 designed (2026-12-30; PRD `docs/prd/issue-129-131-batch/`, 3-agent investigation, D1–D27, spikes S1–S14)
+## P47 — Polyglot libraries: #129–#131 — 🔨 built (2026-12-30; PRD `docs/prd/issue-129-131-batch/`, 3-agent investigation, D1–D27, spikes S1–S14)
 
 One pull request, branch `issue-129-131-batch`. Not built; one question (accounts) is open in PRD §7.
 - **#129:** a library publishes its `.pg` sources next to the generated code, on NuGet, npm, pip and Composer. Other libraries build on it. It comes with

@@ -225,6 +225,13 @@ parameter, and the scale guard judges instruction counts instead of seconds. Eve
 **a leg that is only local is a leg nobody runs.** `polyglot --list-std` names the std modules; a new hand-written one needs a
 member program in `tests/library/std/`.
 
+**P47** (issues #129–#131; `docs/prd/issue-129-131-batch/`, guide in `docs/libraries.md`): Polyglot libraries as packages on NuGet, npm,
+PyPI and Packagist, `polyglot pack`, `MintPlayer.Polyglot.Sdk`, and the CLI on npm. An import that does not start with `./` or `../`
+names a library. **The shared std package holds only the std types** (`stdPackage` in the manifests): its public surface is listed in
+`std-packages/surface/`, and only a pull request with the label `release:major` may remove something from it. After a change to the
+std or to an emitter, regenerate `std-packages/` with `scripts/php-std.mjs` and `scripts/std-surface.mjs`; this repository's root
+`composer.json` is the PHP package.
+
 **Next step:** issue #74 F2–F5, P23 verification, or the P22 tail.
 
 To verify a build: `pwsh scripts/build-and-test.ps1` (build → unit tests → differential C#/TS/Python

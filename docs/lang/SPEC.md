@@ -1726,6 +1726,14 @@ names). The specifier is a quoted string with three forms (P47 D25):
 - anything else, such as `"circuits/part"` or `"@mintplayer/circuits/part"`: module `part` of the Polyglot library
   `circuits` or `@mintplayer/circuits`. It never means a file of the project itself.
 
+**Libraries (P47, `docs/libraries.md`).** A library's modules are checked together with the project's, and not generated again:
+references name the library's own package. Its classes can be extended and its unions matched like the project's own. Two rules
+differ from the project's own modules. An error inside a body of a library is not reported, because the project does not generate
+that code; signatures are always checked. And a library emits every `attribute` it declares, queried or not, so that a `Meta`
+query in another project finds it. The std types that a target emits as its own come from one shared package then (`Option` on C#,
+`Set`, `Queue`, `Fixed`, `Rounding`, `Encoding`, the binary reader and writer, and the `Meta` types), and the std functions are
+generated in each project that calls them.
+
 An interpolated string (`"…${}…"`) is rejected as a specifier.
 
 **Target names a user name may collide with.** A user identifier that is a target keyword is respelled on that

@@ -346,6 +346,21 @@ C#/TS/Python beside your `.pg` as you type), and **watch mode** (a status-bar to
 type runs `build --watch` in the background with errors in the Problems panel). Highlighting works out
 of the box; the language features need the CLI — set `polyglot.cliPath` or have `polyglot` on `PATH`.
 
+## Libraries
+
+A set of `.pg` modules can be a library that other projects import, published as an ordinary package on NuGet, npm, PyPI and
+Packagist:
+
+```pg
+import { Part } from "@acme/circuits/part"
+```
+
+The package holds the generated code and the `.pg` sources, so a class of the library is the same class in `.pg` code and in
+handwritten code. [docs/libraries.md](docs/libraries.md) shows how to make, publish and use one.
+
+The compiler is on npm as well, so a TypeScript project needs no .NET: `npm install --save-dev @mintplayer/polyglot`, then
+`npx polyglot build`.
+
 ## .NET build integration
 
 [`MintPlayer.Polyglot.MSBuild`](https://www.nuget.org/packages/MintPlayer.Polyglot.MSBuild) (sources in
