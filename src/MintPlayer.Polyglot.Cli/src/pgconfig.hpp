@@ -230,6 +230,27 @@ inline bool parseTargetOptionFlag(const std::string& arg, TargetOptionsByTarget&
 // against the pgconfig.json that declares it; `lib` is the ambient prelude. Found by walking up from a start
 // directory to the first pgconfig.json. Parsed with the Core JSON reader — Core stays IO-free; this is
 // CLI/LSP glue that produces the same `root`/`lib` the compiler already accepts.
+// P47 D26 (issue #129): a library's name, as an import spells it: `circuits` or `@mintplayer/circuits`. Letters, digits, `-`
+// and `_`; no dot, so it never reads like a std module (`std.math`), and `std` itself is taken.
+inline bool isLibraryName(const std::string& name) {
+    auto part = [](const std::string& s) {
+        return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+        });
+    };
+    if (name.empty() || name == "std") return false;
+    if (name[0] != '@') return part(name);
+    const std::size_t slash = name.find('/');
+    return slash != std::string::npos && part(name.substr(1, slash - 1)) && part(name.substr(slash + 1));
+}
+
+// P47 D5: `"library": { "name": "circuits", "packages": { "csharp": "MintPlayer.Circuits" } }` says that this project is
+// published as a Polyglot library, and under which package name per target. An empty name = not a library.
+struct LibraryBlock {
+    std::string name;
+    std::map<std::string, std::string> packages; // target -> package name
+};
+
 struct PgConfig {
     bool found = false;
     std::string root; // absolute, resolved against the config's directory
@@ -251,6 +272,7 @@ struct PgConfig {
     // pgconfig's own folder. A library that keeps its sources in `pg/` next to a csproj names `"sourceRoot": "pg"`, so
     // `pg/io/dwg/reader.pg` is `<root>.Io.Dwg`, not `<root>.Pg.Io.Dwg`.
     std::string sourceRoot;
+    LibraryBlock library; // P47 D5
     std::vector<std::string> errors;  // malformed-manifest diagnostics (a broken rule must not silently no-op)
     std::filesystem::path dir; // where the config was found (file: deps + the lockfile resolve against it)
 };
@@ -517,11 +539,11 @@ inline void validatePgConfigShape(const json::Value& v, std::vector<std::string>
     };
     static const char* const kKeys[] = {"$schema", "root", "lib", "targets", "targetOptions", "originInfo",
                                         "dependencies", "forbiddenIdentifiers", "include", "sharedOutput", "sourceRoot",
-                                        "access"};
+                                        "library", "access"};
     for (const auto& [key, val] : v.members) {
         if (std::find_if(std::begin(kKeys), std::end(kKeys), [&](const char* k) { return key == k; }) == std::end(kKeys)) {
             errors.push_back("pgconfig.json: unknown key \"" + key + "\" (known keys: root, lib, targets, targetOptions, "
-                             "originInfo, dependencies, forbiddenIdentifiers, include, sharedOutput, sourceRoot)");
+                             "originInfo, dependencies, forbiddenIdentifiers, include, sharedOutput, sourceRoot, library)");
             continue;
         }
         if (key == "root" && val.kind != K::String) errors.push_back("pgconfig.json: \"root\" must be a string");
@@ -531,6 +553,24 @@ inline void validatePgConfigShape(const json::Value& v, std::vector<std::string>
         else if (key == "sourceRoot" && (val.kind != K::String || blank(val.asString())))
             errors.push_back("pgconfig.json: \"sourceRoot\" must be a non-empty folder, relative to the pgconfig.json "
                              "(the folder C#/PHP namespaces are relative to)");
+        else if (key == "library") {
+            if (val.kind != K::Object) {
+                errors.push_back("pgconfig.json: \"library\" must be an object with \"name\" and \"packages\"");
+                continue;
+            }
+            for (const auto& [lk, lv] : val.members)
+                if (lk != "name" && lk != "packages")
+                    errors.push_back("pgconfig.json: \"library\" has an unknown key \"" + lk + "\" (known keys: name, packages)");
+            if (val["name"].kind != K::String || !isLibraryName(val["name"].asString()))
+                errors.push_back("pgconfig.json: library.name must be a name such as \"circuits\" or \"@mintplayer/circuits\" "
+                                 "(letters, digits, '-' and '_'; \"std\" is taken)");
+            if (val["packages"].kind != K::Object || val["packages"].members.empty())
+                errors.push_back("pgconfig.json: library.packages must name the package per target, e.g. "
+                                 "{ \"typescript\": \"@mintplayer/circuits\" }");
+            else for (const auto& [target, pkg] : val["packages"].members)
+                if (pkg.kind != K::String || blank(pkg.asString()))
+                    errors.push_back("pgconfig.json: library.packages." + target + " must be a package name");
+        }
         else if (key == "lib" || key == "targets") {
             stringList(val, "\"" + key + "\"");
             // P40 review r3: `"targets": []` read as ABSENT for `build` (exit 64) but as a valid config for
@@ -610,6 +650,8 @@ inline PgConfig loadPgConfig(const std::filesystem::path& startDir) {
             pc.originInfo = v["originInfo"].asBool(false); // P38/issue #69
             pc.sharedOutput = v["sharedOutput"].asString(); // P43 D11
             pc.sourceRoot = v["sourceRoot"].asString();     // P44 D6
+            pc.library.name = v["library"]["name"].asString(); // P47 D5
+            for (const auto& [target, pkg] : v["library"]["packages"].members) pc.library.packages[target] = pkg.asString();
             for (const auto& e : v["targets"].items())
                 if (e.kind == json::Value::Kind::String) pc.targets.push_back(e.asString());
             for (const auto& kv : v["dependencies"].members)
