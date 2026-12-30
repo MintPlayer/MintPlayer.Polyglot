@@ -3813,3 +3813,10 @@ One pull request, branch `issue-122-124-batch`:
 
 No workflow ran `tests/library`, the only leg that type-checks the emitted TypeScript. It joins CI and covers every std module, and so do the
 six other legs that only the local full tier ran.
+
+## P47 — Libraries that use each other: #129–#131 — 📐 designed (2026-12-30; PRD `docs/prd/issue-129-131-batch/`, 3-agent investigation, D1–D16, spikes S1–S9)
+
+One pull request, branch `issue-129-131-batch`. Not built; three questions are open in PRD §6.
+- **#129:** `libraries` in `pgconfig.json`: another library's modules are checked, not emitted, and the output refers to its npm package or namespace.
+- **#130:** `typescript.importExtension` (`none`, `js`, `ts`), as manifest data only.
+- **#131:** an import names only what the module emits. Bound extensions and uncalled `expect` functions leaked too, also on Python.
