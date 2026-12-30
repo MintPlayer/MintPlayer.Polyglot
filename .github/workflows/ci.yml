@@ -44,6 +44,31 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------------------------------------
+  # 0. The Windows build (P47). A merge releases at once, and MSVC refuses code that g++ accepts (std::getenv, C4996), so the
+  #    release would be the first to see it. Debug: the optimized build takes about 4 minutes there, and the same compiler
+  #    checks run. Nothing waits for this job.
+  # ---------------------------------------------------------------------------------------------
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build the solution (Debug x64, VS 2026)
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -prerelease -version '[18.0,)' -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) { Write-Error "No VS 2026 (v145-capable) MSBuild on this runner."; exit 1 }
+          & $msbuild MintPlayer.Polyglot.sln /p:Configuration=Debug /p:Platform=x64 /m /nologo /v:minimal
+          exit $LASTEXITCODE
+
+      - name: Unit tests
+        shell: pwsh
+        run: x64\Debug\MintPlayer.Polyglot.Tests.exe
+
+  # ---------------------------------------------------------------------------------------------
   # 1. Build ONCE: Release CLI + the (unoptimized) unit-test binary, via the same script release.yml
   #    and the local nx `build` target use (native bash so cmake's -D args pass intact — see the
   #    script header; POLYGLOT_VERSION defaults to 0.0.0-dev, the shallow-checkout pin). CMake copies

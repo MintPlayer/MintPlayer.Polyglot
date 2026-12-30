@@ -118,7 +118,7 @@ private:
         }
         if (place != Place::Python) return false;
         for (const char* var : {"VIRTUAL_ENV", "CONDA_PREFIX"})
-            if (const char* env = std::getenv(var); env && *env)
+            if (const std::string env = envVar(var); !env.empty())
                 if (match(name, sitePackages(Path(env)), dirs)) return true;
         return false;
     }

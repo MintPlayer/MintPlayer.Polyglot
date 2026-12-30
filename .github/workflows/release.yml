@@ -445,7 +445,7 @@ jobs:
   pypi:
     # P47 (issue #129): the std types that Python libraries share, at the CLI's version. Trusted publishing: the project on
     # PyPI names this repository and this workflow, and the first run creates the project.
-    needs: [version, build-linux]
+    needs: [version, build-windows, build-linux, build-macos] # a build that fails releases nothing
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -484,7 +484,7 @@ jobs:
     # submits the package at the first release and tells Packagist about the new tag at every later one. Packagist has no
     # trusted publishing. Submitting needs the account's MAIN API token; once the package exists, the SAFE one is enough, so
     # the secret can be replaced after the first release.
-    needs: version
+    needs: [version, build-windows, build-linux, build-macos] # a build that fails releases nothing
     runs-on: ubuntu-latest
     permissions: {}
     env:
@@ -518,7 +518,7 @@ jobs:
     # The npm target plugins ship at the SAME version as the CLI that bundles them (lockstep, PRD §4.16) —
     # so `polyglot install <target>` resolves a plugin byte-equal to the one inside the CLI release archive.
     # (Formerly publish-plugins.yml on push-to-master; that cadence is retired in the P24 cutover.)
-    needs: version
+    needs: [version, build-windows, build-linux, build-macos] # a build that fails releases nothing
     runs-on: ubuntu-latest
     permissions:
       contents: read

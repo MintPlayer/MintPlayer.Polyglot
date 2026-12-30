@@ -61,6 +61,18 @@ inline std::string utf8(const std::filesystem::path& p) {
 }
 
 // Read an entire file into a string. Returns false if it could not be opened.
+// An environment variable, "" when it is not set. Never call std::getenv directly: MSVC refuses it (C4996 under SDL checks).
+inline std::string envVar(const char* name) {
+#ifdef _WIN32
+    char buf[8192];
+    const unsigned long n = GetEnvironmentVariableA(name, buf, sizeof(buf));
+    return (n > 0 && n < sizeof(buf)) ? std::string(buf, n) : std::string();
+#else
+    const char* v = std::getenv(name);
+    return v ? std::string(v) : std::string();
+#endif
+}
+
 inline bool readFile(const std::filesystem::path& path, std::string& out) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
