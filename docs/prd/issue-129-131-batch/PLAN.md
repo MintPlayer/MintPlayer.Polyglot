@@ -1,4 +1,4 @@
-# P47 — #129, #130, #131: implementation plan
+# P47 — Polyglot libraries (#129, #130, #131): implementation plan
 
 This plan goes with [PRD.md](./PRD.md). Evidence is in [ANALYSIS.md](./ANALYSIS.md), at `016ae69` (0.12.0). One branch,
 `issue-129-131-batch`, and one pull request.
@@ -12,75 +12,92 @@ This plan goes with [PRD.md](./PRD.md). Evidence is in [ANALYSIS.md](./ANALYSIS.
 
 | S | Question | State → what it decides |
 |---|---|---|
-| S1 | What happens to `Option` between C# assemblies? | ✅ A class alone crosses. A second `Option` fails (CS0029). The library's own works with one library and is ambiguous with two (CS0104). A shared assembly works → D11, question 1 |
-| S2 | Which extension loads where? | ✅ `js`: `tsc` nodenext and bundler, and Node runs the result. `ts`: the same, and Node also runs the `.ts` files directly. `none`: TS2835, and Node fails → D3 |
-| S3 | Can `importExtension` be manifest data only? | ✅ Yes. Five places, one helper rule, std files included. The default is byte-identical and a wrong value is refused → D3 |
-| S4 | What leaks besides extern classes? | ✅ Bound extensions and uncalled `expect` functions, on TS **and** Python → D1 |
-| S5 | Does a class from a separate npm package keep its identity? | ✅ `extends`, `instanceof` and a `match` on the library's `Option` work, from the package root and from a subpath. A `Set` works, but is a different class → D6, D11 |
-| S6 | Does a library check without its own `pgconfig.json`? | ✅ No: its ambient `lib` modules are missing → D10 |
-| S7 | Does D1 change any existing golden? | ⏳ The first CI run. **If one changes for another reason than a removed leak,** stop and look at that kind first |
-| S8 | Do the circuit engine's public signatures use a type that D11 refuses? | ⏳ Needs the engine's `.pg` sources → question 1 |
-| S9 | Does an extern class with ordinary methods, used without its name imported, still get its helper functions imported? | ⏳ A conformance program, written before slice A1 → D1 |
+| S1 | What happens to `Option` between C# assemblies? | ✅ A second `Option` fails (CS0029). One shared assembly works, with several libraries → D19 |
+| S2 | Which extension loads where? | ✅ `js`: `tsc` nodenext and bundler, and Node runs the result. `ts`: the same, and Node also runs the `.ts` files. `none`: TS2835, and Node fails → D3 |
+| S3 | Can `importExtension` be manifest data only? | ✅ Yes; the default output is byte-identical → D3 |
+| S4 | What leaks besides extern classes? | ✅ Bound extensions and uncalled `expect` functions, on TS and Python → D1 |
+| S5 | Does a class from a separate npm package keep its identity? | ✅ `extends`, `instanceof` and `match` work, from the package root and from a subpath. A second copy of `Set` is a different class → D15, D19 |
+| S6 | Does a library check without its own config? | ✅ No: its ambient `lib` modules are missing → D6 |
+| S7 | Does D1 change an existing golden? | ⏳ The first CI run. **If one changes for another reason than a removed leak,** look at that kind first |
+| S8 | What does the circuit engine use across its modules? | ✅ `List`, `Map`, its own extern arrays, classes and three constants. No emitted std type → D16 |
+| S9 | Does an extern class with ordinary methods still work when its name is left out of the import? | ⏳ A conformance program, written before A1 → D1 |
+| S10 | Can an SDK on `Microsoft.NET.Sdk` carry the `.pg` folder to consumers? | ✅ Through project and package references, also indirect ones, with a hand-written `.cs` in the library → D11, D22 |
+| S11 | How does the native CLI find Python packages? | ⏳ `VIRTUAL_ENV`, `.venv`, or asking `python`. **If none is reliable,** the user gives the path in `libraries` → D11 |
+| S12 | Can PyPI and Packagist publish from this repository? | ⏳ Read their current rules. **If Packagist cannot take a subfolder,** use a read-only split repository → PRD question 2 |
+| S13 | Do pip and Composer packages keep a `polyglot/` folder? | ⏳ Build one of each by hand and install it → D6 |
+| S14 | Can the checker skip errors in bodies and still infer return types? | ⏳ Read sema. **If not,** `polyglot pack` writes the inferred types into the packed sources → D8 |
 
 **Reproduce** (`spikes/`):
 ```
 pwsh spikes/boundary_csharp.ps1 <work dir>                                        # S1
 pwsh spikes/boundary_ts.ps1 <work dir>                                            # S2
 python spikes/manifest_spikes.py <released cli dir> <work dir> <tsc's js file>    # S3-S6, in parallel, about 10 s
+pwsh spikes/sdk_spike.ps1 <new work dir>                                          # S10, about 35 s
 ```
 
 ## Red / green
 
-Write these first. The state on 0.12.0 comes from the spikes.
+Write these first.
 
 | Test | Issue | On 0.12.0 |
 |---|---|---|
 | Unit: the import list for each kind in S4, on TS and Python, beside the #102 test in `tests_p44.cpp` | #131 | red (S4), except a bare import on Python |
 | Conformance: a program that names an extern class, a bound extension and an uncalled `expect fn` from another module | #131 | red on TS and Python |
 | Library leg: a `nodenext` pass over the barrel library with `importExtension: js` | #130 | red (S2) |
-| CLI smoke: a multi-module program with `importExtension: ts`, run by Node without the test's own rewrite | #130 | red: the option is unknown |
-| **Two packages, end to end:** library `a` and consumer `b` are built separately. TS: packed, installed, `tsc` nodenext, run in Node. C#: two projects, `dotnet build`, run | #129 | red |
-| Refusals: a missing target key, a std type that crosses, an import outside every library, a `Meta` query over a library attribute, two equal names from the package root, a wrong namespace or access | #129 | red |
-| Unit: consumer and library both have a `util.pg`; `root` through a symlink; watch, `check` and the LSP see the library | #129 | red |
+| CLI smoke: a multi-module program with `importExtension: ts`, run by Node without the test's own rewrite | #130 | red: unknown option |
+| **Three packages, end to end** (below), one CI job per language | #129 | red |
+| Refusals: a missing package for a library (D14), different source hashes (D9), a library that would contain another one's code (D6), an extern without an actual | #129 | red |
+| A library whose body no longer checks still builds for its users (D8) | #129 | red |
+| A project without libraries: output byte-identical (D20) | — | green, must stay green |
 
-The two-package fixture covers: deriving, calling an overloaded function, a union of the library's own, a `let`, a default argument that
-reads a `let`, and `List` in a signature.
+**The end-to-end fixture:** `core`, `spice` (uses core) and `models` (uses both), and an app that uses all three. Each library is packed and installed as a
+real package from a local feed. It covers deriving, an overloaded function, a union, `Option` and `Set` across libraries, a `let`, a default argument that
+reads a `let`, a `Meta` query, two modules named `util.pg`, and hand-written code in `core`. The output must be equal in all four languages. The C# job
+runs it through project references as well.
 
 ## Slices (dependency order)
 
 | # | Slice | Closes | Main code | Size |
 |---|---|---|---|---|
-| A1 | **The emitted-names set (D1, D2).** Turn `byOrigin` into the one predicate, skip functions of another target, add union cases, and remove the #102 block | #131 | compiler.cpp `buildImports`, about :5745–5808 | M |
+| A1 | **The emitted-names set (D1, D2)** | #131 | compiler.cpp `buildImports`, about :5745–5808 | M |
 | B1 | **`importExtension` (D3, D4)** as in `manifest_spikes.py` | #130 | typescript manifest :3229–3298 | S |
-| C1 | **The config (D5, D10).** Key, shape check, canonical roots, the library's own `pgconfig.json`. One helper that build, watch, `check` and the preview all use | #129 | pgconfig.hpp :233, :518, :612; main.cpp :1884, :2366 | M |
-| C2 | **External modules in the Core (D5, D13, D14).** A `LibConfig` callback from module path to library. The emit loops skip them and `result.modules` omits them, so routing, watch and the stale-file record follow. The basename rule and the prelude reach ignore them | #129 | compiler.cpp :5713, :5815, :5955, :6009 | L |
-| C3 | **References (D6, D7, D8, D9, D16).** A namespace root per library in `computeLayout`; a package specifier in `buildImports`; the manifest facts | #129 | compiler.cpp :4485, :4520, :4798, :4925; both manifests; backend.cpp | L |
-| C4 | **The boundary checks (D11, D15)** | #129 | sema or capability.cpp | M |
-| C5 | **C# `let` access (D12)** | #129 | csharp manifest :3410 | S |
-| C6 | **MSBuild.** The library's `pgconfig.json` joins the depfile; its `.pg` files already do | #129 | main.cpp :605 | S |
-| E1 | **Documents and close-out:** PRD §3, the roadmap, the status in CLAUDE.md | — | docs | S |
+| C1 | **The library format (D5, D6, D9, D10).** The `library` block, `polyglot-library.json`, reading and checking it | #129 | pgconfig.hpp :233, :518, :612; a new header beside registry.hpp | M |
+| C2 | **External modules in the Core (D8, D12, D18).** The emit loops skip them and `result.modules` omits them, so routing, watch and the stale-file record follow | #129 | compiler.cpp :5713, :5815, :5955, :6009; sema.cpp | L |
+| C3 | **Import by library name (PRD question 1)** | #129 | main.cpp :295 `FileModuleResolver`; the LSP | S |
+| C4 | **References (D13, D15).** One namespace root per library; package specifiers; manifest facts; all four targets | #129 | compiler.cpp :4485, :4520, :4798, :4925; four manifests; backend.cpp | L |
+| C5 | **Finding libraries (D11)** in `node_modules`, `vendor` and the Python environment, with a `--library` flag for MSBuild | #129 | main.cpp; the header of C1 | M |
+| C6 | **Public `let` (D16) and every attribute record (D17)** | #129 | csharp manifest :3410; lower.cpp | S |
+| D1 | **The std package (D19, D20).** Emit it from the std sources; refer to it from libraries and their users | #129 | std emission in compiler.cpp; four manifests | L |
+| D2 | **Its compatibility check (D21)** | #129 | ci.yml, a new script | M |
+| C7 | **`polyglot pack` (D6) and the missing-language rule (D14)** | #129 | main.cpp | M |
+| E1 | **The SDK (D22, D23)** from `sdk_spike.ps1`, sharing the targets files | #129 | src/MintPlayer.Polyglot.MSBuild; a new project | M |
+| E2 | **The CLI through npm (D24)** | — | release.yml; a new package folder | M |
+| E3 | **Release:** the std package on four registries, the SDK on NuGet, all in lockstep | #129 | release.yml, auto-tag.yml | M |
+| F1 | **Documents and close-out:** PRD §4, the roadmap, the status in CLAUDE.md | — | docs | M |
 
-A1, B1 and C5 are independent. C1 → C2 → C3 → C4. C3 also needs A1, because both change `buildImports`.
+A1, B1 and C6 are independent. C1 → C2 → C3 → C4 → C5 → C7. D1 needs C4, E1 needs C5 and C7, E3 needs D1 and E1. C4 also needs A1, because both change
+`buildImports`.
 
 ## Acceptance
 
 | Issue | Its request | Shown by |
 |---|---|---|
-| #129 | `Bulb : Part` across two libraries, on both targets | the two-package test |
-| #129 | one `Part`, so `instanceof` holds | the same test, in Node |
-| #129 | std types compatible, or refused with a clear message | the refusal tests |
+| #129 | `Bulb : Part` across libraries, on both targets | the end-to-end test, on four |
+| #129 | one `Part`, so `instanceof` holds | the same test |
+| #129 | std types compatible at the boundary | `Option` and `Set` in the same test |
 | #130 | the three values, and std files too | the CLI smoke and the `nodenext` pass |
 | #131 | the name is left out; an empty import is dropped | the unit and conformance tests |
 
 ## Release
 
-As in P46: push, read CI, and the maintainer queues. `libraries` and `importExtension` are new; D12 changes C# output under `access: public`.
+Push, read CI, and the maintainer queues. The first release of the std package fixes its public surface (D21), so its API needs a review before the merge.
 
 ## Status
 
 | Item | State |
 |---|---|
-| Investigation (3 agents), PRD, PLAN, ANALYSIS | ✅ 2026-12-30 |
-| S1–S6 | ✅ 2026-12-30 |
-| PRD §6, three questions | ⏳ |
-| Slices A1–E1 | ⏳ not started |
+| Investigation (3 agents), PRD v1 | ✅ 2026-12-30 |
+| Question round, PRD v2 | ✅ 2026-12-30 |
+| S1–S6, S8, S10 | ✅ 2026-12-30 |
+| PRD §7, two questions | ⏳ |
+| Slices A1–F1 | ⏳ not started |

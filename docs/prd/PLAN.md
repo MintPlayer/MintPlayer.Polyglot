@@ -3814,9 +3814,10 @@ One pull request, branch `issue-122-124-batch`:
 No workflow ran `tests/library`, the only leg that type-checks the emitted TypeScript. It joins CI and covers every std module, and so do the
 six other legs that only the local full tier ran.
 
-## P47 — Libraries that use each other: #129–#131 — 📐 designed (2026-12-30; PRD `docs/prd/issue-129-131-batch/`, 3-agent investigation, D1–D16, spikes S1–S9)
+## P47 — Polyglot libraries: #129–#131 — 📐 designed (2026-12-30; PRD `docs/prd/issue-129-131-batch/`, 3-agent investigation, D1–D24, spikes S1–S14)
 
-One pull request, branch `issue-129-131-batch`. Not built; three questions are open in PRD §6.
-- **#129:** `libraries` in `pgconfig.json`: another library's modules are checked, not emitted, and the output refers to its npm package or namespace.
+One pull request, branch `issue-129-131-batch`. Not built; two questions are open in PRD §7.
+- **#129:** a library publishes its `.pg` sources next to the generated code, on NuGet, npm, pip and Composer. Other libraries build on it. It comes with
+  `polyglot pack`, one shared std package and `MintPlayer.Polyglot.Sdk`.
 - **#130:** `typescript.importExtension` (`none`, `js`, `ts`), as manifest data only.
 - **#131:** an import names only what the module emits. Bound extensions and uncalled `expect` functions leaked too, also on Python.

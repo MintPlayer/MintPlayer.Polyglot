@@ -101,12 +101,25 @@ rewritten. `tsc` nodenext passes on both, and Node reports:
   call, so it breaks too (inferred).
 - `virtual` follows the source's `open`, so deriving works across assemblies.
 - Runtime helpers are per assembly, and the case-unwrap helpers of #103 belong to the calling module. Neither clashes.
-- An attribute record is emitted only if some root of the build queries it. That is an exception to rule R1, hence D15.
+- An attribute record is emitted only if some root of the build queries it. That is an exception to rule R1, hence D17.
 - Overload names depend only on the declaring module and what it sees, so they match the published ones.
 - No target writes an index file. The library leg writes one by hand (run-library.ps1:284). Two `export *` of one name give TS2308.
 
-## F. Not checked
+## F. Libraries as packages
+
+**Run (S10):** a small SDK package on `Microsoft.NET.Sdk`, without the transpiler. `Core` has a `.pg` file, its hand-written `part.cs` and a separate `Helpers.cs`; `Spice` references `Core`; one app uses `Spice` by project reference, another by package. Both apps find the `.pg` folders of `Spice` **and** `Core`, and both run.
+
+- Packages announce their folder through a `buildTransitive` props file. Project references are asked by a target.
+- Not covered: the real transpiler, Visual Studio, and a project with several target frameworks.
+
+**Read (S8):** the circuit engine (`MintPlayer.Spark`, branch `feat/circuit-engine`, 1,348 lines of `.pg`) uses `List`, `Map` and two extern arrays, and no std type that a target emits itself. Its three device modules import `GMIN`, `THERMAL` or `NEVER` from `engine.pg`.
+
+**Run: which import forms are free on 0.12.0.** `geo.shapes` and `geo/shapes` both load a local file. `@x/geo/shapes` and `x:geo` are unknown modules.
+
+**Read:** the Polyglot MSBuild package transpiles a project's own files. Nothing was found that packs `.pg` files or passes them to another project.
+The release workflow publishes to NuGet and npm; no workflow mentions PyPI or Packagist.
+
+## G. Not checked
 
 - `outputsink.hpp` internals, and how the LSP shows an error inside a library module.
-- Whether the circuit engine's signatures use a type that D11 refuses (S8).
 - `extern attribute` in an import list: it seems to be refused, but this was not traced.
