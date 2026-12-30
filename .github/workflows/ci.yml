@@ -57,6 +57,8 @@ jobs:
 
       - name: Build the solution (Debug x64, VS 2026)
         shell: pwsh
+        env:
+          CL: /MP # cl.exe reads it: compile the files of a project in parallel, not one by one (270 s)
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $msbuild = & $vswhere -latest -prerelease -version '[18.0,)' -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
