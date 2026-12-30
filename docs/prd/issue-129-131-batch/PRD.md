@@ -99,7 +99,7 @@ A **Polyglot library** is one set of `.pg` files, published as one package per e
 |---|---|
 | D19 | **The std types that a target emits as its own type come from one package** on each registry: `Option`, `Set`, `Queue`, `Fixed`, `Encoding`, the binary reader and writer, and the `Meta` types. `List`, `Map`, `Bytes` and other native types need nothing. |
 | D20 | **Only libraries, and projects that use one, reference it.** Any other project gets exactly the output it gets today, without a new dependency. |
-| D28 | **No libraries on PHP** (maintainer, 2026-12-30). Packagist reads a package only from the root of a git repository, so the std package would need a repository of its own, or generated PHP in this one. The PHP target itself stays as it was; it declares no `stdPackage`, so it refuses a library, and a project that uses one, with that reason. The code generation for it is built and passed the same test through Composer (commit 1275ada), so adding it later is a manifest line, a package and a release step |
+| D28 | **The PHP std package is this repository** (maintainer, 2026-12-30). Packagist reads a package only from the root of a git repository and takes the versions from its tags. So the root has a `composer.json`, which loads the generated and committed files in `std-packages/php/src`; CI checks that they match the compiler. Rejected: a second repository, and no libraries on PHP. The price: PHP users download the whole repository, about 3 MB. `export-ignore` would make it smaller, but it also empties GitHub's own source downloads |
 | D21 | **The std package stays compatible across versions.** Two libraries built with different Polyglot versions share one copy at run time. A CI check compares its public surface with the previous release. This is an **exception to the rule of clean breaks** that holds elsewhere. |
 
 ### The SDK
@@ -136,8 +136,8 @@ A **Polyglot library** is one set of `.pg` files, published as one package per e
 
 ## 7. Question for the maintainer
 
-1. **Accounts.** Answered 2026-12-30: PyPI from the maintainer's personal account, moved to the MintPlayer organisation once PyPI approves it. No
-   Packagist (D28).
+1. **Accounts.** Answered 2026-12-30: PyPI from the maintainer's personal account, moved to the MintPlayer organisation once PyPI approves it. Packagist
+   reads this repository (D28); the maintainer submits it there after the first release.
 
 ## 8. Settled in the question round (2026-12-30)
 
@@ -147,6 +147,6 @@ A **Polyglot library** is one set of `.pg` files, published as one package per e
 | What a package contains | The complete `.pg` sources next to the generated code (D7) |
 | An SDK | Yes, as a layer; the final say was left to the design (D22–D24) |
 | A language nobody published | Left to the design (D14) |
-| Scope | C#, TypeScript and Python. PHP was part of it until 2026-12-30 (D28) |
+| Scope | All four languages in this pull request |
 | Public `let` | The engine's own constants require it (D16) |
 | Naming a library in an import | A path that is not relative is a library (D25), as a breaking change |

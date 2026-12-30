@@ -22,7 +22,7 @@
   <!-- P47 (issue #129): the .pg files of installed libraries are not this project's. `polyglot\` is what `polyglot pack`
        writes by default; a folder of that name with the project's own sources has no manifest and stays in. -->
   <PropertyGroup>
-    <_PolyglotInstalled>**\node_modules\**;**\vendor\*\*\polyglot\**;**\site-packages\**</_PolyglotInstalled>
+    <_PolyglotInstalled>**\node_modules\**;**\vendor\*\*\polyglot\**;**\vendor\mintplayer\polyglot-std\**;**\site-packages\**</_PolyglotInstalled>
     <_PolyglotInstalled Condition="Exists('$(MSBuildProjectDirectory)\polyglot\polyglot-library.json')">$(_PolyglotInstalled);polyglot\**</_PolyglotInstalled>
   </PropertyGroup>
 

@@ -160,10 +160,14 @@ jobs:
               npm ci --no-audit --no-fund --ignore-scripts
               node tests/npm/run-npm.mjs --cli "$GITHUB_WORKSPACE/build/polyglot"
 
-          # P47 (#129): the same through pip. python3 is preinstalled on the image.
-          - leg: pip
+          # P47 (#129): the same through pip and Composer. python3, php and composer are preinstalled on the image.
+          - leg: pip-composer
             node: 22
-            run: node tests/pip/run-pip.mjs --cli "$GITHUB_WORKSPACE/build/polyglot"
+            run: |
+              rc=0 # one red check must not hide the next
+              node scripts/php-std.mjs --cli "$GITHUB_WORKSPACE/build/polyglot" --verify || rc=1
+              node tests/pip-composer/run-pip-composer.mjs --cli "$GITHUB_WORKSPACE/build/polyglot" || rc=1
+              exit $rc
 
           # P46: the legs that used to run only in the local full tier. Nobody ran that tier, and the library leg had gone
           # stale there unnoticed. The parser round-trip, the samples, the nullable annotations, the number texts and the
@@ -346,7 +350,7 @@ jobs:
           xargs -P "$(nproc)" -n 2 sh -c '
             case "$1" in
               unit)
-                ./build-cov/polyglot-tests > /tmp/unit.log 2>&1; echo $? > /tmp/unit.rc ;;
+                ./build-cov/polyglot-tests > /tmp/unit.log 2>&1; echo $? > /tmp/unit.rc; echo "unit suite: $(ps -o etimes= -p $$) s" ;;
               build)
                 t=${2%%:*}; p=${2#*:}; n=$(basename "$p" .pg)
                 ./build-cov/polyglot --emit-arm-trace "/tmp/arm/build-$t-$n.tsv" \

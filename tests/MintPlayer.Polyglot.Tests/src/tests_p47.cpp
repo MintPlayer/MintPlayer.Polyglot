@@ -402,14 +402,7 @@ void d1StdPackage() {
         };
         return lib;
     };
-    // PHP has no shared std package (maintainer, 2026-12-30), so a library and its users are refused there.
-    {
-        EmitResult r = compile(src, findTarget("php"), nullptr, config(StdPackage::Use), "/app/geo/part.pg");
-        check(!r.ok && has(firstErr(r), "target 'php' has no shared std package"), "P47 D19: on php a library is refused (" + firstErr(r) + ")");
-        EmitResult plain = compile(src, findTarget("php"), nullptr, config(StdPackage::None), "/app/geo/part.pg");
-        check(plain.ok, "P47 D19: on php a project without a library builds as before (" + firstErr(plain) + ")");
-    }
-    for (const char* t : {"csharp", "typescript", "python"}) {
+    for (const char* t : {"csharp", "typescript", "python", "php"}) {
         const std::string name = t, tag = "P47 D19: on " + name;
         EmitResult r = compile(src, findTarget(t), nullptr, config(StdPackage::Use), "/app/geo/part.pg");
         bool own = false;
@@ -420,8 +413,11 @@ void d1StdPackage() {
                       !has(r.code, "record Option") && !has(r.code, "class PolyglotStd"), tag + " the std types come from the package's namespace");
         else if (name == "typescript")
             check(has(r.code, "from \"@mintplayer/polyglot-std/collections\"") && has(r.code, "from \"@mintplayer/polyglot-std/io\""), tag + " the imports name the package");
-        else
+        else if (name == "python")
             check(has(r.code, "from mintplayer_polyglot_std.collections import") && has(r.code, "from mintplayer_polyglot_std.io import"), tag + " the imports name the package");
+        else
+            check(has(r.code, "use MintPlayer\\Polyglot\\Std\\Set;") && has(r.code, "\\MintPlayer\\Polyglot\\Std\\StdIoModule::print_(") &&
+                      !has(r.code, "__polyglot_std"), tag + " the names are the package's, and Composer loads its files");
         EmitResult plain = compile(src, findTarget(t), nullptr, config(StdPackage::None), "/app/geo/part.pg");
         std::string all = plain.code;
         for (const auto& m : plain.modules) all += m.code;
@@ -455,6 +451,7 @@ void d1StdPackage() {
                                                         std::to_string(compared) + " compared)" + missing);
         } else {
             check(files.count("collections") && files.count("io") && files.count("math"), tag + " the package has a file per std module");
+            if (name == "php") check(has(files["collections"], "namespace MintPlayer\\Polyglot\\Std;"), tag + " the package has its own namespace");
         }
     }
 }

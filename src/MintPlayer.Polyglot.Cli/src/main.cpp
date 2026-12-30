@@ -1112,6 +1112,7 @@ std::vector<fs::path> projectSources(const fs::path& dir, const std::function<bo
         std::error_code tec;
         if (it->is_directory(tec)) {
             if ((!name.empty() && (name[0] == '.' || name == "node_modules" || name == "bin" || name == "obj")) ||
+                (name == "vendor" && fs::exists(p.parent_path() / "composer.json", tec)) || // Composer's packages
                 fs::exists(p / "pgconfig.json", tec) ||
                 fs::exists(p / cli::kLibraryManifest, tec)) // P47: an installed library's sources (vendor/, venv/)
                 it.disable_recursion_pending();

@@ -1,5 +1,5 @@
 // Lays out the shared std package for Python (P47 D19, issue #129): the metadata in std-packages/ plus the sources that the
-// CLI generates. (npm: scripts/pack-npm.mjs. NuGet: src/MintPlayer.Polyglot.Std.)
+// CLI generates. (npm: scripts/pack-npm.mjs. NuGet: src/MintPlayer.Polyglot.Std. PHP: scripts/php-std.mjs.)
 //
 // Usage: node scripts/pack-std.mjs --cli <polyglot binary> --version <v> --out <new dir>
 //   <out>/python   a project for `python -m build`
