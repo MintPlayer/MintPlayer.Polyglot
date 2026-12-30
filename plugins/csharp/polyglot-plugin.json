@@ -3410,7 +3410,8 @@
     "csGlobalDecl": {
                   "line": {
                     "tmpl": [
-                      "internal static readonly ",
+                      { "case": { "when": [ [ { "eq": ["option.access", "public"] }, "public " ] ], "else": "internal " } },
+                      "static readonly ",
                       {
                         "type": "item.type"
                       },

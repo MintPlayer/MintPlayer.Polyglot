@@ -102,5 +102,6 @@ Push, read CI, and the maintainer queues. The first release of the std package f
 | The import form (D25–D27) | ✅ 2026-12-30 |
 | PRD §7, the accounts | ⏳ |
 | Slices A1 and B1 | ✅ built 2026-12-30; their tests pass in CI |
-| Slice C1, the format | built 2026-12-30: `library.hpp` and the `library` block. Nothing uses it yet |
-| Slices C2–F1 | ⏳ not started |
+| Slice C1, the format | ✅ built 2026-12-30: `library.hpp` and the `library` block; its tests pass in CI |
+| Slices C2, C4 and the `let` of C6, in the compiler | built 2026-12-30: `LibConfig::externalModule`. The CLI does not set it yet (C3, C5). Open: errors in a library's bodies (D8), and `forbiddenIdentifiers` must skip library modules |
+| The rest | ⏳ not started |

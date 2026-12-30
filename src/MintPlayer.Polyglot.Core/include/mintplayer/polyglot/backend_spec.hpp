@@ -89,6 +89,9 @@ struct RelativeImports {
     std::string style = "esm";
     std::string identifierCharacters = "ascii";
     std::vector<std::string> reserved;
+    // P47: false = a module of another library is loaded by the target's package manager (Composer's autoloader), so it
+    // gets no import statement; true (the default) = it is imported from the library's package.
+    bool libraries = true;
 };
 
 // P43 D18: manifest `moduleLayout` — a target whose module-level functions and values live in a class per module and

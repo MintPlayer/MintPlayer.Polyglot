@@ -4527,6 +4527,7 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
                                                   const std::map<std::string, std::set<std::string>>& spelledRefs,
                                                   const std::map<std::string, std::map<std::string, char>>& unboundByCanon,
                                                   const std::map<std::string, std::set<std::string>>& emittedByCanon,
+                                                  const std::map<std::string, ExternalModule>& externals,
                                                   const RelativeImports& rel,
                                                   std::vector<std::pair<std::string, std::string>>& problems) {
     std::vector<ir::ModuleImport> out;
@@ -4591,6 +4592,16 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
         }
     };
     auto fill = [&](ir::ModuleImport& mi, const std::string& canon, const std::string& base) {
+        if (const auto x = externals.find(canon); x != externals.end()) { // P47: `<package>/<module path>`, in the target's style
+            const char sep = rel.style == "dotted" ? '.' : '/';
+            std::string full = x->second.importRoot + sep;
+            for (const char c : x->second.module) full += c == '/' ? sep : c;
+            mi.library = true;
+            mi.path = full;
+            mi.package = full.substr(0, full.rfind(sep));
+            mi.module = full.substr(full.rfind(sep) + 1);
+            return;
+        }
         if (!crossDir) { mi.path = mi.module = base; return; }
         const RelSpec r = relativeSpecifier(fromDir, outDirOf ? outDirOf(canon) : std::string(), base, rel.style);
         checkDotted(canon, r, base);
@@ -4641,9 +4652,11 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
                              [&](const ImportName& k) { return k.name == n.name && k.alias == n.alias; }))
                 m->names.push_back(n);
     }
+    const auto autoloaded = [&](const std::string& canon) { return !rel.libraries && externals.count(canon) != 0; }; // P47
     for (const auto& ri : merged) {
         auto b = baseByCanon.find(ri.fromCanon);
         if (b == baseByCanon.end()) continue; // imported module contributed no emitted decls
+        if (autoloaded(ri.fromCanon)) continue;
         ir::ModuleImport mi;
         fill(mi, ri.fromCanon, b->second);
         mi.canon = ri.fromCanon;
@@ -4679,6 +4692,7 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
     // A module the source never imported at all (a transitive dependency's type, through a filled default).
     const auto rest = missing;
     for (const auto& entry : rest) {
+        if (autoloaded(entry.first)) continue;
         ir::ModuleImport mi;
         fill(mi, entry.first, baseByCanon.at(entry.first));
         mi.canon = entry.first;
@@ -4912,15 +4926,16 @@ std::vector<std::string> splitOn(const std::string& s, const std::string& sep) {
 // case), nor may a type share its name with a child namespace where that hides it (C#).
 static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& unit, const SourceMap& sources,
                                 int entryFileId, const std::string& entryPath, const std::string& sourceRoot,
-                                const std::string& rootNs, DiagnosticBag& diags, bool syntheticEntry = false) {
+                                const std::string& rootNs, const std::map<std::string, ExternalModule>& externals,
+                                DiagnosticBag& diags, bool syntheticEntry = false) {
     LayoutInfo info;
     const ModuleLayout& ml = backend.moduleLayout();
     if (!ml.present) return info;
     info.spec = &ml;
     info.rootNs = rootNs;
-    const std::vector<std::string> root = pathSegments(sourceRoot.empty() ? dirPart(entryPath) : sourceRoot);
-    auto join = [&](const std::vector<std::string>& segs) {
-        std::string ns = rootNs;
+    const std::vector<std::string> ownRoot = pathSegments(sourceRoot.empty() ? dirPart(entryPath) : sourceRoot);
+    auto join = [&](const std::string& from, const std::vector<std::string>& segs) {
+        std::string ns = from;
         for (const auto& s : segs) ns += (ns.empty() ? "" : ml.separator) + s;
         return ns;
     };
@@ -4951,6 +4966,15 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
             continue;
         }
         const bool unnamedEntry = fid == entryFileId && entryPath.empty();
+        // P47: a module of another library has that library's source root and root namespace.
+        const auto ext = externals.find(path);
+        const bool external = ext != externals.end();
+        const std::vector<std::string> root = external ? pathSegments(ext->second.sourceRoot) : ownRoot;
+        std::string moduleRootNs = rootNs;
+        if (external) {
+            const auto o = ext->second.options.find(ml.rootOption);
+            moduleRootNs = o == ext->second.options.end() ? std::string() : o->second;
+        }
         std::vector<std::string> segs;
         if (!unnamedEntry) {
             const std::vector<std::string> dir =
@@ -4982,7 +5006,7 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
                 }
             }
         }
-        info.nsOf[fid] = join(segs);
+        info.nsOf[fid] = join(moduleRootNs, segs);
         // A dotted stem (`app.helpers`, a logical name an in-memory resolver keeps, or a `my.util.pg` file) joins its
         // parts like a std module's name does: `AppHelpersModule`.
         std::string cls;
@@ -5528,6 +5552,21 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     for (const auto& d : unit.functions)  note(d.originModule);
     for (const auto& d : unit.extensions) note(d.originModule);
 
+    // P47 (issue #129): the modules of other libraries. They are checked and lowered with the rest, and never emitted.
+    std::map<std::string, ExternalModule> externals; // canon -> its library
+    if (lib.externalModule) {
+        std::set<std::string> unpublished;
+        for (const auto& o : userOrigins) {
+            std::optional<ExternalModule> x = lib.externalModule(target.name(), o);
+            if (!x) continue;
+            if (x->importRoot.empty() && unpublished.insert(x->library).second)
+                diags.error({}, "library '" + x->library + "' is not published for target '" + target.name() +
+                                    "': its polyglot-library.json names no package for it");
+            externals.emplace(o, std::move(*x));
+        }
+        if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
+    }
+
     // P40 B1: resolve every emitted file's target options against the plugin's declared `options` (unknown /
     // pattern-mismatch refuse), then hold closure-scoped options to one value across the closure — files that
     // reference each other must agree on, e.g., the namespace their declarations live in, or they cannot link.
@@ -5536,10 +5575,13 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         std::set<std::string> reported;
         auto resolveFor = [&](const std::string& origin) {
             std::map<std::string, std::string> given;
-            if (lib.targetOptions) given = lib.targetOptions(target.name(), origin);
+            const auto x = externals.find(origin); // P47: a library's own options, not this project's
+            if (x != externals.end()) given = x->second.options;
+            else if (lib.targetOptions) given = lib.targetOptions(target.name(), origin);
             std::string err;
-            if (!resolveTargetOptions(*target.backend(), given, fileOptions[origin], err) && reported.insert(err).second)
-                diags.error({}, err);
+            if (resolveTargetOptions(*target.backend(), given, fileOptions[origin], err)) return;
+            if (x != externals.end()) err = "library '" + x->second.library + "': " + err;
+            if (reported.insert(err).second) diags.error({}, err);
         };
         if (many) { // P43 D14(c): each root is its closure's entry; the synthetic entry takes the first root's options
             for (const auto& r : *many) resolveFor(r.path);
@@ -5551,7 +5593,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
                     const std::string& want = fileOptions[(*many)[i].path][d.name];
                     if (want != fileOptions[(*many)[0].path][d.name]) return result; // the roots disagree: no sharing
                     for (const auto& o : userOrigins)
-                        if (rootClosure[i].count(o) && fileOptions[o][d.name] != want) return result; // its own error
+                        if (!externals.count(o) && rootClosure[i].count(o) && fileOptions[o][d.name] != want) return result; // its own error
                 }
             }
             fileOptions[""] = fileOptions[(*many)[0].path];
@@ -5565,6 +5607,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
                 if (!d.closureScope) continue;
                 const std::string& want = fileOptions[""][d.name];
                 for (const auto& o : userOrigins) {
+                    if (externals.count(o)) continue; // P47: another library's namespace is its own
                     const std::string& got = fileOptions[o][d.name];
                     if (got == want) continue;
                     diags.error({}, "target option '" + target.name() + "." + d.name +
@@ -5607,7 +5650,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
                       moduleLayout.rootOption.empty() ? std::string() : optionsOf("").count(moduleLayout.rootOption)
                                                                             ? optionsOf("").at(moduleLayout.rootOption)
                                                                             : std::string(),
-                      diags, many != nullptr);
+                      externals, diags, many != nullptr);
     if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
     {
         std::set<std::string> classes;
@@ -5721,6 +5764,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             result.diagnostics = diags.items();
             return result;
         }
+        if (externals.count(canon)) { baseByCanon[canon] = base; continue; } // P47: it gets no file here
         if (!seenBase.insert(foldBasename(base)).second) {
             diags.error({}, "module linking: two imported modules share the basename '" + base +
                                 "' (v1 emits flat output; give them distinct file names)");
@@ -5825,7 +5869,9 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // OTHER files (the C# entry, or the split prelude file) keeps. Computed at most once, on demand.
     std::optional<std::set<std::string>> closureReach;
     auto wholeReach = [&]() -> const std::set<std::string>& {
-        if (!closureReach) closureReach = preludeReach(whole);
+        if (!closureReach) // P47: what only another library's code reaches is in that library's package
+            closureReach = externals.empty() ? preludeReach(whole)
+                                             : preludeReachOf(whole, [&](const std::string& o) { return !externals.count(o); });
         return *closureReach;
     };
     // P42 R8 (D16): every origin's declaration slots, once — `whole` is final here, and a slice returns what it
@@ -5907,7 +5953,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         m.imports = buildImports(importGraph, importOrigin, baseByCanon,
                                  target.backend()->linksWithoutImports(),
                                  target.backend()->crossDirImports(), outDirOf, allNamesByCanon,
-                                 fnNamesByCanon, spelledRefs, unboundByCanon, emittedByCanon,
+                                 fnNamesByCanon, spelledRefs, unboundByCanon, emittedByCanon, externals,
                                  target.backend()->relativeImports(),
                                  importProblems);
         for (const auto& [canon, message] : importProblems) // at the file to rename; once (a file may be emitted twice)
@@ -5967,7 +6013,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             r.code = emitFile(root.path);
             r.origins = lastOrigins;
             for (const auto& canon : userOrigins) { // in its own compile's order (userOrigins is sorted)
-                if (canon == root.path || !rootClosure[i].count(canon)) continue;
+                if (canon == root.path || !rootClosure[i].count(canon) || externals.count(canon)) continue;
                 if (done.count(canon) || (lib.moduleProduced && lib.moduleProduced(canon, baseByCanon[canon]))) {
                     ModuleFile mf{baseByCanon[canon], {}, canon, {}};
                     mf.produced = true;
@@ -5991,7 +6037,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             }
             if (splitPrelude) { // the root's reach and linked std modules, for the host's union (compileSharedPrelude)
                 const std::set<std::string> reach =
-                    preludeReachOf(whole, [&](const std::string& o) { return rootClosure[i].count(o) != 0; });
+                    preludeReachOf(whole, [&](const std::string& o) { return rootClosure[i].count(o) != 0 && !externals.count(o); });
                 r.preludeReach.names.assign(reach.begin(), reach.end());
                 for (const auto& mod : rootClosure[i])
                     if (mod.rfind("std.", 0) == 0 && mod != kCoreModuleName) r.preludeReach.stdModules.push_back(mod);
@@ -6021,6 +6067,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     result.code = emitFile(""); // the entry file (the CLI names it after the input)
     result.origins = lastOrigins; // P38
     for (const auto& canon : userOrigins) {
+        if (externals.count(canon)) continue; // P47: another library's module
         if (lib.moduleProduced && lib.moduleProduced(canon, baseByCanon[canon])) { // P42 R8: the host has it
             ModuleFile mf{baseByCanon[canon], {}, canon, {}};
             mf.produced = true;

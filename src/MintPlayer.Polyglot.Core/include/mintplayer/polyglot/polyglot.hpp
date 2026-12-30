@@ -175,12 +175,25 @@ public:
     virtual std::optional<std::string> read(const std::string& canonicalPath) = 0;
 };
 
+// P47 (issue #129): a module of ANOTHER Polyglot library, for the target being compiled. It is parsed and checked like any
+// module but never emitted: the generated code refers to the library's own package.
+struct ExternalModule {
+    std::string library;    // the library's name, for messages ("circuits")
+    std::string importRoot; // what an import of its package starts with on this target; empty = not published for it
+    std::string module;     // the module's path inside the library, without extension ("geo/shapes")
+    std::string sourceRoot; // the folder the library's modules are relative to, canonical like a module origin
+    std::map<std::string, std::string> options; // the target options the library's package was generated with
+};
+
 // The workspace "prelude": std modules auto-imported into every file (à la tsconfig `lib`). Each name maps
 // to a std module (`"io"` -> `std.io`) and is imported whole-module, but is AMBIENT and lowest-priority — a
 // lib-provided declaration loses silently to any user declaration or explicit import of the same name.
 // Sourced by the CLI (a `--lib` flag now, `pgconfig.json` "lib" later); the Core just receives the names.
 struct LibConfig {
     std::vector<std::string> libs;
+    // P47: says that a module (its canonical path) belongs to another library. Asked once per user module and target.
+    // Unset, or no value = a module of this project.
+    std::function<std::optional<ExternalModule>(const std::string& target, const std::string& origin)> externalModule;
     // P30 slice 8: routes a module ORIGIN ("" = the entry file, else its canonical source path) to
     // its emitted output DIRECTORY — an opaque, consistently normalized key the compiler only ever
     // compares and diffs lexically (Core stays IO-free). Set by the CLI when include rules may

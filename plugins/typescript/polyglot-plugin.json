@@ -3425,6 +3425,7 @@
       ]
     },
     "tsSpecifier": { "tmpl": [ { "get": "item.path" }, { "case": { "when": [
+      [ { "eq": ["item.isLibrary", "true"] }, "" ],
       [ { "eq": ["option.importExtension", "js"] }, ".js" ],
       [ { "eq": ["option.importExtension", "ts"] }, ".ts" ]
     ], "else": "" } } ] },

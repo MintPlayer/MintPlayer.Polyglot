@@ -1865,6 +1865,7 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
         if (f == "allNames")    return m_.imports[i].allNames; // P40 B3: bare import -> every name
         if (f == "typeNames")   return m_.imports[i].typeNames; // review r7: no runtime binding (typeOnlyImports)
         if (f == "isNamespace") return m_.imports[i].isNamespace ? "true" : "false";
+        if (f == "isLibrary")   return m_.imports[i].library ? "true" : "false"; // P47: from another library's package
         if (f == "ns")          return m_.imports[i].ns;
     }
     return "";

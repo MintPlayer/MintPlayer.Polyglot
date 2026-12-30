@@ -123,9 +123,97 @@ void c1LibraryFormat() {
     fs::remove_all(tmp, ec);
 }
 
+// Serves `circuits/<module>` from /libs/circuits and `./<module>` from /app.
+class TwoRootResolver : public ModuleResolver {
+public:
+    std::map<std::string, std::string> files;
+    std::optional<std::string> locate(const std::string& spec, const std::string& importer) override {
+        std::string path;
+        if (spec.rfind("./", 0) == 0) path = (importer.rfind("/libs/", 0) == 0 ? importer.substr(0, importer.rfind('/')) : std::string("/app")) + spec.substr(1) + ".pg";
+        else path = "/libs/" + spec + ".pg";
+        if (!files.count(path)) return std::nullopt;
+        return path;
+    }
+    std::optional<std::string> read(const std::string& canon) override {
+        auto it = files.find(canon);
+        if (it == files.end()) return std::nullopt;
+        return it->second;
+    }
+};
+
+// #129 (D12, D13, D16, D18): a library's module is checked, not emitted, and the output refers to its package.
+void c2ExternalModules() {
+    TwoRootResolver res;
+    res.files["/libs/circuits/geo/part.pg"] =
+        "import { half } from \"./util\"\nconst GMIN: f64 = 0.5\nclass Part {\n  open fn load(): f64 => half(3.0)\n}\nfn twice(p: Part): f64 => p.load() * 2.0\n";
+    res.files["/libs/circuits/geo/util.pg"] = "fn half(x: f64): f64 => x / 2.0\n";
+    res.files["/app/part.pg"] = "fn own(): f64 => 4.0\n"; // the same file name as the library's module (D18)
+    const char* entry =
+        "import { GMIN, Part, twice } from \"circuits/geo/part\"\nimport { own } from \"./part\"\n"
+        "class Bulb : Part {\n  override fn load(): f64 => GMIN\n}\nfn total(): f64 => twice(Bulb()) + own()\n";
+    const std::map<std::string, std::string> roots = {
+        {"csharp", "MintPlayer.Circuits"}, {"typescript", "@x/circuits"}, {"python", "circuits"}, {"php", "x/circuits"}};
+    auto config = [&](bool published) {
+        LibConfig lib;
+        lib.sourceRoot = "/app";
+        lib.targetOptions = [](const std::string& t, const std::string&) -> std::map<std::string, std::string> {
+            if (t == "csharp") return {{"namespace", "App"}, {"access", "public"}};
+            if (t == "php") return {{"namespace", "App"}};
+            if (t == "typescript") return {{"importExtension", "js"}};
+            return {};
+        };
+        lib.externalModule = [&roots, published](const std::string& t, const std::string& origin) -> std::optional<ExternalModule> {
+            const std::string root = "/libs/circuits";
+            if (origin.rfind(root + "/", 0) != 0) return std::nullopt;
+            ExternalModule x;
+            x.library = "circuits";
+            x.sourceRoot = root;
+            x.module = origin.substr(root.size() + 1, origin.size() - root.size() - 4);
+            if (published) x.importRoot = roots.at(t);
+            if (t == "csharp") x.options = {{"namespace", "MintPlayer.Circuits"}, {"access", "public"}};
+            if (t == "php") x.options = {{"namespace", "Circuits"}};
+            return x;
+        };
+        return lib;
+    };
+    for (const char* t : {"csharp", "typescript", "python", "php"}) {
+        EmitResult r = compile(entry, findTarget(t), &res, config(true), "/app/main.pg");
+        const std::string tag = std::string("P47 #129: on ") + t;
+        check(r.ok, tag + " a class of another library can be derived from" + (r.ok ? "" : " (" + firstErr(r) + ")"));
+        bool emitted = false, ownEmitted = false;
+        for (const auto& m : r.modules) {
+            emitted = emitted || has(m.code, "twice") || has(m.code, "GMIN");
+            ownEmitted = ownEmitted || has(m.code, "own");
+        }
+        check(!emitted && ownEmitted, tag + " the library's modules are not emitted, a file of the same name is");
+        const std::string name = t;
+        if (name == "csharp")
+            check(has(r.code, "class Bulb : global::MintPlayer.Circuits.Geo.Part") && has(r.code, "global::MintPlayer.Circuits.Geo.PartModule.GMIN") &&
+                      has(r.code, "global::MintPlayer.Circuits.Geo.PartModule.twice("), tag + " references use the library's namespace");
+        else if (name == "typescript")
+            check(has(r.code, "from \"@x/circuits/geo/part\";") && has(r.code, "from \"./part.js\";"),
+                  tag + " the import names the package, without the extension of relative imports");
+        else if (name == "python")
+            check(has(r.code, "from circuits.geo.part import") && has(r.code, "from .part import"), tag + " the import names the package");
+        else
+            check(has(r.code, "\\Circuits\\Geo\\Part") && has(r.code, "\\Circuits\\Geo\\PartModule::twice(") && !has(r.code, "circuits/geo"),
+                  tag + " references use the library's namespace, and Composer loads the file");
+        EmitResult missing = compile(entry, findTarget(t), &res, config(false), "/app/main.pg");
+        check(!missing.ok && has(firstErr(missing), "library 'circuits' is not published for target"), tag + " a library without a package for the target is refused");
+    }
+    // D16: a public library's `let` is readable from another assembly; without `access` it stays internal.
+    LibConfig pub;
+    pub.targetOptions = [](const std::string&, const std::string&) { return std::map<std::string, std::string>{{"access", "public"}}; };
+    check(has(compile("const A: f64 = 0.5\nfn f(): f64 => A\n", findTarget("csharp"), nullptr, pub).code, "public static readonly double A") &&
+              has(compile("const A: f64 = 0.5\nfn f(): f64 => A\n", findTarget("csharp")).code, "internal static readonly double A"),
+          "P47 D16: a C# module value has the module's access");
+}
+
 } // namespace
 
 void run_p47() {
+    std::cout << "\n[P47 #129 modules of another library]\n";
+    c2ExternalModules();
     std::cout << "\n[P47 #129 the library format]\n";
     c1LibraryFormat();
     std::cout << "\n[P47 #131 imports name only what a module emits]\n";
