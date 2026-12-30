@@ -90,10 +90,13 @@ const php = (check) => (async () => {
     const packages = [["mintplayer/polyglot-std", "1.0.0", join(work, "std", "php")]];
     const install = async () => {
         put(join(base, "composer.json"), {
+            // CI's ubuntu-22.04 image has PHP 8.1, which also runs the conformance suite; the packages ask for 8.2, the floor
+            // in the README. So Composer resolves as if it were 8.2.
+            config: { platform: { php: "8.2.0" }, "platform-check": false },
             require: Object.fromEntries(packages.map(([n, v]) => [n, v])),
             repositories: [...packages.map(([n, v, url]) => ({ type: "path", url: url.replaceAll("\\", "/"), options: { symlink: false, versions: { [n]: v } } })), { "packagist.org": false }],
         });
-        return run("composer", ["update", "--no-interaction", "--no-progress", "--quiet"], base, { COMPOSER_ALLOW_SUPERUSER: "1" });
+        return run("composer", ["update", "--no-interaction", "--no-progress"], base, { COMPOSER_ALLOW_SUPERUSER: "1" });
     };
     let r = await install();
     check(r.rc === 0, "Composer installs the std package", r.out);
