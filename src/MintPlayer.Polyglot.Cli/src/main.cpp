@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -86,6 +87,7 @@ void printUsage() {
         << "                            [--outputs-list <file>] [--adopt] [--build-owned <dir>]\n"
         << "  polyglot fmt <input.pg>\n"
         << "  polyglot check <input.pg> [--json] [--lib <a,b>] [--library <dir>]... [--watch]\n"
+        << "  polyglot pack --version <version> [--out <dir>] [--library <dir>]...\n"
         << "  polyglot lsp\n"
         << "  polyglot install <plugin-dir | npm-package> [--update]\n"
         << "  polyglot coverage remap <report> --target <name> --out <path>\n"
@@ -1071,11 +1073,10 @@ int runWatch(const fs::path& input, const fs::path& outDir,
 // pgconfig.json — a nested project, whose own config decides its patterns and targets. That keeps
 // discovery consistent with grouping: every discovered file's nearest config IS the discovery config, so
 // the group is complete (it used to be built with the nested config but the outer patterns).
-std::vector<fs::path> discoverIncludeInputs(const PgConfig& pc) {
+std::vector<fs::path> projectSources(const fs::path& dir, const std::function<bool(const std::string&)>& wanted) {
     std::vector<fs::path> found;
-    if (!pc.found || pc.include.empty()) return found;
     std::error_code ec;
-    fs::recursive_directory_iterator it(pc.dir, fs::directory_options::skip_permission_denied, ec), end;
+    fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
     for (; !ec && it != end; it.increment(ec)) {
         const fs::path& p = it->path();
         const std::string name = p.filename().string();
@@ -1088,12 +1089,16 @@ std::vector<fs::path> discoverIncludeInputs(const PgConfig& pc) {
             continue;
         }
         if (p.extension() != ".pg") continue;
-        const std::string rel = fs::relative(p, pc.dir, tec).generic_string();
-        for (const auto& rule : pc.include)
-            if (cli::globMatch(rule.pattern, rel).matched) { found.push_back(p); break; }
+        if (wanted(fs::relative(p, dir, tec).generic_string())) found.push_back(p);
     }
     std::sort(found.begin(), found.end());
     return found;
+}
+std::vector<fs::path> discoverIncludeInputs(const PgConfig& pc) {
+    if (!pc.found || pc.include.empty()) return {};
+    return projectSources(pc.dir, [&](const std::string& rel) {
+        return std::any_of(pc.include.begin(), pc.include.end(), [&](const auto& rule) { return cli::globMatch(rule.pattern, rel).matched; });
+    });
 }
 
 // P40 B5: exit codes are RANKED, not maxed — a usage/IO refusal (64/66/69) beats a compile failure (1),
@@ -1886,6 +1891,118 @@ int runCheck(const std::vector<std::string>& args) {
         if (result.ok) std::cout << "polyglot: no problems in " << input.string() << "\n";
     }
     return result.ok ? 0 : 1;
+}
+
+// `polyglot pack --version <version> [--out <dir>] [--library <dir>]…` (P47 D6, issue #129): writes the `polyglot/` folder that
+// goes into every package of this library. It holds the .pg files the config's `include` rules match (without rules: all of
+// them under the source root) and everything they import. The code must compile for every language in `library.packages`.
+int runPack(const std::vector<std::string>& args) {
+    std::string version;
+    fs::path outArg;
+    std::vector<fs::path> libraryDirs;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        if (a == "--version" && i + 1 < args.size()) version = args[++i];
+        else if (a == "--out" && i + 1 < args.size()) outArg = args[++i];
+        else if (a == "--library" && i + 1 < args.size()) libraryDirs.push_back(cli::absoluteDir(args[++i]));
+        else { std::cerr << "polyglot: pack: unknown option '" << a << "'\n"; return 64; }
+    }
+    const auto refuse = [](int rc, const std::string& m) { std::cerr << "polyglot: pack: " << m << "\n"; return rc; };
+    if (version.empty() || version[0] < '0' || version[0] > '9')
+        return refuse(64, "--version <version> is needed, the version of the packages it goes into (e.g. --version 1.2.0)");
+    const PgConfig pc = loadPgConfig(fs::current_path());
+    if (const int refused = refuseInvalidConfig(pc)) return refused;
+    if (!pc.found || pc.library.name.empty())
+        return refuse(64, "this project is no library: its pgconfig.json has no \"library\" block with a name and packages");
+    const fs::path root = sourceRootOf(pc);
+    const fs::path out = cli::absoluteDir(outArg.empty() ? pc.dir / cli::kLibraryFolder : outArg);
+
+    std::vector<BackendHandle> gate;
+    for (const auto& [target, package] : pc.library.packages) {
+        BackendHandle h = findTarget(target);
+        if (!h.ok() || std::find(pc.targets.begin(), pc.targets.end(), target) == pc.targets.end())
+            return refuse(64, "library.packages names '" + target + "', which is not one of the project's \"targets\"");
+        gate.push_back(h);
+    }
+
+    // The sources: the matched files and, transitively, the files they import.
+    const auto libraries = librariesOf(pc, pc.dir, libraryDirs);
+    cli::FileModuleResolver resolver(pc.dir, libraries);
+    std::vector<fs::path> work = pc.include.empty() ? projectSources(root, [](const std::string&) { return true; }) : discoverIncludeInputs(pc);
+    std::map<std::string, std::string> files;     // path inside the library -> text
+    std::map<std::string, std::string> canonOf;   // the same path -> canonical file
+    std::set<std::string> imported, used;
+    while (!work.empty()) {
+        std::error_code ec;
+        const fs::path file = fs::weakly_canonical(work.back(), ec);
+        work.pop_back();
+        const std::string rel = file.lexically_relative(root).generic_string();
+        if (rel.empty() || rel == ".." || rel.rfind("../", 0) == 0)
+            return refuse(1, "'" + file.string() + "' lies outside the source root '" + root.string() +
+                                 "', so its module has no name in the library; set \"sourceRoot\" in the pgconfig.json, or narrow \"include\"");
+        for (fs::path d = file.parent_path(); d != root && d.has_relative_path(); d = d.parent_path())
+            if (fs::exists(d / cli::kLibraryManifest, ec))
+                return refuse(1, "'" + file.string() + "' belongs to another Polyglot library; import it by that library's name instead of its path");
+        if (files.count(rel)) continue;
+        std::string text;
+        if (!readFile(file, text)) return refuse(66, "cannot open '" + file.string() + "'");
+        for (const auto& spec : importSpecifiers(text)) {
+            std::string library, module;
+            if (cli::splitLibraryImport(spec, library, module)) used.insert(library);
+            else if (const auto at = resolver.locate(spec, file.string())) {
+                imported.insert(*at);
+                work.emplace_back(*at);
+            } // an import that finds nothing is reported by the compile below
+        }
+        canonOf[rel] = file.string();
+        files[rel] = std::move(text);
+    }
+    if (files.empty()) return refuse(1, "found no .pg files" + std::string(pc.include.empty() ? " under '" + root.string() + "'" : " that match the \"include\" patterns"));
+
+    cli::PolyglotLibrary l;
+    l.name = pc.library.name;
+    l.version = version;
+    l.polyglot = Compiler::version();
+    l.lib = parseLibList(pc.lib).libs;
+    l.libraries.assign(used.begin(), used.end());
+    for (const auto& [target, package] : pc.library.packages) {
+        const auto o = pc.targetOptions.find(target);
+        cli::LibraryPackage p{package, o == pc.targetOptions.end() ? std::map<std::string, std::string>() : o->second};
+        for (const auto& [rel, canon] : canonOf) // one set of options describes the package, whatever module is imported
+            if (cli::fileTargetOptions(pc, {}, canon, target) != p.options)
+                return refuse(1, "an \"include\" rule gives '" + rel + "' other '" + target + "' options than the project; a library needs the same for every file");
+        l.packages[target] = std::move(p);
+    }
+
+    // It compiles for every published language. A file that no other one imports is a root; the rest is checked with it.
+    bool ok = true;
+    std::set<std::string> compiled;
+    for (const auto& [rel, canon] : canonOf) {
+        if (imported.count(canon)) continue;
+        compiled.insert(canon);
+        LibConfig lib = parseLibList(pc.lib);
+        lib.externalModule = cli::externalModules(libraries);
+        lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
+        lib.targetOptions = cli::targetOptionsFn(pc, {}, canon);
+        lib.sourceRoot = root.string();
+        cli::FileModuleResolver r(fs::path(canon).parent_path(), libraries);
+        const EmitResult result = checkForTargets(files[rel], gate, &r, lib, canon);
+        reportDiagnostics(canon, result);
+        compiled.insert(result.sources.files.begin(), result.sources.files.end());
+        ok = ok && result.ok;
+    }
+    if (!ok) return 1;
+    for (const auto& [rel, canon] : canonOf) // only an import cycle that no root reaches leaves a file out
+        if (!compiled.count(canon)) return refuse(1, "'" + rel + "' is part of an import cycle");
+
+    for (const auto& [rel, canon] : canonOf)
+        if (const std::string in = fs::path(canon).lexically_relative(out).generic_string(); !in.empty() && in.rfind("..", 0) != 0)
+            return refuse(64, "the output folder '" + out.string() + "' contains the library's own sources; name another one with --out");
+    std::string err;
+    if (!cli::writeLibrary(out, files, std::move(l), err)) return refuse(1, err);
+    std::cout << "polyglot: packed library '" << pc.library.name << "' " << version << " (" << files.size() << " module"
+              << (files.size() == 1 ? "" : "s") << ") into " << out.string() << "\n";
+    return 0;
 }
 
 int runFmt(const std::vector<std::string>& args) {
@@ -2940,6 +3057,9 @@ static int run(const std::vector<std::string>& args, const char* argv0) {
     }
     if (args[0] == "check") {
         return runCheck(args);
+    }
+    if (args[0] == "pack") {
+        return runPack(args);
     }
     if (args[0] == "lsp") {
         return runLsp(args);

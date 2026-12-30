@@ -212,4 +212,31 @@ inline bool addLibrary(std::map<std::string, PolyglotLibrary>& found, PolyglotLi
     return false;
 }
 
+// Writes the `polyglot/` folder `dir` (D6): `files` (path inside the library -> text) and the manifest of `l`, whose hash is
+// computed here. A folder this function did not write is never touched: it may hold somebody's sources. The manifest goes
+// first and comes back last, so an interrupted run leaves no folder that reads as a library.
+inline bool writeLibrary(const std::filesystem::path& dir, const std::map<std::string, std::string>& files, PolyglotLibrary l,
+                         std::string& err) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::exists(dir, ec)) {
+        if (fs::exists(dir / kLibraryManifest, ec)) {
+            std::vector<std::string> old;
+            if (!librarySources(dir, old, err)) return false;
+            old.insert(old.begin(), kLibraryManifest);
+            for (const auto& f : old)
+                if (!fs::remove(dir / f, ec) || ec) { err = "cannot delete '" + (dir / f).string() + "'"; return false; }
+        } else if (!fs::is_directory(dir, ec) || !fs::is_empty(dir, ec)) {
+            err = "'" + dir.string() + "' exists and is not a packed library, so it is not overwritten; delete it or name another folder with --out";
+            return false;
+        }
+    }
+    for (const auto& [file, text] : files)
+        if (!writeFile(dir / file, text)) { err = "cannot write '" + (dir / file).string() + "'"; return false; }
+    if (!librarySourceHash(dir, l.sourceHash, err)) return false;
+    if (!writeFile(dir / kLibraryManifest, printLibraryManifest(l))) { err = "cannot write '" + (dir / kLibraryManifest).string() + "'"; return false; }
+    PolyglotLibrary back; // what a project that uses the library will do
+    return loadLibrary(dir, back, err);
+}
+
 } // namespace mintplayer::polyglot::cli

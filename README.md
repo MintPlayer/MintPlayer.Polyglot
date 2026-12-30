@@ -118,6 +118,7 @@ polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>] [-
                [--check] [--watch] [--record <file>] [--depfile <file>]
 polyglot check <input.pg> [--json] [--watch]   # diagnostics only, no output files
 polyglot fmt   <input.pg>                      # canonical re-print of the source
+polyglot pack  --version <version> [--out <dir>]   # the polyglot/ folder of a library's packages
 polyglot lsp                                   # the language server (spawned by editors, stdio JSON-RPC)
 polyglot install <plugin-dir | npm-name>       # add a target plugin to the user cache
 ```

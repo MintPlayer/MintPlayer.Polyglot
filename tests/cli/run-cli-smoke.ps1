@@ -1567,6 +1567,66 @@ try {
         Check ($r.Rc -eq 64 -and $r.Out.Contains('"root" was removed')) "P47 #129: the removed pgconfig key 'root' is refused by name (exit $($r.Rc))"
     }
 
+    # P47 #129: a library, packed and installed as a pip package, used from another project. The app derives from the library's
+    # class; the library's code is not generated again; and Python runs both together. The library relies on its own `lib`
+    # (Math), which the app does not have.
+    & {
+        $cfg = '{"targets":["python","typescript"],"lib":["math"],"sourceRoot":"src","include":[{"pattern":"src/**/*.pg","output":"dist/%(TargetLanguage)/circuits/%(RecursiveDir)%(Filename)"}],"library":{"name":"@x/circuits","packages":{"python":"circuits","typescript":"@x/circuits"}}}'
+        $part = "import { half } from `"../util`"`n`nclass Part {`n  open fn load(): f64 => half(Math.sqrt(9.0))`n}`n`nfn twice(p: Part): f64 => p.load() * 2.0`n"
+        $l = New-Proj (Join-Path $work "p47-lib") $cfg @{ "src/geo/part.pg" = $part; "src/util.pg" = "fn half(x: f64): f64 => x / 2.0`n" }
+        $a = Join-Path $work "p47-app"
+        $site = Join-Path $a ".venv/Lib/site-packages"
+        New-Item -ItemType Directory -Force $site | Out-Null
+        Set-Content -LiteralPath (Join-Path $a ".venv/pyvenv.cfg") -Value "home = none"
+        $main = "import { Part, twice } from `"@x/circuits/geo/part`"`n`nclass Bulb : Part {`n  override fn load(): f64 => 2.25`n}`n`nfn main() {`n  print(Part().load())`n  print(twice(Bulb()))`n}`n"
+        $null = New-Proj $a '{"targets":["python","typescript"],"lib":["io"],"include":[{"pattern":"main.pg","output":"gen/%(TargetLanguage)/%(Filename)"}]}' @{ "main.pg" = $main }
+
+        $r = Pg $l @("pack")
+        Check ($r.Rc -eq 64 -and $r.Out -match '--version') "P47 #129: pack needs a version (exit $($r.Rc))"
+        $b = Pg $l @("build")
+        if ($b.Rc -eq 0) { Copy-Item -Recurse (Join-Path $l "dist/python/circuits") $site }
+        $pack = @("pack", "--version", "1.2.0", "--out", (Join-Path $site "circuits/polyglot"))
+        $r = Pg $l $pack
+        if ($b.Rc -ne 0 -or $r.Rc -ne 0) { Write-Host $b.Out $r.Out }
+        $manifest = Join-Path $site "circuits/polyglot/polyglot-library.json"
+        $m = if (Test-Path $manifest) { Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json } else { $null }
+        Check ($b.Rc -eq 0 -and $r.Rc -eq 0 -and $m.name -eq "@x/circuits" -and $m.version -eq "1.2.0" -and "$($m.lib)" -eq "math" -and
+               (Test-Path (Join-Path $site "circuits/polyglot/geo/part.pg")) -and (Test-Path (Join-Path $site "circuits/polyglot/util.pg"))) `
+            "P47 #129: pack writes the sources and the manifest (exit $($r.Rc))"
+        $before = if ($m) { Get-Content -Raw -LiteralPath $manifest } else { "" }
+        $r = Pg $l $pack
+        Check ($r.Rc -eq 0 -and $before -and (Get-Content -Raw -LiteralPath $manifest) -eq $before) "P47 #129: packing again gives the same folder (exit $($r.Rc))"
+
+        $r = Pg $a @("build")
+        if ($r.Rc -ne 0) { Write-Host $r.Out }
+        $ts = Join-Path $a "gen/typescript/main.ts"
+        $again = @(Get-ChildItem (Join-Path $a "gen") -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -in "part", "util" })
+        Check ($r.Rc -eq 0 -and (Get-Content -Raw -LiteralPath $ts) -match 'from "@x/circuits/geo/part"' -and $again.Count -eq 0) `
+            "P47 #129: a project uses the installed library and generates none of it (exit $($r.Rc))"
+        $pyCmd = (Get-Command python3, python -ErrorAction SilentlyContinue | Select-Object -First 1)?.Source
+        if ($pyCmd) {
+            $old = $env:PYTHONPATH
+            Push-Location $a
+            try { $env:PYTHONPATH = $site; $o = & $pyCmd -X utf8 -m gen.python.main 2>&1 | Out-String; $rc = $LASTEXITCODE } finally { $env:PYTHONPATH = $old; Pop-Location }
+            if ($rc -ne 0) { Write-Host $o }
+            Check ($rc -eq 0 -and $o -match '(?s)^\s*1\.5\s+4\.5\s*$') "P47 #129: Python runs the project with the installed library (exit $rc)"
+        } else { Check $true "P47 #129: Python run skipped (python not installed)" }
+
+        # Refusals: a folder that pack did not write, a module without a name in the library, a language that is not built
+        $mine = Join-Path $l "mine"
+        New-Item -ItemType Directory -Force $mine | Out-Null
+        Set-Content -LiteralPath (Join-Path $mine "own.pg") -Value "fn own(): i32 => 1"
+        $r = Pg $l @("pack", "--version", "1.2.0", "--out", $mine)
+        Check ($r.Rc -eq 1 -and $r.Out -match 'not a packed library' -and (Test-Path (Join-Path $mine "own.pg"))) "P47 #129: pack leaves a folder it did not write alone (exit $($r.Rc))"
+        Set-Content -LiteralPath (Join-Path $l "src/geo/out.pg") -Value "import { own } from `"../../mine/own`"`nfn o(): i32 => own()"
+        $r = Pg $l @("pack", "--version", "1.2.0", "--out", (Join-Path $l "p"))
+        Check ($r.Rc -eq 1 -and $r.Out -match 'outside the source root') "P47 #129: pack refuses a module outside the source root (exit $($r.Rc))"
+        Remove-Item -LiteralPath (Join-Path $l "src/geo/out.pg")
+        Set-Content -LiteralPath (Join-Path $l "pgconfig.json") -Value ($cfg -replace '"python":"circuits"', '"php":"x/circuits"')
+        $r = Pg $l @("pack", "--version", "1.2.0", "--out", (Join-Path $l "p"))
+        Check ($r.Rc -eq 64 -and $r.Out -match "names 'php'") "P47 #129: pack refuses a package for a language the project does not build (exit $($r.Rc))"
+    }
+
     # P47 #130: `typescript.importExtension`. With `ts`, Node runs the output as it was written, std files included; the
     # other values are checked on the text (`js` needs a compile first: tests/library runs that one).
     & {
