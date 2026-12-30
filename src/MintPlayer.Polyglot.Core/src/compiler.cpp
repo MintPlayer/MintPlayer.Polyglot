@@ -4215,7 +4215,14 @@ static void dropBodies(CompilationUnit& unit, const std::set<int>& files) {
     for (auto& f : unit.functions)
         if (files.count(f.pos.fileId)) f.body.clear();
     for (auto& e : unit.extensions)
-        if (files.count(e.pos.fileId)) { e.body.clear(); e.exprBody.reset(); }
+        if (files.count(e.pos.fileId) && (e.exprBody || !e.body.empty())) { // it keeps a body: without one it has no implementation
+            auto nothing = std::make_unique<Stmt>();
+            nothing->kind = StmtKind::Return;
+            nothing->pos = e.pos;
+            e.exprBody.reset();
+            e.body.clear();
+            e.body.push_back(std::move(nothing));
+        }
     const auto members = [&](auto& decls) {
         for (auto& d : decls)
             if (files.count(d.pos.fileId))
@@ -4234,7 +4241,7 @@ static void dropBodies(CompilationUnit& unit, const std::set<int>& files) {
 bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfig& lib, DiagnosticBag& diags,
                  SemanticModel* model, const SemanticRequest* req, SourceMap* src, ImportGraph* graph = nullptr,
                  std::set<std::string>* importedStd = nullptr, ModuleEdges* edgesOut = nullptr,
-                 bool syntheticEntry = false) {
+                 bool syntheticEntry = false, const std::string& target = {}) {
     ScopeRec scope;
     scope.userModules.insert(""); // the entry
     std::set<std::string> ambient;
@@ -4334,10 +4341,12 @@ bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfi
         PhaseTimer timer("sema"); // P43 S1
         if (src && lib.externalModule) { // P47 D8
             auto known = std::make_shared<std::map<int, bool>>();
-            diags.setForeignFiles([src, known, &lib](int fid) {
+            diags.setForeignFiles([src, known, &lib, &target](int fid) {
                 auto [at, isNew] = known->emplace(fid, false);
-                if (isNew && fid > 0 && fid < static_cast<int>(src->files.size()))
-                    at->second = lib.externalModule(std::string(), src->files[fid]).has_value();
+                if (isNew && fid > 0 && fid < static_cast<int>(src->files.size())) {
+                    const std::optional<ExternalModule> x = lib.externalModule(target, src->files[fid]);
+                    at->second = x && !x->generate; // code that is generated here must be right
+                }
                 return at->second;
             });
         }
@@ -5106,7 +5115,15 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
         const bool external = ext != externals.end();
         const std::vector<std::string> root = external ? pathSegments(ext->second.sourceRoot) : ownRoot;
         std::string moduleRootNs = rootNs;
-        if (external) {
+        if (external && ext->second.generate) { // P47 D14: `App\Libraries\X\Circuits`, apart from the application's own
+            std::vector<std::string> own{"Libraries"};
+            std::string name = ext->second.library;
+            std::replace(name.begin(), name.end(), '/', '.');
+            for (const auto& word : splitOn(name, "."))
+                if (const std::string piece = leadingDigitSafe(pascalWords(!word.empty() && word[0] == '@' ? word.substr(1) : word)); !piece.empty())
+                    own.push_back(piece);
+            moduleRootNs = join(rootNs, own);
+        } else if (external) {
             const auto o = ext->second.options.find(ml.rootOption);
             moduleRootNs = o == ext->second.options.end() ? std::string() : o->second;
         }
@@ -5240,7 +5257,8 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
             for (const auto& [n, members] : names)
                 if (stdTypes.count(n))
                     for (const auto& m : members)
-                        if (where(m) != "the std library" && !externals.count(sources.files[m.fid])) { // P47: its own build judged it
+                        if (const auto x = externals.find(sources.files[m.fid]);
+                            where(m) != "the std library" && (x == externals.end() || x->second.generate)) { // P47: its own build judged it
                             diags.error(m.pos, m.what + " '" + m.name + "' has the name of a std library type this build "
                                                         "uses: on target '" + backend.name() + "' it would hide that type "
                                                         "from the other modules of namespace '" + nsShown[ns] +
@@ -5664,7 +5682,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     std::set<std::string> importedStd; // P42: the std modules a user module or the lib config imports
     ModuleEdges moduleEdges;           // P43 D16 (slice 14): each module's downward closure (ModuleEdges::closureOf)
     if (!runFrontEnd(unit, resolver, lib, diags, nullptr, nullptr, &result.sources, &importGraph, &importedStd,
-                     &moduleEdges, many != nullptr)) {
+                     &moduleEdges, many != nullptr, target.name())) {
         result.diagnostics = diags.items();
         return result;
     }
@@ -5700,6 +5718,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
 
     // P47 (issue #129): the modules of other libraries. They are checked and lowered with the rest, and never emitted.
     std::map<std::string, ExternalModule> externals; // canon -> its library
+    std::map<std::string, ExternalModule> generated; // P47 D14: a library's modules that this application generates itself
     if (lib.stdPackage != StdPackage::None && target.backend()->stdPackage().empty()) {
         diags.error({}, "target '" + target.name() + "' has no shared std package (its plugin declares no 'stdPackage'), so it "
                         "cannot build a Polyglot library or a project that uses one");
@@ -5711,6 +5730,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         for (const auto& o : userOrigins) {
             std::optional<ExternalModule> x = lib.externalModule(target.name(), o);
             if (!x) continue;
+            if (x->importRoot.empty() && x->generate) { generated.emplace(o, std::move(*x)); continue; }
             if (x->importRoot.empty() && unpublished.insert(x->library).second)
                 diags.error({}, "library '" + x->library + "' is not published for target '" + target.name() +
                                     "': its polyglot-library.json names no package for it");
@@ -5796,6 +5816,8 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     if (many && moduleLayout.present && lib.sourceRoot.empty())
         for (const auto& r : *many)
             if (dirPart(r.path) != dirPart((*many)[0].path)) return result;
+    std::map<std::string, ExternalModule> libraryModules = externals; // P47: with their own source root and namespace
+    libraryModules.insert(generated.begin(), generated.end());
     const LayoutInfo layout =
         computeLayout(*target.backend(), unit, result.sources, entryFileId, many ? (*many)[0].path : entryPath,
                       lib.sourceRoot,
@@ -5806,7 +5828,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
                       lib.stdPackage != StdPackage::None ? target.backend()->stdPackage()
                       : moduleLayout.rootOption.empty() || !optionsOf("").count(moduleLayout.rootOption)
                           ? std::string() : optionsOf("").at(moduleLayout.rootOption),
-                      externals, diags, many != nullptr);
+                      libraryModules, diags, many != nullptr);
     if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
     {
         std::set<std::string> classes;
@@ -5944,7 +5966,9 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             return result;
         }
         if (externals.count(canon)) { baseByCanon[canon] = base; continue; } // P47: it gets no file here
-        if (!seenBase.insert(foldBasename(base)).second) {
+        // P47 D14: a generated library has a folder of its own, so its file may have the name of one of the application's.
+        const std::string folder = generated.count(canon) && lib.moduleOutputDir ? lib.moduleOutputDir(canon) + "/" : std::string();
+        if (!seenBase.insert(folder + foldBasename(base)).second) {
             diags.error({}, "module linking: two imported modules share the basename '" + base +
                                 "' (v1 emits flat output; give them distinct file names)");
             result.diagnostics = diags.items();

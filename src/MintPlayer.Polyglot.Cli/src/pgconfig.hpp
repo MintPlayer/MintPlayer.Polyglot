@@ -830,10 +830,52 @@ inline void validateIncludeTargets(const PgConfig& pc, std::vector<std::string>&
         }
 }
 
+inline std::filesystem::path sharedDirFor(const PgConfig& pc, bool flagRouted, const std::string& targetName,
+                                          const std::filesystem::path& fallbackDir);
+
+// P47 D14 (issue #129): where a module of an installed library goes when this application generates it:
+// `libraries/<library>/<module path>`, without extension; empty = the file is in no library. Each part of the library's name
+// becomes a name that a Python import can spell.
+inline std::filesystem::path generatedLibraryPath(const std::filesystem::path& sourceAbs) {
+    namespace fs = std::filesystem;
+    static std::mutex guard;
+    static std::map<std::string, std::pair<fs::path, std::string>> known; // folder -> (its library's folder, name)
+    const fs::path dir = sourceAbs.parent_path();
+    std::lock_guard<std::mutex> lock(guard);
+    auto [at, isNew] = known.try_emplace(dir.string());
+    if (isNew)
+        for (fs::path d = dir; d.has_relative_path(); d = d.parent_path()) {
+            std::string text;
+            std::error_code ec;
+            if (!fs::exists(d / "polyglot-library.json", ec) || !readFile(d / "polyglot-library.json", text)) continue;
+            at->second = {d, json::parse(text)["name"].asString()};
+            break;
+        }
+    const auto& [root, name] = at->second;
+    if (name.empty()) return {};
+    fs::path out = "libraries";
+    std::string part;
+    const auto add = [&] {
+        if (part.empty()) return;
+        out /= part[0] >= '0' && part[0] <= '9' ? "_" + part : part;
+        part.clear();
+    };
+    for (const char c : name) {
+        if (c == '/') add();
+        else if (c != '@') part += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
+    }
+    add();
+    return out / sourceAbs.lexically_relative(root).replace_extension();
+}
+
 inline std::optional<std::filesystem::path> routeIncludeOutput(const PgConfig& pc,
                                                                const std::filesystem::path& sourceAbs,
                                                                const std::string& targetName,
                                                                std::string& err) {
+    if (!pc.include.empty() || !pc.sharedOutput.empty())
+        if (const std::filesystem::path library = generatedLibraryPath(sourceAbs); !library.empty())
+            if (const std::filesystem::path shared = sharedDirFor(pc, false, targetName, {}); !shared.empty() && shared != ".")
+                return (shared / library).lexically_normal();
     std::filesystem::path rel;
     GlobResult g;
     if (const IncludeRule* r = matchIncludeRule(pc, sourceAbs, targetName, &rel, &g)) {

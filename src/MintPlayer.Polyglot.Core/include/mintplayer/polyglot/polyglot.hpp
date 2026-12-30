@@ -189,6 +189,7 @@ struct ExternalModule {
     std::string module;     // the module's path inside the library, without extension ("geo/shapes")
     std::string sourceRoot; // the folder the library's modules are relative to, canonical like a module origin
     std::map<std::string, std::string> options; // the target options the library's package was generated with
+    bool generate = false; // P47 D14: not published for this target, so this application generates the module itself
 };
 
 // The workspace "prelude": std modules auto-imported into every file (à la tsconfig `lib`). Each name maps

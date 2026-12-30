@@ -201,6 +201,23 @@ void c2ExternalModules() {
                   tag + " references use the library's namespace, and Composer loads the file");
         EmitResult missing = compile(entry, findTarget(t), &res, config(false), "/app/main.pg");
         check(!missing.ok && has(firstErr(missing), "library 'circuits' is not published for target"), tag + " a library without a package for the target is refused");
+        if (name == "csharp") continue; // it always needs the library's DLL
+        LibConfig app = config(false); // D14: an application generates it, in a folder of its own
+        app.externalModule = [base = app.externalModule](const std::string& target, const std::string& origin) {
+            std::optional<ExternalModule> x = base(target, origin);
+            if (x) x->generate = true;
+            return x;
+        };
+        app.moduleOutputDir = [](const std::string& origin) {
+            return origin.rfind("/libs/", 0) == 0 ? std::string("/out/libraries/circuits/geo") : std::string("/out");
+        };
+        EmitResult own = compile(entry, findTarget(t), &res, app, "/app/main.pg");
+        std::string all;
+        for (const auto& m : own.modules) all += m.code;
+        check(own.ok && has(all, "twice") && has(all, "GMIN") && has(all, "own"), tag + " an application generates a library that is not published for it (" + firstErr(own) + ")");
+        check(has(own.code, name == "typescript" ? "from \"./libraries/circuits/geo/part.js\"" : name == "python" ? "from .libraries.circuits.geo.part import"
+                                                                                                      : "\\App\\Libraries\\Circuits\\Geo\\PartModule::twice("),
+              tag + " its own copy has a place and a name of its own");
     }
     // D16: a public library's `let` is readable from another assembly; without `access` it stays internal.
     LibConfig pub;
@@ -287,7 +304,7 @@ void c5FindLibraries() {
         cli::FileModuleResolver r(app, finder);
         LibConfig lib;
         lib.sourceRoot = app.string();
-        lib.externalModule = cli::externalModules(finder);
+        lib.externalModule = cli::externalModules(finder, true);
         lib.forbiddenIdentifiers = {{"*", "area"}};
         const std::string use = "import { side } from \"@x/circuits/geo/part\"\nfn f(): f64 => side(4.0)\n";
         const std::map<std::string, std::string> refs = {{"typescript", "from \"@x/circuits/geo/part\""}, {"python", "from circuits.geo.part import"},

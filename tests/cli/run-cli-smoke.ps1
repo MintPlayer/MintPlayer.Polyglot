@@ -1620,6 +1620,26 @@ try {
             Check ($rc -eq 0 -and $o -match '(?s)^\s*1\.5\s+4\.5\s*$') "P47 #129: Python runs the project with the installed library (exit $rc)"
         } else { Check $true "P47 #129: Python run skipped (python not installed)" }
 
+        # D14: the same library without its Python and TypeScript packages. The application generates the code itself, apart from
+        # its own files, and Python runs it with only the std package installed.
+        if ($m) {
+            $m.packages = [pscustomobject]@{ csharp = [pscustomobject]@{ package = "Circuits"; options = [pscustomobject]@{} } }
+            Set-Content -LiteralPath $manifest -Value ($m | ConvertTo-Json -Depth 8)
+        }
+        $r = Pg $a @("build")
+        if ($r.Rc -ne 0) { Write-Host $r.Out }
+        Check ($r.Rc -eq 0 -and (Get-Content -Raw -LiteralPath $ts) -match 'from "\./libraries/x/circuits/geo/part"' -and
+               (Test-Path (Join-Path $a "gen/typescript/libraries/x/circuits/geo/part.ts")) -and (Test-Path (Join-Path $a "gen/python/libraries/x/circuits/util.py"))) `
+            "P47 #129: an application generates a library that is not published for its language (exit $($r.Rc))"
+        if ($pyCmd) {
+            Rename-Item -LiteralPath (Join-Path $site "circuits/geo") -NewName "hidden" -ErrorAction SilentlyContinue
+            $old = $env:PYTHONPATH
+            Push-Location $a
+            try { $env:PYTHONPATH = $site; $o = & $pyCmd -X utf8 -m gen.python.main 2>&1 | Out-String; $rc = $LASTEXITCODE } finally { $env:PYTHONPATH = $old; Pop-Location }
+            if ($rc -ne 0) { Write-Host $o }
+            Check ($rc -eq 0 -and $o -match '(?s)^\s*1\.5\s+4\.5\s*$') "P47 #129: Python runs the application with its own copy of the library (exit $rc)"
+        }
+
         # Refusals: a folder that pack did not write, a module without a name in the library, a language that is not built
         $mine = Join-Path $l "mine"
         New-Item -ItemType Directory -Force $mine | Out-Null

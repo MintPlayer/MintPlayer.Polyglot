@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "library.hpp"
+#include "mintplayer/polyglot/backend.hpp"
 #include "mintplayer/polyglot/polyglot.hpp"
 
 namespace mintplayer::polyglot::cli {
@@ -250,10 +251,12 @@ private:
     std::vector<std::string> broken_;
 };
 
-// Tells the compiler which modules belong to an installed library (LibConfig::externalModule).
+// Tells the compiler which modules belong to an installed library (LibConfig::externalModule). An `application` generates a
+// library's modules itself for a language the library is not published for (P47 D14). A library may not: its users would
+// get that code twice, as two different types. Nor may a target whose modules link as one assembly (C#).
 inline std::function<std::optional<ExternalModule>(const std::string&, const std::string&)>
-externalModules(std::shared_ptr<LibraryFinder> libraries) {
-    return [libraries](const std::string& target, const std::string& origin) -> std::optional<ExternalModule> {
+externalModules(std::shared_ptr<LibraryFinder> libraries, bool application) {
+    return [libraries, application](const std::string& target, const std::string& origin) -> std::optional<ExternalModule> {
         const PolyglotLibrary* l = libraries->owner(origin);
         if (!l) return std::nullopt;
         ExternalModule x;
@@ -263,6 +266,9 @@ externalModules(std::shared_ptr<LibraryFinder> libraries) {
         if (const auto p = l->packages.find(target); p != l->packages.end()) {
             x.importRoot = p->second.package;
             x.options = p->second.options;
+        } else if (application) {
+            const BackendHandle h = findTarget(target);
+            x.generate = h.ok() && !h.backend()->linksWithoutImports();
         }
         return x;
     };

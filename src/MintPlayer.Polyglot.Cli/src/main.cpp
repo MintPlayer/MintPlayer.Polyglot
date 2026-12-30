@@ -909,7 +909,7 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg,
     cli::RecordingResolver resolver(fileResolver);
 
     LibConfig lib = parseLibList(libArg);
-    lib.externalModule = cli::externalModules(libraries);
+    lib.externalModule = cli::externalModules(libraries, pc.library.name.empty());
     lib.stdPackage = usesLibraries(pc, {absInput}) ? StdPackage::Use : StdPackage::None; // P47 D20
     lib.library = !pc.library.name.empty();
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
@@ -1173,7 +1173,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
     LibConfig lib = parseLibList(libArg);
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
     const auto libraries = librariesOf(pc, entryDir, o.libraryDirs); // P47 D11
-    lib.externalModule = cli::externalModules(libraries);
+    lib.externalModule = cli::externalModules(libraries, pc.library.name.empty());
     lib.stdPackage = usesLibraries(pc, inputs) ? StdPackage::Use : StdPackage::None; // P47 D20
     lib.library = !pc.library.name.empty();
     const auto noteLibraries = [&] { // the depfile: the .pg files of a library are in the closure, its manifest is not
@@ -1894,7 +1894,7 @@ int runCheck(const std::vector<std::string>& args) {
     cli::FileModuleResolver resolver(entryDir, libraries);
 
     LibConfig lib = parseLibList(libArg);
-    lib.externalModule = cli::externalModules(libraries);
+    lib.externalModule = cli::externalModules(libraries, pc.library.name.empty());
     lib.stdPackage = usesLibraries(pc, {input}) ? StdPackage::Use : StdPackage::None; // P47 D20
     lib.library = !pc.library.name.empty();
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
@@ -2071,7 +2071,7 @@ int runPack(const std::vector<std::string>& args) {
         if (imported.count(canon)) continue;
         compiled.insert(canon);
         LibConfig lib = parseLibList(pc.lib);
-        lib.externalModule = cli::externalModules(libraries);
+        lib.externalModule = cli::externalModules(libraries, false);
         lib.stdPackage = StdPackage::Use;
         lib.library = true;
         lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
@@ -2596,7 +2596,7 @@ struct LspServer {
         // P40 B1: the preview honours the same targetOptions a build would (it ignored `access` before).
         LibConfig lib = parseLibList(ctx.libStr);
         lib.forbiddenIdentifiers = ctx.forbidden;
-        lib.externalModule = cli::externalModules(ctx.libraries);
+        lib.externalModule = cli::externalModules(ctx.libraries, ctx.pc.library.name.empty());
         lib.stdPackage = usesLibraries(ctx.pc, {fs::path(uriToPath(uri))}) ? StdPackage::Use : StdPackage::None;
         lib.library = !ctx.pc.library.name.empty();
         lib.targetOptions = cli::targetOptionsFn(ctx.pc, {}, fs::path(uriToPath(uri)));
