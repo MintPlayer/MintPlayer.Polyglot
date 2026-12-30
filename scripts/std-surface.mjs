@@ -1,12 +1,15 @@
 // The public surface of the shared std package, per language (P47 D21, issue #129). Libraries built with different Polyglot versions
-// share one copy of the package at run time, so a release may add to it, and never remove or change what an earlier one had.
+// share one copy of the package at run time, so only a major release may remove or change what an earlier one had: a library
+// accepts every version below the next major one, and the package manager refuses the rest at install time.
 //
-// std-packages/surface/<target>.txt lists every declaration that generated code can refer to, one per line, with its file and class.
+// std-packages/surface/<target>.txt lists every public type and its members, one per line, with its file. The functions in the
+// package are helpers of those types: nobody else calls them, so they are not listed.
 // A changed signature is a removed line and a new one.
 //
 // Usage: node scripts/std-surface.mjs --cli <polyglot binary>            # regenerate the lists after a change to the std
 //        node scripts/std-surface.mjs --cli <polyglot binary> --verify   # CI: the lists match the compiler, and hold every line
-//                                                                        # of the last release's
+//                                                                        # of the last release's, unless the environment
+//                                                                        # has POLYGLOT_RELEASE=major
 // It sees names and signatures, not behaviour: that is the reviewer's part.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -21,7 +24,6 @@ const cli = resolve(process.argv[at + 1]);
 
 // A line of generated code -> its declaration, or null. `depth` is the indentation in steps of four.
 const signature = (s) => s.replace(/\s*(=>.*|\{.*|:\s*$|;\s*$)$/, "").trim();
-const isPublic = (name) => !/^_{1,2}pg(_|[A-Z])/.test(name) || /^_pg_[A-Za-z0-9]+__[A-Za-z]/.test(name); // `_pg_List__sortWith` is a std function; the rest is a file's own helper
 const languages = {
     csharp: {
         options: ["--target-option", "csharp.access=public"],
@@ -34,19 +36,17 @@ const languages = {
         options: [],
         type: (l) => /^export (?:abstract )?(?:class|enum|interface) (\w+)/.exec(l)?.[1],
         member: (l) => /^    (?!private |#|\/\/|\}|\{)[A-Za-z_].*[;{,]\s*$/.test(l),
-        top: (l) => { const m = /^export (?:async )?(?:function\*?|const|let|type) (\w+)/.exec(l); return m && isPublic(m[1]); },
         text: (l) => (/^export (type|enum)/.test(l) ? l.trim() : l.replace(/\s*[{;,]\s*$/, "").trim()), // a type in it may hold braces
     },
     python: {
         options: [],
         type: (l) => /^class (\w+)/.exec(l)?.[1],
         member: (l) => /^    (async )?def (?!_pg)/.test(l) || /^    [A-Za-z_]\w* = /.test(l),
-        top: (l) => { const m = /^(?:async )?def (\w+)/.exec(l); return m && isPublic(m[1]); },
         text: (l) => signature(l),
     },
     php: {
         options: [],
-        type: (l) => /^ {0,4}(?:abstract |final |readonly )*(?:class|enum|interface) (\w+)/.exec(l)?.[1],
+        type: (l) => /^ {0,4}(?:abstract |final |readonly )*(?:class|enum|interface) (?!Std\w+Module\b)(\w+)/.exec(l)?.[1], // not the class of helpers
         member: (l) => /^ {4,8}(abstract |final )*(public|const) /.test(l),
         text: (l) => signature(l),
     },
@@ -64,8 +64,7 @@ const surface = (target) => {
             let type = null;
             for (const l of readFileSync(join(dir, f), "utf8").split(/\r?\n/)) {
                 const name = lang.type(l);
-                if (name) { type = isPublic(name) ? name : null; if (type) lines.add(`${file}: ${lang.text(l)}`); }
-                else if (lang.top?.(l)) { type = null; lines.add(`${file}: ${lang.text(l)}`); }
+                if (name) { type = name; lines.add(`${file}: ${lang.text(l)}`); }
                 else if (type && lang.member(l)) lines.add(`${file}: ${type}: ${lang.text(l)}`);
                 else if (/^[^\s{})\]#/]/.test(l)) type = null; // another top-level statement: the type has ended
             }
@@ -99,7 +98,8 @@ for (const target of Object.keys(languages)) {
     const before = tag ? git("show", `${tag}:std-packages/surface/${target}.txt`) : null;
     if (before?.status === 0) {
         const gone = before.stdout.split(/\r?\n/).filter((l) => l && !now.includes(l));
-        if (gone.length) fail(`the std package lost what ${tag} has, so a library built with ${tag} would break; keep the old declaration beside the new one`, gone);
+        if (gone.length && process.env.POLYGLOT_RELEASE === "major") console.log(`[PASS] ${target}: a major release; it drops ${gone.length} declarations of ${tag}`);
+        else if (gone.length) fail(`the std package lost what ${tag} has, so a library built with ${tag} would break; keep the old declaration, or make it a major release (label release:major)`, gone);
         else console.log(`[PASS] ${target}: the std package still has everything of ${tag} (${now.length} declarations)`);
     } else console.log(`[PASS] ${target}: ${now.length} declarations; ${tag ?? "no release"} has no std package to compare with`);
 }

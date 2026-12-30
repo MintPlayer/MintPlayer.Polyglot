@@ -1606,7 +1606,8 @@ try {
         if ($r.Rc -ne 0) { Write-Host $r.Out }
         $ts = Join-Path $a "gen/typescript/main.ts"
         $stdFiles = @(Get-ChildItem (Join-Path $a "gen") -Recurse -File -Filter "__polyglot_std*" -ErrorAction SilentlyContinue)
-        Check ($r.Rc -eq 0 -and $stdFiles.Count -eq 0) "P47 #129: a project that uses a library generates no std files (exit $($r.Rc))"
+        $stdNames = ($stdFiles | ForEach-Object Name | Sort-Object) -join ","
+        Check ($r.Rc -eq 0 -and $stdNames -eq "__polyglot_std_io.py,__polyglot_std_io.ts") "P47 #129: a project that uses a library generates only the std functions it calls itself ($stdNames; exit $($r.Rc))"
         $again = @(Get-ChildItem (Join-Path $a "gen") -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -in "part", "util" })
         Check ($r.Rc -eq 0 -and (Get-Content -Raw -LiteralPath $ts) -match 'from "@x/circuits/geo/part"' -and $again.Count -eq 0) `
             "P47 #129: a project uses the installed library and generates none of it (exit $($r.Rc))"

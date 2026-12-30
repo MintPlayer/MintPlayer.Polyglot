@@ -166,7 +166,9 @@ jobs:
             run: |
               rc=0 # one red check must not hide the next
               node scripts/php-std.mjs --cli "$GITHUB_WORKSPACE/build/polyglot" --verify || rc=1
-              node scripts/std-surface.mjs --cli "$GITHUB_WORKSPACE/build/polyglot" --verify || rc=1 # D21, all four languages
+              # D21, all four languages. Only a major release may drop something. A push to master was judged on its pull request.
+              export POLYGLOT_RELEASE="${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release:major')) && 'major' || '' }}"
+              node scripts/std-surface.mjs --cli "$GITHUB_WORKSPACE/build/polyglot" --verify || rc=1
               node tests/pip-composer/run-pip-composer.mjs --cli "$GITHUB_WORKSPACE/build/polyglot" || rc=1
               exit $rc
 

@@ -39,7 +39,8 @@ namespace mintplayer::polyglot {
 std::set<std::string> preludeReach(const ir::Module& m, const std::set<std::string>* forcedReach = nullptr);
 // P43 D14(c): the same, from the declarations of the origins `inClosure` accepts only (one root's closure of a module
 // compileMany lowered for several roots) — what that root's own compile computes as its reach.
-std::set<std::string> preludeReachOf(const ir::Module& m, const std::function<bool(const std::string&)>& inClosure);
+std::set<std::string> preludeReachOf(const ir::Module& m, const std::function<bool(const std::string&)>& inClosure,
+                                     const std::set<std::string>* forcedReach = nullptr);
 
 // Erase every prelude declaration of `m` that is not reachable (as `preludeReach` computes it). Returns the
 // reached set.

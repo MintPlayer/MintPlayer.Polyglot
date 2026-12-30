@@ -3397,7 +3397,7 @@
                 { "or": [{ "not": { "eq": ["module.preludeGlobals.count", "0"] } }, { "not": { "eq": ["module.preludeFunctions.count", "0"] } }, { "not": { "eq": ["module.preludeExtensions.count", "0"] } }] },
                 {
                   "block": {
-                    "head": { "tmpl": [ { "call": "csAccess" }, "static partial class PolyglotStd" ] },
+                    "head": { "tmpl": [ { "case": { "when": [ [ { "eq": ["module.stdFunctionsInternal", "true"] }, "internal " ] ], "else": { "call": "csAccess" } } }, "static partial class PolyglotStd" ] },
                     "body": [
                       {
                         "mapDecl": "module.globals",

@@ -81,7 +81,7 @@ const python = (check) => (async () => {
     r = await run(py, ["run.py"], app, env);
     check(r.rc === 0 && r.out.trim() === "4.0 2.5 True 1", `the app runs with both libraries (prints '${r.out.trim().split("\n").pop()}')`, r.out);
     const files = readdirSync(join(app, "gen")).filter((f) => f.endsWith(".py")).sort().join();
-    check(files === "__init__.py,main.py", `the app generates no library module and no std file (${files})`);
+    check(files === "__init__.py,__polyglot_std_collections.py,main.py", `the app generates its own std functions and no library module (${files})`);
 })();
 
 const php = (check) => (async () => {
@@ -136,7 +136,7 @@ const php = (check) => (async () => {
     r = await run("php", ["run.php"], app);
     check(r.rc === 0 && r.out.trim() === "4 2.5 true 1", `the app runs with both libraries, loaded by Composer (prints '${r.out.trim().split("\n").pop()}')`, r.out + read(join(app, "gen/main.php")).slice(-1500));
     const files = readdirSync(join(app, "gen")).sort().join();
-    check(files === "main.php", `the app generates no library module and no std file (${files})`);
+    check(files === "__polyglot_std_collections.php,main.php", `the app generates its own std functions and no library module (${files})`);
 })();
 
 const std = await run(process.execPath, [join(repo, "scripts/pack-std.mjs"), "--cli", cli, "--version", "0.0.0-dev", "--out", join(work, "std")], work);

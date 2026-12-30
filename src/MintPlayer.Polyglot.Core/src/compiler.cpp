@@ -4,10 +4,12 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <tuple>
 #include <unordered_set>
 
@@ -4415,6 +4417,82 @@ static std::string moduleBasename(const std::string& canon) {
     return f;
 }
 
+// ---- P47 D19 (issue #129): the shared std package holds the std TYPES, and nothing else that anyone may use ----
+// Two libraries must agree on a type that passes between them (`Set`, `Option`); a function they can each have a copy of.
+// So everything but the types stays ours to change, and the package's public surface is as small as it can be.
+
+template <class M, class F> void forEachTypeList(M& m, F f) {
+    f(m.enums); f(m.unions); f(m.records); f(m.classes); f(m.interfaces);
+}
+// The std module (std.core included) that declares a still-prelude declaration; "" = none (a third-party `lib`).
+template <class D> std::string stdModuleOf(const D& d, const SourceMap& sources) {
+    if (!ir::isPreludeOrigin(d.originModule)) return {};
+    const std::string& file = sources.canon(d.pos.fileId);
+    return file == kCoreModuleName || isStdModuleName(file) ? file : std::string();
+}
+// The origin of a std module's types in a project that takes them from the package; the module's functions keep its name.
+constexpr const char* kStdTypesSuffix = "#types";
+
+// A project that uses the package: its std types get an origin of their own, which the host maps to the package. Returns
+// each such origin -> its std module. Where every file has its own core prelude, the core types stay in it.
+static std::map<std::string, std::string> moveStdTypesToPackage(ir::Module& m, const SourceMap& sources, bool corePerFile) {
+    std::map<std::string, std::string> moved;
+    forEachTypeList(m, [&](auto& decls) {
+        for (auto& d : decls) {
+            const std::string mod = stdModuleOf(d, sources);
+            if (mod.empty() || (corePerFile && mod == kCoreModuleName)) continue;
+            d.originModule = mod + kStdTypesSuffix;
+            moved.emplace(d.originModule, mod);
+        }
+    });
+    return moved;
+}
+
+// The package itself: every std type, and of the functions and values only what the types' own code reaches. Returns the
+// names it keeps.
+static std::set<std::string> keepStdTypesOnly(ir::Module& m, const SourceMap& sources) {
+    std::set<std::string> types;
+    forEachTypeList(m, [&](const auto& decls) {
+        for (const auto& d : decls) if (!stdModuleOf(d, sources).empty()) types.insert(d.name);
+    });
+    std::set<std::string> kept = preludeReach(m, &types);
+    kept.insert(types.begin(), types.end());
+    auto drop = [&](auto& decls, auto reached) {
+        decls.erase(std::remove_if(decls.begin(), decls.end(), [&](const auto& d) {
+            const std::string mod = stdModuleOf(d, sources);
+            return !mod.empty() && mod != kCoreModuleName && !reached(d);
+        }), decls.end());
+    };
+    const auto fn = [&](const ir::Function& d) {
+        return kept.count(d.name) != 0 || (!d.mangledName.empty() && kept.count(d.mangledName) != 0);
+    };
+    drop(m.functions, fn);
+    drop(m.extensions, fn);
+    drop(m.globals, [&](const ir::Global& d) { return kept.count(d.name) != 0; });
+    return kept;
+}
+
+// A std module and the std modules it imports, directly or not. A std file may name only their types: its text must not
+// depend on what the rest of the build uses (P43 D16, rule R1).
+static std::set<std::string> stdModuleClosure(const std::string& module) {
+    std::set<std::string> seen;
+    std::vector<std::string> todo{module};
+    while (!todo.empty()) {
+        const std::string m = todo.back();
+        todo.pop_back();
+        const char* source = stdModuleSource(m);
+        if (!seen.insert(m).second || !source) continue;
+        std::istringstream lines{std::string(source)};
+        for (std::string line; std::getline(lines, line);) {
+            if (line.rfind("import ", 0) != 0) continue;
+            const std::size_t from = line.find("\"std.");
+            const std::size_t to = from == std::string::npos ? from : line.find('"', from + 1);
+            if (to != std::string::npos) todo.push_back(line.substr(from + 1, to - from - 1));
+        }
+    }
+    return seen;
+}
+
 // P42 D21: on a per-file-prelude target, give every non-core std module's LOWERED declarations their module's
 // logical name as origin instead of the prelude sentinel, so the partitioned emit writes the module once as its
 // own shared file (`__polyglot_std_<module>`) and the files using it import it, instead of each file carrying a
@@ -4429,7 +4507,8 @@ static std::string moduleBasename(const std::string& canon) {
 // reads text files carries no `BinaryReader`. Reach is computed on the whole closure, so a module's existence
 // depends on what the root uses or imports, never its bytes.
 static std::set<std::string> moveStdModulesOutOfPrelude(ir::Module& m, const SourceMap& sources,
-                                                        const std::set<std::string>& imported) {
+                                                        const std::set<std::string>& imported,
+                                                        const std::function<bool(const std::string&)>& emitted) {
     auto moduleOf = [&](const auto& d) -> std::string {
         if (!ir::isPreludeOrigin(d.originModule)) return std::string();
         const std::string& file = sources.canon(d.pos.fileId);
@@ -4461,7 +4540,7 @@ static std::set<std::string> moveStdModulesOutOfPrelude(ir::Module& m, const Sou
             for (const auto& mod : mods)
                 if (filed.count(mod)) forced.insert(name);
         const std::size_t before = filed.size();
-        for (const auto& name : preludeReach(m, &forced))
+        for (const auto& name : preludeReachOf(m, emitted, &forced))
             if (auto it = owners.find(name); it != owners.end()) filed.insert(it->second.begin(), it->second.end());
         if (filed.size() == before) break;
     }
@@ -4972,7 +5051,7 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
         const std::string& path = sources.files[fid];
         const int keyFid = firstFid.emplace(path, fid).first->second;
         if (path.rfind("std.", 0) == 0) { // std (and std.core): the root namespace (D12)
-            info.nsOf[fid] = stdNs;
+            info.nsOf[fid] = rootNs; // its functions; its types are in stdNs, which differs with the shared package (P47 D19)
             if (path == kCoreModuleName || !backend.preludePerFile()) {
                 // kept in the prelude: one class (C#), or free helpers each file defines in its own namespace (PHP)
                 info.classOf[fid] = ml.preludeClass;
@@ -5053,14 +5132,14 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
     auto fold = [&](const std::string& s) { return ml.caseInsensitive ? foldAscii(s) : s; };
     auto add = [&](const std::string& keyed, int fid, SourcePos pos, const std::string& what) {
         if (keyed.empty()) return;
+        const bool stdType = !declkey::isKey(keyed) && fid > 0 && fid < static_cast<int>(sources.files.size()) &&
+                             sources.files[fid].rfind("std.", 0) == 0 && what != "the module class";
         if (declkey::isKey(keyed)) info.qualifiable.insert(keyed);
-        else if (fid > 0 && fid < static_cast<int>(sources.files.size()) &&
-                 sources.files[fid].rfind("std.", 0) == 0 && what != "the module class" &&
-                 std::find(info.stdTypes.begin(), info.stdTypes.end(), keyed) == info.stdTypes.end()) {
+        else if (stdType && std::find(info.stdTypes.begin(), info.stdTypes.end(), keyed) == info.stdTypes.end()) {
             info.stdTypes.push_back(keyed);
             info.stdTypeModule[keyed] = sources.files[fid];
         }
-        const std::string ns = fid == 0 ? stdNs : info.nsOfFile(fid); // 0: the std library class
+        const std::string ns = fid == 0 ? rootNs : stdType ? stdNs : info.nsOfFile(fid); // 0: the std library class
         nsShown[fold(ns)] = ns;
         const std::string name = declkey::strip(keyed);
         byNs[fold(ns)][fold(name)].push_back({name, fid, pos, what});
@@ -5681,7 +5760,8 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     const LayoutInfo layout =
         computeLayout(*target.backend(), unit, result.sources, entryFileId, many ? (*many)[0].path : entryPath,
                       lib.sourceRoot,
-                      moduleLayout.rootOption.empty() ? std::string() : optionsOf("").count(moduleLayout.rootOption)
+                      lib.stdPackage == StdPackage::Build ? target.backend()->stdPackage() // the package is all std
+                      : moduleLayout.rootOption.empty() ? std::string() : optionsOf("").count(moduleLayout.rootOption)
                                                                             ? optionsOf("").at(moduleLayout.rootOption)
                                                                             : std::string(),
                       lib.stdPackage != StdPackage::None ? target.backend()->stdPackage()
@@ -5712,9 +5792,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // an entry in another namespace cannot hold them (one file is one namespace), so they move to their own file.
     const bool entryOffRoot = layout.spec && !moduleLayout.preludeClass.empty() &&
                               layout.nsOfFile(entryFileId) != layout.rootNs;
-    // P47 D19: on a target that keeps the std in one prelude, the shared package holds that prelude, and no file here does.
-    const bool preludeInPackage = lib.stdPackage == StdPackage::Use && !target.backend()->preludePerFile();
-    const bool splitPrelude = !sharedOnly && !preludeInPackage && target.backend()->sharedPreludeFile() &&
+    const bool splitPrelude = !sharedOnly && target.backend()->sharedPreludeFile() &&
                               (lib.sharedPrelude || entryOffRoot);
 
     // P40 A2 backstop: an expression lowering had no rule for is a compiler bug — report it and write nothing,
@@ -5740,15 +5818,23 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     stampModuleClasses(whole, layout); // P43 D18
     // P42 D21: where every file carries its own prelude (manifest `preludePerFile`), each non-core std module with
     // emitted declarations becomes a shared file of its own; C# keeps them in the entry or the shared prelude.
-    const std::set<std::string> stdOrigins = target.backend()->preludePerFile() && !sharedOnly
-                                                 ? moveStdModulesOutOfPrelude(whole, result.sources, importedStd)
-                                                 : std::set<std::string>();
-    if (lib.stdPackage == StdPackage::Use) // P47 D19: each std module's file is in the package, like a library's module
-        for (const auto& canon : stdOrigins)
-            externals.emplace(canon, ExternalModule{"std", target.backend()->stdPackage(), stdPackageModule(canon), {}, {}});
+    // P47 D19: with the shared package, the std types come from it, like another library's module; the functions do not.
+    std::map<std::string, std::string> packagedTypes; // their origin -> their std module
+    std::set<std::string> packageKeeps;               // building the package: the names it holds
+    if (lib.stdPackage == StdPackage::Use)
+        packagedTypes = moveStdTypesToPackage(whole, result.sources, target.backend()->preludePerFile());
+    else if (lib.stdPackage == StdPackage::Build)
+        packageKeeps = keepStdTypesOnly(whole, result.sources);
+    for (const auto& [origin, mod] : packagedTypes)
+        externals.emplace(origin, ExternalModule{"std", target.backend()->stdPackage(), stdPackageModule(mod), {}, {}});
+    const std::set<std::string> stdOrigins =
+        target.backend()->preludePerFile() && !sharedOnly
+            ? moveStdModulesOutOfPrelude(whole, result.sources, importedStd,
+                                         [&](const std::string& o) { return !externals.count(o); })
+            : std::set<std::string>();
 
     // Empty user and std origins => a single-file program: take the exact historical path (byte-identical output).
-    if (userOrigins.empty() && stdOrigins.empty() && !splitPrelude && !preludeInPackage && !sharedOnly && !many) { // single-file
+    if (userOrigins.empty() && stdOrigins.empty() && !splitPrelude && packagedTypes.empty() && !sharedOnly && !many) { // single-file
         ir::Module& module = whole;
         pruneUnreachablePrelude(module); // P40 §0: only the prelude this program reaches
         deriveAttrImports(module);       // P41 D5: the import lines the kept declarations use
@@ -5756,6 +5842,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         if (layout.spec) { // P43 D18
             module.moduleNamespace = layout.nsOfFile(entryFileId);
             module.moduleClass = layout.classOfFile(entryFileId);
+            module.stdFunctionsInternal = lib.stdPackage != StdPackage::None;
             const std::set<std::string> closure = moduleEdges.closureOf("");
             module.stdTypeImports = layout.stdTypeImportsFor(module.moduleNamespace, &closure);
         }
@@ -5796,6 +5883,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         }
         baseByCanon[canon] = base;
     }
+    for (const auto& [origin, mod] : packagedTypes) baseByCanon[origin] = stdPackageModule(mod); // P47 D19: no file here
     for (const auto& canon : userOrigins) {
         std::string base = moduleBasename(canon);
         if (foldBasename(base) == kPreludeBasename) {
@@ -5930,6 +6018,8 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     std::map<std::string, int> fileIdByOrigin;
     for (std::size_t f = 1; f < result.sources.files.size(); ++f)
         fileIdByOrigin.emplace(result.sources.files[f], static_cast<int>(f));
+    for (const auto& [origin, mod] : packagedTypes)
+        if (auto it = fileIdByOrigin.find(mod); it != fileIdByOrigin.end()) fileIdByOrigin.emplace(origin, it->second);
     auto fileIdOfOrigin = [&](const std::string& origin) {
         auto it = fileIdByOrigin.find(origin);
         return it == fileIdByOrigin.end() ? 0 : it->second;
@@ -5978,15 +6068,18 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         m.options = optionsOf(importOrigin); // the prelude file (importOrigin = its basename) takes the entry's
         if (layout.spec) { // P43 D18: the prelude file is in the root namespace, holding no module's class
             const int fid = importOrigin.empty() ? entryFileId : fileIdOfOrigin(importOrigin);
-            m.moduleNamespace = fid ? layout.nsOfFile(fid) : layout.stdNs;
-            m.stdNamespace = preludeInPackage && m.moduleNamespace != layout.stdNs ? layout.stdNs : std::string();
+            m.moduleNamespace = fid ? layout.nsOfFile(fid) : layout.rootNs;
+            m.stdNamespace = !packagedTypes.empty() && m.moduleNamespace != layout.stdNs ? layout.stdNs : std::string();
+            m.stdFunctionsInternal = lib.stdPackage != StdPackage::None;
             m.moduleClass = fid ? layout.classOfFile(fid) : std::string();
             // P43 D16 (slice 14): a module's file names the std types of its own downward closure (a std file and the
             // prelude file are in the root namespace, which names none)
             const bool userFile = importOrigin.empty() || moduleEdges.edges.count(importOrigin) ||
                                   (fid && !ir::isStdOrigin(importOrigin) && importOrigin != kPreludeBasename);
-            const std::set<std::string> closure = userFile ? moduleEdges.closureOf(importOrigin) : std::set<std::string>();
-            m.stdTypeImports = layout.stdTypeImportsFor(m.moduleNamespace, userFile ? &closure : nullptr);
+            const bool stdFile = ir::isStdOrigin(importOrigin); // P47 D19: it names the package's types
+            const std::set<std::string> closure = userFile  ? moduleEdges.closureOf(importOrigin)
+                                                  : stdFile ? stdModuleClosure(importOrigin) : std::set<std::string>();
+            m.stdTypeImports = layout.stdTypeImportsFor(m.moduleNamespace, userFile || stdFile ? &closure : nullptr);
             m.moduleIsStd = ir::isStdOrigin(importOrigin);
         }
         m.originInfo = lib.originInfo;      // P38: off => byte-identical
@@ -6030,22 +6123,13 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         std::set<std::string> keep{fileOrigin};
         // The prelude folds into the entry inline UNLESS it's hoisted to its own file (splitPrelude); non-C#
         // targets inline it into every file (preludeEverywhere), each file being its own module scope.
-        if ((fileOrigin.empty() && !splitPrelude && !preludeInPackage) || preludeEverywhere) keep.insert(kPreludeOrigin);
+        if ((fileOrigin.empty() && !splitPrelude) || preludeEverywhere) keep.insert(kPreludeOrigin);
         return emitKeep(keep, fileOrigin);
     };
 
     if (sharedOnly) { // P40 §0 phase 2: the shared prelude alone, pruned to the union across roots
         std::set<std::string> unionReach(sharedOnly->names.begin(), sharedOnly->names.end());
-        if (lib.stdPackage == StdPackage::Build) { // P47 D19: the package holds every std declaration
-            const auto all = [&](const auto& decls) {
-                for (const auto& d : decls) if (ir::isPreludeOrigin(d.originModule)) unionReach.insert(d.name);
-            };
-            all(whole.enums); all(whole.unions); all(whole.records); all(whole.classes); all(whole.interfaces);
-            all(whole.globals); all(whole.functions); all(whole.extensions);
-            for (const auto* fns : {&whole.functions, &whole.extensions})
-                for (const auto& f : *fns)
-                    if (ir::isPreludeOrigin(f.originModule) && !f.mangledName.empty()) unionReach.insert(f.mangledName);
-        }
+        unionReach.insert(packageKeeps.begin(), packageKeeps.end()); // P47 D19: building the package
         result.code = emitKeep({kPreludeOrigin}, kPreludeBasename, &unionReach);
         result.origins = lastOrigins;
         result.diagnostics = diags.items(); // warnings reach the host on success too (P40 A1)
@@ -6054,7 +6138,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     }
 
     if (many) { // P43 D14(c): per root, the results its own compile gives — every module file emitted once
-        if (!splitPrelude && !preludeEverywhere && !preludeInPackage) return result; // each root's own file would hold the prelude
+        if (!splitPrelude && !preludeEverywhere) return result; // each root's own file would hold the prelude
         std::vector<EmitResult> out(many->size());
         std::set<std::string> done; // modules emitted (or the host found produced) for an earlier root of this call
         for (const auto& r : *many) done.insert(r.path); // a root is emitted as a root, never as another's module
@@ -6137,7 +6221,6 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // on the root that wrote it) plus the per-file core prelude its declarations reach. A linked module gets its
     // file even when this root reaches none of it: another root, or host code, may load it.
     for (const auto& canon : stdOrigins) {
-        if (externals.count(canon)) continue; // P47 D19: in the shared package
         std::string code = emitFile(canon);
         ModuleFile sf{baseByCanon[canon], std::move(code), canon, lastOrigins};
         sf.stdModule = true;

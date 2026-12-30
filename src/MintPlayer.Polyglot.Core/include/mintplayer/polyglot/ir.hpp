@@ -901,6 +901,8 @@ struct Module {
     // P47 D19: the shared std package's namespace, for a file that takes its std types from there (C#: `using global::…;`);
     // "" = the std types are in the project's own namespace.
     std::string stdNamespace;
+    // P47 D19: a library's std functions, and the shared package's helpers, are nobody else's to call.
+    bool stdFunctionsInternal = false;
     // P43 D18: this file is a std module's own file (`std.io`), whose class two separately built projects may both
     // emit into one namespace — so a target guards its declaration like it guards the prelude's functions.
     bool moduleIsStd = false;

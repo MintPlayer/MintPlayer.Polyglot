@@ -9,7 +9,7 @@
 
   <ItemGroup>
     <PackageReference Include="MintPlayer.Polyglot.MSBuild" Version="$(PolyglotSdkVersion)" PrivateAssets="all" IsImplicitlyDefined="true" />
-    <PackageReference Include="MintPlayer.Polyglot.Std" Version="$(PolyglotSdkVersion)" IsImplicitlyDefined="true"
+    <PackageReference Include="MintPlayer.Polyglot.Std" Version="[$(PolyglotSdkVersion), $([MSBuild]::Add($(PolyglotSdkVersion.Split('.')[0]), 1)).0.0)" IsImplicitlyDefined="true"
                       Condition="'$(IsPolyglotLibrary)' == 'true'" />
   </ItemGroup>
 

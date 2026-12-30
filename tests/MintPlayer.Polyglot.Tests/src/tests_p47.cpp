@@ -405,52 +405,56 @@ void d1StdPackage() {
     for (const char* t : {"csharp", "typescript", "python", "php"}) {
         const std::string name = t, tag = "P47 D19: on " + name;
         EmitResult r = compile(src, findTarget(t), nullptr, config(StdPackage::Use), "/app/geo/part.pg");
-        bool own = false;
-        for (const auto& m : r.modules) own = own || m.stdModule || m.sharedPrelude;
-        check(r.ok && !own, tag + " no std file is generated (" + firstErr(r) + ")");
+        std::string own; // the std functions that this project generates for itself
+        for (const auto& m : r.modules) if (m.stdModule || m.sharedPrelude) own += m.code;
+        check(r.ok && !has(own + r.code, "class Set") && !has(own + r.code, "record Option"), tag + " no std type is generated (" + firstErr(r) + ")");
         if (name == "csharp")
             check(has(r.code, "namespace App.Geo;\nusing global::MintPlayer.Polyglot.Std;") && has(r.code, "Option<double> load()") &&
-                      !has(r.code, "record Option") && !has(r.code, "class PolyglotStd"), tag + " the std types come from the package's namespace");
+                      !has(own, "public static partial class PolyglotStd"), tag + " the std types come from the package's namespace, and the functions are internal");
         else if (name == "typescript")
-            check(has(r.code, "from \"@mintplayer/polyglot-std/collections\"") && has(r.code, "from \"@mintplayer/polyglot-std/io\""), tag + " the imports name the package");
+            check(has(r.code, "import { Set } from \"@mintplayer/polyglot-std/collections\"") && has(r.code, "import { print } from \"./__polyglot_std_io\"") && has(own, "function print"),
+                  tag + " the types are the package's, the functions the project's");
         else if (name == "python")
-            check(has(r.code, "from mintplayer_polyglot_std.collections import") && has(r.code, "from mintplayer_polyglot_std.io import"), tag + " the imports name the package");
+            check(has(r.code, "from mintplayer_polyglot_std.collections import Set") && has(r.code, "__polyglot_std_io import print") && has(own, "def print"),
+                  tag + " the types are the package's, the functions the project's");
         else
-            check(has(r.code, "use MintPlayer\\Polyglot\\Std\\Set;") && has(r.code, "\\MintPlayer\\Polyglot\\Std\\StdIoModule::print_(") &&
-                      !has(r.code, "__polyglot_std"), tag + " the names are the package's, and Composer loads its files");
+            check(has(r.code, "use MintPlayer\\Polyglot\\Std\\Set;") && has(r.code, "\\App\\StdIoModule::print_(") && has(own, "class StdIoModule"),
+                  tag + " the types are the package's, the functions the project's");
         EmitResult plain = compile(src, findTarget(t), nullptr, config(StdPackage::None), "/app/geo/part.pg");
         std::string all = plain.code;
         for (const auto& m : plain.modules) all += m.code;
         check(plain.ok && !has(all, "polyglot-std") && !has(all, "polyglot_std.") && !has(all, "Polyglot.Std;") && !has(all, "Polyglot\\Std"),
               tag + " a project without a library does not refer to the package");
 
-        // The package: complete, and with the names that the code above refers to.
+        // A std file's text does not depend on what else the build uses (R1), also where it names the package's types.
+        const std::string pages = "import { codePage } from \"std.encoding.codepages\"\nfn f(): bool => codePage(1252) != null\n";
+        EmitResult one = compile(pages, findTarget(t), nullptr, config(StdPackage::Use), "/app/geo/part.pg");
+        EmitResult two = compile("import { Fixed } from \"std.money\"\nimport { Set } from \"std.collections\"\n" + pages, findTarget(t), nullptr, config(StdPackage::Use), "/app/geo/part.pg");
+        bool same = one.ok && two.ok;
+        std::string why = firstErr(one) + firstErr(two);
+        if (name != "csharp")
+            for (const auto& m : one.modules)
+                for (const auto& n : two.modules)
+                    if (m.stdModule && n.basename == m.basename && n.code != m.code) { same = false; why += m.basename + " "; }
+        check(same, tag + " a std file has the same text in every build (" + why + ")");
+
+        // The package: the types, and of the functions only what the types call.
         EmitResult p = compileStdPackage(findTarget(t), config(StdPackage::None));
         std::map<std::string, std::string> files;
-        for (const auto& m : p.modules) files[m.basename] = m.code;
+        std::string code;
+        for (const auto& m : p.modules) { files[m.basename] = m.code; code += m.code; }
         check(p.ok && !files.empty(), tag + " the package compiles (" + firstErr(p) + ")");
-        if (name == "csharp") {
-            const std::string& code = files["PolyglotStd"];
-            check(files.size() == 1 && has(code, "namespace MintPlayer.Polyglot.Std;") && has(code, "public abstract record Option<T>") &&
-                      has(code, "public class Set<T>") && has(code, "public static partial class PolyglotStd"), tag + " the package is one public file");
-            // Every std function shares one class there. Its members must have the names a build with one std module gives them.
-            std::string missing;
-            std::size_t compared = 0;
-            for (const auto& mod : Compiler::stdModules()) {
-                PreludeReach reach;
-                reach.names = {"Option"}; // not empty; `Build` adds everything the module brings
-                reach.stdModules = {mod};
-                std::istringstream lines(compileSharedPrelude(findTarget(t), reach, config(StdPackage::Build)).code);
-                for (std::string line; std::getline(lines, line);)
-                    if (line.rfind("    public static ", 0) == 0) {
-                        ++compared;
-                        if (!has(code, line)) missing += "\n    " + mod + ": " + line;
-                    }
-            }
-            check(missing.empty() && compared > 50, tag + " the package has every member under the name one module alone gives it (" +
-                                                        std::to_string(compared) + " compared)" + missing);
-        } else {
-            check(files.count("collections") && files.count("io") && files.count("math"), tag + " the package has a file per std module");
+        std::string missing;
+        for (const char* type : {"Set", "Queue", "Fixed", "Rounding", "Encoding", "BinaryReader", "BinaryWriter", "MetaMember", "MetaGroup"})
+            if (!has(code, std::string("class ") + type) && !has(code, std::string("enum ") + type) && !has(code, std::string("Rounding = "))) missing += std::string(" ") + type;
+        check(missing.empty(), tag + " the package has every std type; missing:" + missing);
+        check(has(code, "sortWith") && !has(code, "mapNotNull") && !has(code, "readText") && !has(code, "codePage(") && !has(code, "cp1252"),
+              tag + " the package has the functions its types call, and no others");
+        if (name == "csharp")
+            check(files.size() == 1 && has(files["PolyglotStd"], "namespace MintPlayer.Polyglot.Std;") && has(code, "public abstract record Option<T>") &&
+                      has(code, "public class Set<T>") && has(code, "internal static partial class PolyglotStd"), tag + " the package is one file with public types and internal helpers");
+        else {
+            check(files.count("collections") && files.count("money") && !files.count("io") && !files.count("math"), tag + " the package has a file per std module that declares a type");
             if (name == "php") check(has(files["collections"], "namespace MintPlayer\\Polyglot\\Std;"), tag + " the package has its own namespace");
         }
     }

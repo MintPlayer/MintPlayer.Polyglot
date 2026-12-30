@@ -97,10 +97,10 @@ A **Polyglot library** is one set of `.pg` files, published as one package per e
 
 | D | Decision |
 |---|---|
-| D19 | **The std types that a target emits as its own type come from one package** on each registry: `Option`, `Set`, `Queue`, `Fixed`, `Encoding`, the binary reader and writer, and the `Meta` types. `List`, `Map`, `Bytes` and other native types need nothing. |
+| D19 | **The std types that a target emits as its own type come from one package** on each registry: `Option`, `Set`, `Queue`, `Fixed`, `Encoding`, the binary reader and writer, and the `Meta` types. `List`, `Map`, `Bytes` and other native types need nothing. **Only the types** (2026-12-30): two libraries must agree on a type that passes between them, and can each have their own copy of a function. So a library generates the std functions it calls, as every project does, and the package's helpers are internal |
 | D20 | **Only libraries, and projects that use one, reference it.** Any other project gets exactly the output it gets today, without a new dependency. |
 | D28 | **The PHP std package is this repository** (maintainer, 2026-12-30). Packagist reads a package only from the root of a git repository and takes the versions from its tags. So the root has a `composer.json`, which loads the generated and committed files in `std-packages/php/src`; CI checks that they match the compiler. Rejected: a second repository, and no libraries on PHP. The price: PHP users download the whole repository, about 3 MB. `export-ignore` would make it smaller, but it also empties GitHub's own source downloads |
-| D21 | **The std package stays compatible across versions.** Two libraries built with different Polyglot versions share one copy at run time. A CI check compares its public surface with the previous release. This is an **exception to the rule of clean breaks** that holds elsewhere. |
+| D21 | **The std package breaks only in a major version** (maintainer, 2026-12-30: a public API that can never shrink is dangerous). Libraries built with different Polyglot versions share one copy at run time, so each accepts the versions below the next major one, and npm, pip, Composer and NuGet refuse the rest at install time. A CI check compares the public types with the last release and refuses a removal, unless the pull request has the label `release:major` |
 
 ### The SDK
 

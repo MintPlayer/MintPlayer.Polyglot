@@ -102,7 +102,7 @@ const app = project("app", null, {
 r = run(process.execPath, ["run.mjs"], app);
 check(r.rc === 0 && r.out.trim() === "4 2.5 true 1", `the app runs with both libraries (prints '${r.out.trim().split("\n")[0]}')`, r.out);
 const generated = existsSync(join(app, "src")) ? readdirSync(join(app, "src")).map((f) => basename(f)) : [];
-check(generated.join() === "main.ts", `the app generates no library module and no std file (${generated.join(", ")})`);
+check(generated.sort().join() === "__polyglot_std_collections.ts,main.ts", `the app generates its own std functions and no library module (${generated.join(", ")})`);
 const main = existsSync(join(app, "src/main.ts")) ? readFileSync(join(app, "src/main.ts"), "utf8") : "";
 check(main.includes('from "@pggate/acme/part"') && main.includes('from "@mintplayer/polyglot-std/collections"'), "the app imports the installed packages", main);
 finish();
