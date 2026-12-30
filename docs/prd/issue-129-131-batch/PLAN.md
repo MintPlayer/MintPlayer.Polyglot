@@ -26,6 +26,7 @@ This plan goes with [PRD.md](./PRD.md). Evidence is in [ANALYSIS.md](./ANALYSIS.
 | S12 | Can PyPI and Packagist publish from this repository? | ⏳ Read their current rules. **If Packagist cannot take a subfolder,** use a read-only split repository → PRD question 1 |
 | S13 | Do pip and Composer packages keep a `polyglot/` folder? | pip: ✅ yes, `site-packages/<package>/polyglot/`, with `package-data`. Composer: ⏳ → D6 |
 | S14 | Can the checker skip errors in bodies and still infer return types? | ⏳ Read sema. **If not,** `polyglot pack` writes the inferred types into the packed sources → D8 |
+| S15 | Can generated C# take its std types from one assembly? | ✅ Yes, with `using global::MintPlayer.Polyglot.Std;` after the file's `namespace` line. Two libraries and an app share one `Option` and `Set`, and the app's own class `Set` in another module does not interfere (`spikes/shared_std_csharp.ps1`) → D19 |
 
 **Reproduce** (`spikes/`):
 ```
@@ -107,4 +108,21 @@ Push, read CI, and the maintainer queues. The first release of the std package f
 | Slice C3, the import rule | built 2026-12-30: `moduleresolver.hpp`; `root`, `--root` and `PolyglotRoot` are gone. The unit tests that use an in-memory resolver keep names like `"lib"`: the rule is the CLI's, and in the Core a specifier is whatever the host's resolver accepts |
 | Slice C5, finding libraries | built 2026-12-30: `librarysearch.hpp`, `libraries` in `pgconfig.json`, `--library`. A library's own `lib` modules are visible in its modules only (S6), and `forbiddenIdentifiers` skips library modules. MSBuild does not pass `--library` yet (E1) |
 | Slice C7, `polyglot pack` | built 2026-12-30: `writeLibrary` and `runPack`. The CLI tests pack a library, install it as a pip package and run a project with it on Python. Open: an application that generates a language the library did not publish (D14), the check of npm's `exports` (D15), and a C# library whose `access` is not `public`, which nobody can use (E1) |
+| Slice D1, the std package | designed, see below; no code yet |
 | The rest | ⏳ not started |
+
+## Design of D1, the std package
+
+What each target generates today decides how much there is to do:
+
+| Target | Today | With the std package |
+|---|---|---|
+| TS, Python | Every std module has its own file, `__polyglot_std_<module>`. `Option` is plain data | The import names the package instead of the file, as for a library's module (C4). The file is not generated |
+| PHP | The same, in the project's root namespace, with `use` lines | The `use` lines and the calls name the package's namespace. Composer loads the file |
+| C# | The std types are in the project's root namespace, found without a `using` | One `using` after the `namespace` line (S15). No prelude file |
+
+1. **The name of the package is manifest data,** one key per target. The Core compares no target names.
+2. **When a project uses it (D20):** it has a `library` block, or one of its files imports a library. This is decided for the whole project,
+   not per compile: otherwise two files of one project would get different `Option` types (rule R1).
+3. **The package is generated from the std sources** by the CLI, with every std module complete, not only what one program reaches.
+4. **Helpers stay in each file.** Text such as `__PgRt` on C# is private to the file that uses it, so it never crosses a package border.
