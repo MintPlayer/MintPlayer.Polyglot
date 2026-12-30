@@ -70,6 +70,7 @@
     "nullLit": "null",
     "localScoping": "lexical",
     "namespaceGranularity": "file",
+    "stdPackage": "@mintplayer/polyglot-std",
     "relativeImports": { "style": "esm" },
     "identifiers": {
       "reserved": [

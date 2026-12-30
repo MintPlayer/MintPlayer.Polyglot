@@ -176,6 +176,7 @@
                    "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is",
                    "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"]
     },
+    "stdPackage": "mintplayer_polyglot_std",
     "packageMarker": "__init__",
     "unboundImports": ["union", "unionCase"],
     "nativeCoalesceAssign": false,

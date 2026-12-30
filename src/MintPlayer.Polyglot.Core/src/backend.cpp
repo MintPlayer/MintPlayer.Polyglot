@@ -102,6 +102,7 @@ public:
     const ModuleLayout& moduleLayout() const override { return spec_.moduleLayout; }
     const RelativeImports& relativeImports() const override { return spec_.relativeImports; }
     std::string packageMarker() const override { return spec_.packageMarker; }
+    std::string stdPackage() const override { return spec_.stdPackage; }
     bool expressionOnlyLambdas() const override { return spec_.expressionOnlyLambdas; }
     bool nativeCompoundAssign() const override { return spec_.nativeCompoundAssign; }
     bool lateOperandReads() const override { return !spec_.operandSnapshot.empty(); }

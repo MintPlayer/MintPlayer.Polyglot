@@ -108,7 +108,7 @@ Push, read CI, and the maintainer queues. The first release of the std package f
 | Slice C3, the import rule | built 2026-12-30: `moduleresolver.hpp`; `root`, `--root` and `PolyglotRoot` are gone. The unit tests that use an in-memory resolver keep names like `"lib"`: the rule is the CLI's, and in the Core a specifier is whatever the host's resolver accepts |
 | Slice C5, finding libraries | built 2026-12-30: `librarysearch.hpp`, `libraries` in `pgconfig.json`, `--library`. A library's own `lib` modules are visible in its modules only (S6), and `forbiddenIdentifiers` skips library modules. MSBuild does not pass `--library` yet (E1) |
 | Slice C7, `polyglot pack` | built 2026-12-30: `writeLibrary` and `runPack`. The CLI tests pack a library, install it as a pip package and run a project with it on Python. Open: an application that generates a language the library did not publish (D14), the check of npm's `exports` (D15), and a C# library whose `access` is not `public`, which nobody can use (E1) |
-| Slice D1, the std package | designed, see below; no code yet |
+| Slice D1, the std package | built 2026-12-30: `stdPackage` in the four manifests, `LibConfig::stdPackage`, and `polyglot std-package`, which writes the package. The CLI tests run a project with it on Python. Open: a C# project without a `namespace` option gets its `using` at the top level, where .NET's implicit `System.Collections.Generic.Queue` clashes with the std `Queue`; and a build of two C# libraries in CI, which comes with E1 |
 | The rest | ⏳ not started |
 
 ## Design of D1, the std package

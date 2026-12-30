@@ -195,8 +195,15 @@ struct ExternalModule {
 // to a std module (`"io"` -> `std.io`) and is imported whole-module, but is AMBIENT and lowest-priority — a
 // lib-provided declaration loses silently to any user declaration or explicit import of the same name.
 // Sourced by the CLI (a `--lib` flag now, `pgconfig.json` "lib" later); the Core just receives the names.
+// P47 D19/D20 (issue #129): the std types a target emits as its own (Option, Set, …) come from one shared package in a
+// library and in a project that uses one, so that a value can go from one library to another. `Use`: the output refers to
+// that package and holds no std file. `Build`: the output is that package (compileStdPackage). The host decides once per
+// project: two files of one project must agree on what `Option` is.
+enum class StdPackage { None, Use, Build };
+
 struct LibConfig {
     std::vector<std::string> libs;
+    StdPackage stdPackage = StdPackage::None;
     // P47: says that a module (its canonical path) belongs to another library. Asked once per user module and target.
     // Unset, or no value = a module of this project.
     std::function<std::optional<ExternalModule>(const std::string& target, const std::string& origin)> externalModule;
@@ -273,6 +280,10 @@ EmitResult checkForTargets(const std::string& source, const std::vector<BackendH
 // file, pruned to exactly what some root reaches. `ok` with an EMPTY `code` means no root reaches any prelude
 // declaration — the host then writes no prelude file (and removes a stale one).
 EmitResult compileSharedPrelude(const BackendHandle& target, const PreludeReach& unionReach, const LibConfig& lib = {});
+
+// P47 D19: the sources of the shared std package for one target: every std module, complete. Each file is a ModuleFile
+// whose `basename` is its path in the package.
+EmitResult compileStdPackage(const BackendHandle& target, const LibConfig& lib = {});
 
 // P43 D14(c) (issue #86, slice 14) — several link roots of ONE project compiled together: one link, one check, one
 // lowering, and every module file emitted once (each module's text depends only on the module and what it imports,

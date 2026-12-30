@@ -203,6 +203,9 @@ struct BackendSpec {
     NamespaceGranularity namespaceGranularity = NamespaceGranularity::Closure; // P43 D15
     ModuleLayout moduleLayout;                                                  // P43 D18
     RelativeImports relativeImports;                                            // P43 D13
+    // P47 D19 (issue #129): where the shared std package is on this target: what an import of it starts with, or its
+    // namespace on a target with a `moduleLayout`. "" = there is none, so the target cannot build a library.
+    std::string stdPackage;
     // P43 D13: the stem of the file that makes a folder a package (Python `__init__`, the extension is the target's);
     // "" = none. The host writes one, carrying the header, in every output folder from the shared directory down,
     // and a module with that stem is refused.

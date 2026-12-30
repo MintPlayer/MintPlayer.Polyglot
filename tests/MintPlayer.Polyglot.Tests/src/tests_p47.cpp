@@ -351,9 +351,82 @@ void c5FindLibraries() {
     fs::remove_all(base, ec);
 }
 
+// #129 (D19, D20): a library takes its std types from one shared package; every other project keeps its output.
+void d1StdPackage() {
+    const std::string src =
+        "import \"std.collections\"\nclass Part {\n  open fn load(): Option<f64> => Some(1.5)\n}\n"
+        "fn names(): Set<string> {\n  let s = Set<string>()\n  s.add(\"r1\")\n  print(\"x\")\n  return s\n}\n";
+    auto config = [](StdPackage mode) {
+        LibConfig lib;
+        lib.libs = {"io"};
+        lib.stdPackage = mode;
+        lib.sourceRoot = "/app";
+        lib.targetOptions = [](const std::string& t, const std::string&) -> std::map<std::string, std::string> {
+            if (t == "csharp") return {{"namespace", "App"}, {"access", "public"}};
+            if (t == "php") return {{"namespace", "App"}};
+            return {};
+        };
+        return lib;
+    };
+    for (const char* t : {"csharp", "typescript", "python", "php"}) {
+        const std::string name = t, tag = "P47 D19: on " + name;
+        EmitResult r = compile(src, findTarget(t), nullptr, config(StdPackage::Use), "/app/geo/part.pg");
+        bool own = false;
+        for (const auto& m : r.modules) own = own || m.stdModule || m.sharedPrelude;
+        check(r.ok && !own, tag + " no std file is generated (" + firstErr(r) + ")");
+        if (name == "csharp")
+            check(has(r.code, "namespace App.Geo;\nusing global::MintPlayer.Polyglot.Std;") && has(r.code, "Option<double> load()") &&
+                      !has(r.code, "record Option") && !has(r.code, "class PolyglotStd"), tag + " the std types come from the package's namespace");
+        else if (name == "typescript")
+            check(has(r.code, "from \"@mintplayer/polyglot-std/collections\"") && has(r.code, "from \"@mintplayer/polyglot-std/io\""), tag + " the imports name the package");
+        else if (name == "python")
+            check(has(r.code, "from mintplayer_polyglot_std.collections import") && has(r.code, "from mintplayer_polyglot_std.io import"), tag + " the imports name the package");
+        else
+            check(has(r.code, "use MintPlayer\\Polyglot\\Std\\Set;") && has(r.code, "\\MintPlayer\\Polyglot\\Std\\StdIoModule::print_(") &&
+                      !has(r.code, "__polyglot_std"), tag + " the names are the package's, and Composer loads its files");
+        EmitResult plain = compile(src, findTarget(t), nullptr, config(StdPackage::None), "/app/geo/part.pg");
+        std::string all = plain.code;
+        for (const auto& m : plain.modules) all += m.code;
+        check(plain.ok && !has(all, "polyglot-std") && !has(all, "polyglot_std.") && !has(all, "Polyglot.Std;") && !has(all, "Polyglot\\Std"),
+              tag + " a project without a library does not refer to the package");
+
+        // The package: complete, and with the names that the code above refers to.
+        EmitResult p = compileStdPackage(findTarget(t), config(StdPackage::None));
+        std::map<std::string, std::string> files;
+        for (const auto& m : p.modules) files[m.basename] = m.code;
+        check(p.ok && !files.empty(), tag + " the package compiles (" + firstErr(p) + ")");
+        if (name == "csharp") {
+            const std::string& code = files["PolyglotStd"];
+            check(files.size() == 1 && has(code, "namespace MintPlayer.Polyglot.Std;") && has(code, "public abstract record Option<T>") &&
+                      has(code, "public class Set<T>") && has(code, "public static partial class PolyglotStd"), tag + " the package is one public file");
+            // Every std function shares one class there. Its members must have the names a build with one std module gives them.
+            std::string missing;
+            std::size_t compared = 0;
+            for (const auto& mod : Compiler::stdModules()) {
+                PreludeReach reach;
+                reach.names = {"Option"}; // not empty; `Build` adds everything the module brings
+                reach.stdModules = {mod};
+                std::istringstream lines(compileSharedPrelude(findTarget(t), reach, config(StdPackage::Build)).code);
+                for (std::string line; std::getline(lines, line);)
+                    if (line.rfind("    public static ", 0) == 0) {
+                        ++compared;
+                        if (!has(code, line)) missing += "\n    " + mod + ": " + line;
+                    }
+            }
+            check(missing.empty() && compared > 50, tag + " the package has every member under the name one module alone gives it (" +
+                                                        std::to_string(compared) + " compared)" + missing);
+        } else {
+            check(files.count("collections") && files.count("io") && files.count("math"), tag + " the package has a file per std module");
+            if (name == "php") check(has(files["collections"], "namespace MintPlayer\\Polyglot\\Std;"), tag + " the package has its own namespace");
+        }
+    }
+}
+
 } // namespace
 
 void run_p47() {
+    std::cout << "\n[P47 #129 the shared std package]\n";
+    d1StdPackage();
     std::cout << "\n[P47 #129 finding libraries]\n";
     c5FindLibraries();
     std::cout << "\n[P47 #129 the import rule]\n";

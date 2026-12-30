@@ -150,6 +150,7 @@
     "linksWithoutImports": true,
     "localScoping": "noShadow",
     "namespaceGranularity": "directory",
+    "stdPackage": "MintPlayer.Polyglot.Std",
     "moduleLayout": {
       "classSuffix": "Module",
       "separator": ".",
@@ -3178,6 +3179,16 @@
               [
                 { "not": { "eq": ["module.namespace", ""] } },
                 { "line": { "tmpl": ["namespace ", { "get": "module.namespace" }, ";"] } }
+              ]
+            ]
+          }
+        },
+        {
+          "case": {
+            "when": [
+              [
+                { "not": { "eq": ["module.stdNamespace", ""] } },
+                { "line": { "tmpl": ["using global::", { "get": "module.stdNamespace" }, ";"] } }
               ]
             ]
           }

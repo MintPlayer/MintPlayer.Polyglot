@@ -448,6 +448,33 @@ std::shared_ptr<cli::LibraryFinder> librariesOf(const PgConfig& pc, const fs::pa
     return std::make_shared<cli::LibraryFinder>(pc.found ? pc.dir : cli::absoluteDir(entryDir), std::move(flags));
 }
 
+std::vector<fs::path> projectSources(const fs::path& dir, const std::function<bool(const std::string&)>& wanted);
+
+// P47 D20: whether a project takes its std types from the shared std package: it is a library, or one of its files imports
+// one. Asked of the whole project, never of one compile, so every output of the project agrees on what `Option` is. Only
+// a file with text that looks like such an import is parsed.
+bool usesLibraries(const PgConfig& pc, std::vector<fs::path> inputs) {
+    if (!pc.library.name.empty()) return true;
+    if (pc.found)
+        for (auto& f : projectSources(pc.dir, [](const std::string&) { return true; })) inputs.push_back(std::move(f));
+    for (const auto& f : inputs) {
+        std::string text;
+        if (!readFile(f, text)) continue;
+        bool candidate = false;
+        for (const std::string lead : {"from", "import"})
+            for (std::size_t at = 0; !candidate && (at = text.find(lead, at)) != std::string::npos;) {
+                at = text.find_first_not_of(" \t\r\n", at + lead.size());
+                if (at == std::string::npos) break;
+                candidate = text[at] == '"' && at + 1 < text.size() && text[at + 1] != '.' && text.compare(at + 1, 4, "std.") != 0;
+            }
+        std::string library, module;
+        if (candidate)
+            for (const auto& spec : importSpecifiers(text))
+                if (cli::splitLibraryImport(spec, library, module)) return true;
+    }
+    return false;
+}
+
 // Build the LibConfig the compiler sees for one (closure, target): on a `crossDirImports` target
 // with include rules in play, it carries the output-dir router so emitted import specifiers span
 // directories correctly (P30 slice 8); under origin info it carries the canonical output directory of
@@ -882,6 +909,7 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg,
 
     LibConfig lib = parseLibList(libArg);
     lib.externalModule = cli::externalModules(libraries);
+    lib.stdPackage = usesLibraries(pc, {absInput}) ? StdPackage::Use : StdPackage::None; // P47 D20
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
     // P38/issue #69: watch mode builds its own LibConfig, so an option threaded only through buildGroup
     // would silently not apply here. (P40 B1: target options ride on libForTarget, so they apply here too.)
@@ -1143,6 +1171,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
     const auto libraries = librariesOf(pc, entryDir, o.libraryDirs); // P47 D11
     lib.externalModule = cli::externalModules(libraries);
+    lib.stdPackage = usesLibraries(pc, inputs) ? StdPackage::Use : StdPackage::None; // P47 D20
     const auto noteLibraries = [&] { // the depfile: the .pg files of a library are in the closure, its manifest is not
         for (const auto& [name, l] : libraries->loaded())
             run.deps.insert(cli::utf8((l.dir / cli::kLibraryManifest).make_preferred()));
@@ -1862,6 +1891,7 @@ int runCheck(const std::vector<std::string>& args) {
 
     LibConfig lib = parseLibList(libArg);
     lib.externalModule = cli::externalModules(libraries);
+    lib.stdPackage = usesLibraries(pc, {input}) ? StdPackage::Use : StdPackage::None; // P47 D20
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
     lib.targetOptions = cli::targetOptionsFn(pc, {}, fs::absolute(input)); // P40 B1: same refusals as build
     lib.sourceRoot = sourceRootOf(pc);                                     // P43 D18: as build
@@ -1982,6 +2012,7 @@ int runPack(const std::vector<std::string>& args) {
         compiled.insert(canon);
         LibConfig lib = parseLibList(pc.lib);
         lib.externalModule = cli::externalModules(libraries);
+        lib.stdPackage = StdPackage::Use;
         lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
         lib.targetOptions = cli::targetOptionsFn(pc, {}, canon);
         lib.sourceRoot = root.string();
@@ -2002,6 +2033,42 @@ int runPack(const std::vector<std::string>& args) {
     if (!cli::writeLibrary(out, files, std::move(l), err)) return refuse(1, err);
     std::cout << "polyglot: packed library '" << pc.library.name << "' " << version << " (" << files.size() << " module"
               << (files.size() == 1 ? "" : "s") << ") into " << out.string() << "\n";
+    return 0;
+}
+
+// `polyglot std-package --target <t> --out <dir> [--target-option <t>.<name>=<value>]…` (P47 D19): writes the sources of the
+// shared std package. Used by the release and by tests; a project never needs it.
+int runStdPackage(const std::vector<std::string>& args) {
+    std::string target;
+    fs::path out;
+    cli::TargetOptionsByTarget options;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        std::string err;
+        if (a == "--target" && i + 1 < args.size()) target = args[++i];
+        else if (a == "--out" && i + 1 < args.size()) out = cli::absoluteDir(args[++i]);
+        else if (a == "--target-option" && i + 1 < args.size()) {
+            if (!cli::parseTargetOptionFlag(args[++i], options, err)) { std::cerr << "polyglot: " << err << "\n"; return 64; }
+        } else { std::cerr << "polyglot: std-package: unknown option '" << a << "'\n"; return 64; }
+    }
+    const BackendHandle h = findTarget(target);
+    if (!h.ok() || out.empty()) { std::cerr << "polyglot: std-package needs --target <a known target> and --out <dir>\n"; return 64; }
+    LibConfig lib;
+    lib.targetOptions = [options](const std::string& t, const std::string&) {
+        const auto o = options.find(t);
+        return o == options.end() ? std::map<std::string, std::string>() : o->second;
+    };
+    const EmitResult r = compileStdPackage(h, lib);
+    reportDiagnostics("std", r);
+    if (!r.ok) return 1;
+    std::map<std::string, std::string> files;
+    for (const auto& m : r.modules) files[m.basename] = m.code;
+    if (const std::string marker = h.backend()->packageMarker(); !marker.empty()) files[marker] = cli::packageMarkerText(*h.backend());
+    for (const auto& [name, code] : files) {
+        const fs::path file = out / (name + h.backend()->fileExtension());
+        if (!writeFile(file, code)) { std::cerr << "polyglot: cannot write '" << file.string() << "'\n"; return 1; }
+    }
+    std::cout << "polyglot: wrote the std package for " << target << " (" << files.size() << " files) into " << out.string() << "\n";
     return 0;
 }
 
@@ -2469,6 +2536,7 @@ struct LspServer {
         LibConfig lib = parseLibList(ctx.libStr);
         lib.forbiddenIdentifiers = ctx.forbidden;
         lib.externalModule = cli::externalModules(ctx.libraries);
+        lib.stdPackage = usesLibraries(ctx.pc, {fs::path(uriToPath(uri))}) ? StdPackage::Use : StdPackage::None;
         lib.targetOptions = cli::targetOptionsFn(ctx.pc, {}, fs::path(uriToPath(uri)));
         lib.sourceRoot = sourceRootOf(ctx.pc); // P43 D18: as build
         EmitResult r = compile(text_[uri], tgt, &resolver, lib,
@@ -3057,6 +3125,9 @@ static int run(const std::vector<std::string>& args, const char* argv0) {
     }
     if (args[0] == "check") {
         return runCheck(args);
+    }
+    if (args[0] == "std-package") {
+        return runStdPackage(args);
     }
     if (args[0] == "pack") {
         return runPack(args);

@@ -1832,6 +1832,7 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
             if (k < m_.stdTypeImports.size()) return m_.stdTypeImports[k];
         }
     }
+    if (path == "module.stdNamespace")     return m_.stdNamespace; // P47 D19
     if (path == "module.isStd")            return m_.moduleIsStd ? "true" : "false"; // P43 D18
     if (path == "module.namespace")        return m_.moduleNamespace; // P43 D18 ("" = the global namespace)
     if (path == "module.class")            return m_.moduleClass;     // P43 D18: a declaration key

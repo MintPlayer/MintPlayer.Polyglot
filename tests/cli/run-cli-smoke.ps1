@@ -1597,9 +1597,14 @@ try {
         $r = Pg $l $pack
         Check ($r.Rc -eq 0 -and $before -and (Get-Content -Raw -LiteralPath $manifest) -eq $before) "P47 #129: packing again gives the same folder (exit $($r.Rc))"
 
+        $r = Pg $a @("std-package", "--target", "python", "--out", (Join-Path $site "mintplayer_polyglot_std"))
+        Check ($r.Rc -eq 0) "P47 #129: the std package is written (exit $($r.Rc))"
+        if ($r.Rc -ne 0) { Write-Host $r.Out }
         $r = Pg $a @("build")
         if ($r.Rc -ne 0) { Write-Host $r.Out }
         $ts = Join-Path $a "gen/typescript/main.ts"
+        $stdFiles = @(Get-ChildItem (Join-Path $a "gen") -Recurse -File -Filter "__polyglot_std*" -ErrorAction SilentlyContinue)
+        Check ($r.Rc -eq 0 -and $stdFiles.Count -eq 0) "P47 #129: a project that uses a library generates no std files (exit $($r.Rc))"
         $again = @(Get-ChildItem (Join-Path $a "gen") -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -in "part", "util" })
         Check ($r.Rc -eq 0 -and (Get-Content -Raw -LiteralPath $ts) -match 'from "@x/circuits/geo/part"' -and $again.Count -eq 0) `
             "P47 #129: a project uses the installed library and generates none of it (exit $($r.Rc))"
