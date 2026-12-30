@@ -137,7 +137,7 @@ A **Polyglot library** is one set of `.pg` files, published as one package per e
 ## 7. Question for the maintainer
 
 1. **Accounts.** Answered 2026-12-30: PyPI from the maintainer's personal account, moved to the MintPlayer organisation once PyPI approves it. Packagist
-   reads this repository (D28); the maintainer submits it there after the first release.
+   reads this repository (D28); `release.yml` submits it at the first release and updates it at every later one, with an API token.
 
 ## 8. Settled in the question round (2026-12-30)
 

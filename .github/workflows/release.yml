@@ -479,6 +479,41 @@ jobs:
           packages-dir: pypi-dist
           skip-existing: true
 
+  packagist:
+    # P47 D28 (issue #129): the PHP std package is this repository, so there is nothing to upload: Packagist reads the tag. This
+    # submits the package at the first release and tells Packagist about the new tag at every later one. Packagist has no
+    # trusted publishing. Submitting needs the account's MAIN API token; once the package exists, the SAFE one is enough, so
+    # the secret can be replaced after the first release.
+    needs: version
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      PACKAGE: mintplayer/polyglot-std
+      BODY: '{"repository":"https://github.com/MintPlayer/MintPlayer.Polyglot"}'
+      PACKAGIST_USERNAME: ${{ vars.PACKAGIST_USERNAME }}
+      PACKAGIST_TOKEN: ${{ secrets.PACKAGIST_TOKEN }}
+    steps:
+      - name: Submit or update the package on Packagist
+        run: |
+          set -euo pipefail
+          if [ -z "$PACKAGIST_USERNAME" ] || [ -z "$PACKAGIST_TOKEN" ]; then
+            echo "::error::the variable PACKAGIST_USERNAME or the secret PACKAGIST_TOKEN is not set, so $PACKAGE is not published"; exit 1
+          fi
+          call() { # <endpoint>: prints the answer; fails unless Packagist reports success
+            local code
+            code=$(curl -sS --retry 3 -o answer.json -w '%{http_code}' -X POST "https://packagist.org/api/$1" \
+              -H 'Content-Type: application/json' -H "Authorization: Bearer $PACKAGIST_USERNAME:$PACKAGIST_TOKEN" -d "$BODY")
+            echo "$1: HTTP $code $(head -c 600 answer.json)"
+            [ "$(jq -r '.status? // empty' answer.json 2>/dev/null)" = success ]
+          }
+          exists=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "https://packagist.org/packages/$PACKAGE.json")
+          case "$exists" in
+            200) ;;
+            404) call create-package || { echo "::error::Packagist did not accept $PACKAGE; the first release needs the main API token, not the safe one"; exit 1; } ;;
+            *) echo "::error::Packagist answered HTTP $exists for $PACKAGE"; exit 1 ;;
+          esac
+          call update-package || { echo "::error::Packagist did not update $PACKAGE to ${{ needs.version.outputs.tag }}"; exit 1; }
+
   plugins:
     # The npm target plugins ship at the SAME version as the CLI that bundles them (lockstep, PRD §4.16) —
     # so `polyglot install <target>` resolves a plugin byte-equal to the one inside the CLI release archive.
