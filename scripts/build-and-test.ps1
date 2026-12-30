@@ -149,5 +149,13 @@ Write-Host "`n==> npm gate (the CLI, the std package and two libraries through n
 & node (Join-Path $repo "tests\npm\run-npm.mjs") --cli (Join-Path $repo "x64\$Configuration\MintPlayer.Polyglot.Cli.exe")
 if ($LASTEXITCODE -ne 0) { Write-Host "`nNPM GATE FAILED."; exit 1 }
 
+Write-Host "`n==> pip and Composer gate (the std package and two libraries)"
+if (Get-Command composer -ErrorAction SilentlyContinue) {
+    & node (Join-Path $repo "tests\pip-composer\run-pip-composer.mjs") --cli (Join-Path $repo "x64\$Configuration\MintPlayer.Polyglot.Cli.exe")
+    if ($LASTEXITCODE -ne 0) { Write-Host "`nPIP/COMPOSER GATE FAILED."; exit 1 }
+} else {
+    Write-Host "   (skipped: composer not found on PATH; CI runs it)"
+}
+
 Write-Host "`nAll green: the full tier (build + unit tests + all gates + conformance)."
 exit 0
