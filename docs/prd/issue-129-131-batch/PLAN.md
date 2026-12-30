@@ -18,7 +18,7 @@ This plan goes with [PRD.md](./PRD.md). Evidence is in [ANALYSIS.md](./ANALYSIS.
 | S4 | What leaks besides extern classes? | ✅ Bound extensions and uncalled `expect` functions, on TS and Python → D1 |
 | S5 | Does a class from a separate npm package keep its identity? | ✅ `extends`, `instanceof` and `match` work, from the package root and from a subpath. A second copy of `Set` is a different class → D15, D19 |
 | S6 | Does a library check without its own config? | ✅ No: its ambient `lib` modules are missing → D6 |
-| S7 | Does D1 change an existing golden? | ⏳ The first CI run. **If one changes for another reason than a removed leak,** look at that kind first |
+| S7 | Does D1 change an existing golden? | ✅ No: every existing golden passed unchanged in the first CI run → D1 |
 | S8 | What does the circuit engine use across its modules? | ✅ `List`, `Map`, its own extern arrays, classes and three constants. No emitted std type → D16 |
 | S9 | Does an extern class with ordinary methods still work when its name is left out of the import? | ✅ Yes: the helper of a method with a body is imported on its own (`_pg_Numbers__twice`) → D1 |
 | S10 | Can an SDK on `Microsoft.NET.Sdk` carry the `.pg` folder to consumers? | ✅ Through project and package references, also indirect ones, with a hand-written `.cs` in the library → D11, D22 |
@@ -98,8 +98,8 @@ Push, read CI, and the maintainer queues. The first release of the std package f
 |---|---|
 | Investigation (3 agents), PRD v1 | ✅ 2026-12-30 |
 | Question round, PRD v2 | ✅ 2026-12-30 |
-| S1–S6, S8–S10 | ✅ 2026-12-30 |
+| S1–S10 | ✅ 2026-12-30 |
 | The import form (D25–D27) | ✅ 2026-12-30 |
 | PRD §7, the accounts | ⏳ |
-| Slices A1 and B1 | built 2026-12-30; CI verifies them |
+| Slices A1 and B1 | ✅ built 2026-12-30; their tests pass in CI |
 | Slices C1–F1 | ⏳ not started |
