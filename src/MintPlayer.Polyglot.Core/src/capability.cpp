@@ -575,7 +575,7 @@ void checkReservedNames(const CompilationUnit& unit, const Backend& backend,
                         const std::vector<std::pair<std::string, std::string>>& forbidden,
                         DiagnosticBag& diags,
                         const std::vector<std::pair<std::string, std::string>>* optionReserved,
-                        const std::set<int>* skipFiles) {
+                        const std::set<int>* skipFiles, const std::set<int>* generatedFiles) {
     NameCollector nc;
     nc.run(unit);
     if (skipFiles && !skipFiles->empty()) {
@@ -613,7 +613,7 @@ void checkReservedNames(const CompilationUnit& unit, const Backend& backend,
                     diags.error(pos, "identifier '" + name + "' shadows a runtime global of target '" +
                                          backend.name() + "'; rename it or drop that target");
         for (const auto& [tgt, fname] : forbidden)
-            if ((tgt == "*" || tgt == backend.name()) && fname == name)
+            if ((tgt == "*" || tgt == backend.name()) && fname == name && !(generatedFiles && generatedFiles->count(pos.fileId)))
                 diags.error(pos, "identifier '" + name + "' is forbidden by pgconfig for target '" +
                                      backend.name() + "'");
         if (optionReserved)

@@ -42,6 +42,7 @@ void checkReservedNames(const CompilationUnit& unit, const Backend& backend,
                         const std::vector<std::pair<std::string, std::string>>& forbidden,
                         DiagnosticBag& diags,
                         const std::vector<std::pair<std::string, std::string>>* optionReserved = nullptr,
-                        const std::set<int>* skipFiles = nullptr); // source file ids of other libraries' modules (P47)
+                        const std::set<int>* skipFiles = nullptr, // source file ids
+                        const std::set<int>* generatedFiles = nullptr); // a library's, generated here: `forbidden` is not for them of other libraries' modules (P47)
 
 } // namespace mintplayer::polyglot

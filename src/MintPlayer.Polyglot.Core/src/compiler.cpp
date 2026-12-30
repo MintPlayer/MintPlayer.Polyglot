@@ -5841,7 +5841,10 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     std::set<int> libraryFiles; // P47: a library's names were accepted when it was packed, under its own config
     for (std::size_t i = 1; i < result.sources.files.size(); ++i)
         if (externals.count(result.sources.files[i])) libraryFiles.insert(static_cast<int>(i));
-    checkReservedNames(unit, *target.backend(), lib.forbiddenIdentifiers, diags, &optionReserved, &libraryFiles);
+    std::set<int> generatedFiles; // P47 D14: the target's own names count for these, this project's `forbiddenIdentifiers` do not
+    for (std::size_t i = 1; i < result.sources.files.size(); ++i)
+        if (generated.count(result.sources.files[i])) generatedFiles.insert(static_cast<int>(i));
+    checkReservedNames(unit, *target.backend(), lib.forbiddenIdentifiers, diags, &optionReserved, &libraryFiles, &generatedFiles);
     if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
 
     // §4.5 / issue #14: for a multi-file PROJECT build, a target may hoist the shared prelude
