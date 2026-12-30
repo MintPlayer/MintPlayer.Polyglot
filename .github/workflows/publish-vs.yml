@@ -4,16 +4,15 @@ name: Publish Visual Studio extension
 # VsixPublisher. Needs a Windows runner: the VSIX build is VSSDK MSBuild (windows-latest carries
 # VS 2026 since June 2026). Uses the same org marketplace PAT as the VS Code extension
 # (PUBLISH_SNIPPETS - an Azure DevOps PAT with Marketplace publish scope for the `mintplayer`
-# publisher). VsixPublisher has no skip-duplicate: republishing an already-published version fails
-# loudly, which is the version-bump reminder.
+# publisher). release.yml dispatches it with the release's tag, whose version the extension gets, as for
+# the VS Code extension. VsixPublisher has no skip-duplicate: publishing the same version again fails.
 
 on:
-  push:
-    branches: [master]
-    paths:
-      - 'editors/vs/**'
-      - '.github/workflows/publish-vs.yml'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish, e.g. v0.13.0'
+        required: true
 
 jobs:
   publish:
@@ -21,18 +20,47 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
 
-      - name: Locate VS 2026 tooling (MSBuild + VsixPublisher)
+      - name: Stamp the extension version from the release tag
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ($env:TAG -notmatch '^v(\d+\.\d+\.\d+)$') { Write-Error "'$env:TAG' is not a release tag such as v0.13.0"; exit 1 }
+          $ver = $Matches[1]
+          $file = (Resolve-Path 'editors/vs/source.extension.vsixmanifest').Path
+          $xml = [xml]::new(); $xml.PreserveWhitespace = $true; $xml.Load($file)
+          $xml.PackageManifest.Metadata.Identity.SetAttribute('Version', $ver)
+          $xml.Save($file)
+          Write-Host "extension version stamped to $ver"
+
+      - name: Locate VS 2026 MSBuild
         id: vs
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $msbuild = & $vswhere -latest -prerelease -version '[18.0,)' -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
           if (-not $msbuild) { Write-Error "No VS 2026 MSBuild on this runner."; exit 1 }
-          $publisher = & $vswhere -latest -prerelease -version '[18.0,)' -find 'VSSDK\VisualStudioIntegration\Tools\Bin\VsixPublisher.exe' | Select-Object -First 1
-          if (-not $publisher) { Write-Error "VsixPublisher.exe not found on this runner (VSSDK component missing)."; exit 1 }
           "msbuild=$msbuild" >> $env:GITHUB_OUTPUT
-          "publisher=$publisher" >> $env:GITHUB_OUTPUT
+
+      # Not the runner's own VsixPublisher: version 18.13 there refuses every upload with "VS30063: You are not authorized",
+      # also with a valid token (December 2026). Before raising this version, check that the new one publishes.
+      - name: Get VsixPublisher 18.12
+        id: publisher
+        shell: pwsh
+        env:
+          VERSION: 18.12.1606
+          SHA256: e0e10656ae1c838d82e1ed68b71c880fb7b9f314698607e581e355a0772eaa6e
+        run: |
+          $zip = "$env:RUNNER_TEMP/vssdk.zip"; $dir = "$env:RUNNER_TEMP/vssdk"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.vssdk.buildtools/$env:VERSION/microsoft.vssdk.buildtools.$env:VERSION.nupkg" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:SHA256) { Write-Error 'the downloaded package is not the expected one'; exit 1 }
+          Expand-Archive $zip $dir
+          $exe = "$dir/tools/vssdk/bin/VsixPublisher.exe"
+          if (-not (Test-Path $exe)) { Write-Error 'the package has no VsixPublisher.exe'; exit 1 }
+          "path=$exe" >> $env:GITHUB_OUTPUT
 
       - name: Build the VSIX (Release)
         shell: pwsh
@@ -44,7 +72,7 @@ jobs:
       - name: Publish to the Visual Studio Marketplace
         shell: pwsh
         run: |
-          & "${{ steps.vs.outputs.publisher }}" publish `
+          & "${{ steps.publisher.outputs.path }}" publish `
             -payload "editors/vs/bin/Release/MintPlayer.Polyglot.VisualStudio.vsix" `
             -publishManifest "editors/vs/publishManifest.json" `
             -personalAccessToken "${{ secrets.PUBLISH_SNIPPETS }}"

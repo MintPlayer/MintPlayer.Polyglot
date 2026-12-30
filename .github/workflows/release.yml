@@ -322,7 +322,9 @@ jobs:
       - name: Dispatch the extension publish (Workflow C)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run publish-vscode.yml --repo "${{ github.repository }}" -f tag="${{ needs.version.outputs.tag }}"
+        run: |
+          gh workflow run publish-vscode.yml --repo "${{ github.repository }}" -f tag="${{ needs.version.outputs.tag }}"
+          gh workflow run publish-vs.yml --repo "${{ github.repository }}" -f tag="${{ needs.version.outputs.tag }}"
 
   nuget:
     needs: [version, build-windows, build-linux, build-macos]
@@ -433,14 +435,25 @@ jobs:
           done
           exit $fail
 
+      # Not the shared publish-npm-packages action: it searches the folder recursively, and each platform package holds the
+      # package.json of the four plugins, which it took for packages of their own.
       - name: Publish to GitHub Packages
-        uses: MintPlayer/github-actions/publish-npm-packages@b08fbddf0b285a8633ac138b89d79ceb8cc8c888
-        with:
-          folder: npm-out
-          registries: |
-            [
-              { "url": "https://npm.pkg.github.com", "token": "${{ github.token }}" }
-            ]
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/github-packages.npmrc
+        run: |
+          echo '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' > "$NPM_CONFIG_USERCONFIG"
+          fail=0
+          for d in npm-out/polyglot-*/ npm-out/polyglot/; do
+            name=$(node -p "require('./$d/package.json').name")
+            ver=$(node -p "require('./$d/package.json').version")
+            if npm view "$name@$ver" version --registry=https://npm.pkg.github.com >/dev/null 2>&1; then
+              echo "skip: $name@$ver already on GitHub Packages"
+              continue
+            fi
+            (cd "$d" && npm publish --registry=https://npm.pkg.github.com) || { echo "::error::npm publish to GitHub Packages failed for $name@$ver"; fail=1; }
+          done
+          exit $fail
 
   pypi:
     # P47 (issue #129): the std types that Python libraries share, at the CLI's version. Trusted publishing: the project on
