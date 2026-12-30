@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -50,6 +51,7 @@
 
 #include "coverage_cmd.hpp"
 #include "exe_path.hpp"
+#include "moduleresolver.hpp"
 #include "outputsink.hpp"
 #include "pgconfig.hpp"
 #include "pluginresolve.hpp"
@@ -78,13 +80,15 @@ void printUsage() {
         << "Usage:\n"
         << "  polyglot --version\n"
         << "  polyglot --list-std\n"
-        << "  polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>] [--root <dir>]\n"
-        << "                            [--lib <a,b>] [--target-option <target>.<name>=<value>]\n"
+        << "  polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>]\n"
+        << "                            [--lib <a,b>] [--library <dir>]... [--target-option <target>.<name>=<value>]\n"
         << "                            [--origin-info] [--check] [--watch] [--timings]\n"
         << "                            [--record <file>] [--depfile <file>]\n"
         << "                            [--outputs-list <file>] [--adopt] [--build-owned <dir>]\n"
         << "  polyglot fmt <input.pg>\n"
-        << "  polyglot check <input.pg> [--json] [--root <dir>] [--lib <a,b>] [--watch]\n"
+        << "  polyglot check <input.pg> [--json] [--lib <a,b>] [--library <dir>]... [--watch]\n"
+        << "  polyglot pack --version <version> [--out <dir>] [--library <dir>]... [--package <target>=<name>]\n"
+        << "                [--target-option <target>.<name>=<value>]\n"
         << "  polyglot lsp\n"
         << "  polyglot install <plugin-dir | npm-package> [--update]\n"
         << "  polyglot coverage remap <report> --target <name> --out <path>\n"
@@ -289,44 +293,6 @@ int refuseInvalidConfig(const PgConfig& pc, bool dryRun = false, const cli::Targ
     return optErrors.empty() ? rc : 64;
 }
 
-// Resolves a cross-`.pg` import to a file. A bare specifier ("a.b.c") is a logical module name resolved
-// under the workspace root (a.b.c -> <root>/a/b/c.pg); a "./x"/"../x" specifier is resolved relative to
-// the importing file. (std.* never reaches here — the Core serves it from its embedded registry first.)
-class FileModuleResolver : public ModuleResolver {
-public:
-    FileModuleResolver(fs::path root, fs::path entryDir)
-        : root_(std::move(root)), entryDir_(std::move(entryDir)) {}
-
-    std::optional<std::string> locate(const std::string& spec, const std::string& importer) override {
-        const fs::path file = candidate(spec, importer);
-        std::error_code ec;
-        if (!fs::is_regular_file(file, ec)) return std::nullopt;
-        const fs::path canon = fs::weakly_canonical(file, ec);
-        return (ec ? file : canon).string();
-    }
-    std::optional<std::string> read(const std::string& canonicalPath) override {
-        std::string src;
-        if (!readFile(fs::path(canonicalPath), src)) return std::nullopt;
-        return src;
-    }
-
-    // The file this resolver WOULD load for a specifier — exposed so watch mode can also poll the paths
-    // of unresolved imports (creating the missing file then triggers the rebuild users expect).
-    fs::path candidate(const std::string& spec, const std::string& importer) const {
-        if (spec.rfind("./", 0) == 0 || spec.rfind("../", 0) == 0) {
-            fs::path base = importer.empty() ? entryDir_ : fs::path(importer).parent_path();
-            return (base / (spec + ".pg")).lexically_normal();
-        }
-        std::string rel = spec;
-        for (char& c : rel) if (c == '.') c = '/';
-        return (root_ / (rel + ".pg")).lexically_normal();
-    }
-
-private:
-    fs::path root_;
-    fs::path entryDir_;
-};
-
 // P38/issue #69: resolve a diagnostic's own file. Before compile() carried a SourceMap every position was
 // fileId 0, so an error inside an IMPORTED module was printed under the entry file's name with the
 // module's line number — a wrong file:line:col pointing at innocent source. fileId 0 (unknown/synthetic)
@@ -475,6 +441,39 @@ std::string sinkPut(cli::OutputSink& sink, const fs::path& out, const std::strin
         case cli::OutputSink::Put::Failed: return "cannot write '" + out.string() + "'";
         default: return {};
     }
+}
+
+// P47 D11 (issue #129): the installed Polyglot libraries of one project. `flags`: the --library folders.
+std::shared_ptr<cli::LibraryFinder> librariesOf(const PgConfig& pc, const fs::path& entryDir, std::vector<fs::path> flags = {}) {
+    flags.insert(flags.end(), pc.libraries.begin(), pc.libraries.end());
+    return std::make_shared<cli::LibraryFinder>(pc.found ? pc.dir : cli::absoluteDir(entryDir), std::move(flags));
+}
+
+std::vector<fs::path> projectSources(const fs::path& dir, const std::function<bool(const std::string&)>& wanted);
+
+// P47 D20: whether a project takes its std types from the shared std package: it is a library, or one of its files imports
+// one. Asked of the whole project, never of one compile, so every output of the project agrees on what `Option` is. Only
+// a file with text that looks like such an import is parsed.
+bool usesLibraries(const PgConfig& pc, std::vector<fs::path> inputs) {
+    if (!pc.library.name.empty()) return true;
+    if (pc.found)
+        for (auto& f : projectSources(pc.dir, [](const std::string&) { return true; })) inputs.push_back(std::move(f));
+    for (const auto& f : inputs) {
+        std::string text;
+        if (!readFile(f, text)) continue;
+        bool candidate = false;
+        for (const std::string lead : {"from", "import"})
+            for (std::size_t at = 0; !candidate && (at = text.find(lead, at)) != std::string::npos;) {
+                at = text.find_first_not_of(" \t\r\n", at + lead.size());
+                if (at == std::string::npos) break;
+                candidate = text[at] == '"' && at + 1 < text.size() && text[at + 1] != '.' && text.compare(at + 1, 4, "std.") != 0;
+            }
+        std::string library, module;
+        if (candidate)
+            for (const auto& spec : importSpecifiers(text))
+                if (cli::splitLibraryImport(spec, library, module)) return true;
+    }
+    return false;
 }
 
 // Build the LibConfig the compiler sees for one (closure, target): on a `crossDirImports` target
@@ -847,10 +846,11 @@ struct WatchCycle {
     std::vector<fs::path> watched;
 };
 
-WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg, const fs::path& rootArg,
+WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg,
                           const std::string& targetArg, const std::string& libArgIn, bool checkOnly,
                           bool flagRouted, bool originInfo, const std::vector<std::string>& only,
-                          const cli::TargetOptionsByTarget& optionFlags, bool adopt, bool outDirGiven) {
+                          const cli::TargetOptionsByTarget& optionFlags, bool adopt, bool outDirGiven,
+                          const std::vector<fs::path>& libraryDirs) {
     WatchCycle c;
     const fs::path absInput = fs::absolute(input).lexically_normal();
     c.watched.push_back(absInput);
@@ -891,7 +891,7 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg, cons
     PgConfig pc = loadPgConfig(entryDir);
     // Watch every pgconfig.json CANDIDATE between the entry and the config that answered (or the
     // filesystem root when none did): editing the active config re-resolves the whole context next
-    // cycle (targets/lib/root/forbiddenIdentifiers), and creating a NEARER one takes over.
+    // cycle (targets/lib/forbiddenIdentifiers), and creating a NEARER one takes over.
     for (fs::path d = entryDir;; d = d.parent_path()) {
         c.watched.push_back(d / "pgconfig.json");
         if (pc.found && d == pc.dir) break;
@@ -902,15 +902,16 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg, cons
         return c;
     }
 
-    fs::path root = rootArg;
     std::string libArg = libArgIn;
-    if (root.empty() && pc.found && !pc.root.empty()) root = pc.root;
     if (libArg.empty() && pc.found) libArg = pc.lib;
-    if (root.empty()) root = entryDir;
-    FileModuleResolver fileResolver(root, entryDir);
+    const auto libraries = librariesOf(pc, entryDir, libraryDirs);
+    cli::FileModuleResolver fileResolver(entryDir, libraries);
     cli::RecordingResolver resolver(fileResolver);
 
     LibConfig lib = parseLibList(libArg);
+    lib.externalModule = cli::externalModules(libraries, pc.library.name.empty());
+    lib.stdPackage = usesLibraries(pc, {absInput}) ? StdPackage::Use : StdPackage::None; // P47 D20
+    lib.library = !pc.library.name.empty();
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
     // P38/issue #69: watch mode builds its own LibConfig, so an option threaded only through buildGroup
     // would silently not apply here. (P40 B1: target options ride on libForTarget, so they apply here too.)
@@ -1050,16 +1051,18 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg, cons
     }
 
     for (const auto& p : resolver.loaded()) c.watched.push_back(p);
+    for (const auto& [name, l] : libraries->loaded()) c.watched.push_back(l.dir / cli::kLibraryManifest); // P47: a reinstall
     // Unresolved imports: poll the file each one WOULD load, so creating it triggers the rebuild.
     for (const auto& [spec, importer] : resolver.unresolved())
-        c.watched.push_back(fileResolver.candidate(spec, importer));
+        if (const auto file = fileResolver.candidate(spec, importer)) c.watched.push_back(*file);
     return c;
 }
 
-int runWatch(const fs::path& input, const fs::path& outDir, const fs::path& root,
+int runWatch(const fs::path& input, const fs::path& outDir,
              const std::string& target, const std::string& libArg, bool checkOnly, bool flagRouted,
              bool originInfo = false, const std::vector<std::string>& only = {},
-             const cli::TargetOptionsByTarget& optionFlags = {}, bool adopt = false, bool outDirGiven = false) {
+             const cli::TargetOptionsByTarget& optionFlags = {}, bool adopt = false, bool outDirGiven = false,
+             const std::vector<fs::path>& libraryDirs = {}) {
     cli::PollingFileWatcher watcher;
 #ifdef _WIN32
     g_watchStopTarget = &watcher;
@@ -1070,8 +1073,8 @@ int runWatch(const fs::path& input, const fs::path& outDir, const fs::path& root
     for (;;) {
         std::cout << clockStamp() << " polyglot watch: " << verb << " " << absInput.string() << "\n";
         // --adopt is one-time: only the first cycle takes over unmarked outputs (they carry the header after it).
-        WatchCycle c = watchBuildOnce(input, outDir, root, target, libArg, checkOnly, flagRouted, originInfo, only,
-                                      optionFlags, adopt && std::string(verb) == "building", outDirGiven);
+        WatchCycle c = watchBuildOnce(input, outDir, target, libArg, checkOnly, flagRouted, originInfo, only,
+                                      optionFlags, adopt && std::string(verb) == "building", outDirGiven, libraryDirs);
         std::cout << clockStamp() << " polyglot watch: " << c.errors
                   << " error(s) - watching for changes\n";
         std::cout.flush();
@@ -1100,28 +1103,33 @@ int runWatch(const fs::path& input, const fs::path& outDir, const fs::path& root
 // pgconfig.json — a nested project, whose own config decides its patterns and targets. That keeps
 // discovery consistent with grouping: every discovered file's nearest config IS the discovery config, so
 // the group is complete (it used to be built with the nested config but the outer patterns).
-std::vector<fs::path> discoverIncludeInputs(const PgConfig& pc) {
+std::vector<fs::path> projectSources(const fs::path& dir, const std::function<bool(const std::string&)>& wanted) {
     std::vector<fs::path> found;
-    if (!pc.found || pc.include.empty()) return found;
     std::error_code ec;
-    fs::recursive_directory_iterator it(pc.dir, fs::directory_options::skip_permission_denied, ec), end;
+    fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
     for (; !ec && it != end; it.increment(ec)) {
         const fs::path& p = it->path();
         const std::string name = p.filename().string();
         std::error_code tec;
         if (it->is_directory(tec)) {
             if ((!name.empty() && (name[0] == '.' || name == "node_modules" || name == "bin" || name == "obj")) ||
-                fs::exists(p / "pgconfig.json", tec))
+                (name == "vendor" && fs::exists(p.parent_path() / "composer.json", tec)) || // Composer's packages
+                fs::exists(p / "pgconfig.json", tec) ||
+                fs::exists(p / cli::kLibraryManifest, tec)) // P47: an installed library's sources (vendor/, venv/)
                 it.disable_recursion_pending();
             continue;
         }
         if (p.extension() != ".pg") continue;
-        const std::string rel = fs::relative(p, pc.dir, tec).generic_string();
-        for (const auto& rule : pc.include)
-            if (cli::globMatch(rule.pattern, rel).matched) { found.push_back(p); break; }
+        if (wanted(fs::relative(p, dir, tec).generic_string())) found.push_back(p);
     }
     std::sort(found.begin(), found.end());
     return found;
+}
+std::vector<fs::path> discoverIncludeInputs(const PgConfig& pc) {
+    if (!pc.found || pc.include.empty()) return {};
+    return projectSources(pc.dir, [&](const std::string& rel) {
+        return std::any_of(pc.include.begin(), pc.include.end(), [&](const auto& rule) { return cli::globMatch(rule.pattern, rel).matched; });
+    });
 }
 
 // P40 B5: exit codes are RANKED, not maxed — a usage/IO refusal (64/66/69) beats a compile failure (1),
@@ -1144,8 +1152,8 @@ struct BuildOpts {
     std::vector<std::string> only; // --only (P40 B6): a subset of the config's targets
     fs::path outDir;               // absolute (P40 A5)
     bool outDirGiven = false;
-    fs::path root;
     std::string libArg;
+    std::vector<fs::path> libraryDirs; // --library <dir> (P47 D11), repeatable, absolute
     cli::TargetOptionsByTarget optionFlags; // --target-option <target>.<name>=<value> (P40 B1), repeatable
     bool originInfo = false;
 };
@@ -1156,17 +1164,22 @@ struct BuildOpts {
 // The group's config was validated by runBuild (refuseInvalidConfig) before any group runs.
 int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs, const BuildOpts& o) {
     const fs::path firstInput = inputs.front();
-    // P40 A5: absolute, so the resolver's default root and every relative specifier are cwd-independent.
+    // P40 A5: absolute, so every relative specifier is cwd-independent.
     const fs::path entryDir = cli::absoluteDir(firstInput.has_parent_path() ? firstInput.parent_path() : fs::path("."));
-    fs::path root = o.root;
     std::string libArg = o.libArg;
-    // The pgconfig fills in root/lib the user didn't pass explicitly (flags win).
-    if (root.empty() && pc.found && !pc.root.empty()) root = pc.root;
+    // The pgconfig fills in the lib the user didn't pass explicitly (flags win).
     if (libArg.empty() && pc.found) libArg = pc.lib;
-    if (root.empty()) root = entryDir;
 
     LibConfig lib = parseLibList(libArg);
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
+    const auto libraries = librariesOf(pc, entryDir, o.libraryDirs); // P47 D11
+    lib.externalModule = cli::externalModules(libraries, pc.library.name.empty());
+    lib.stdPackage = usesLibraries(pc, inputs) ? StdPackage::Use : StdPackage::None; // P47 D20
+    lib.library = !pc.library.name.empty();
+    const auto noteLibraries = [&] { // the depfile: the .pg files of a library are in the closure, its manifest is not
+        for (const auto& [name, l] : libraries->loaded())
+            run.deps.insert(cli::utf8((l.dir / cli::kLibraryManifest).make_preferred()));
+    };
     // P38/issue #69: --origin-info wins over the pgconfig key (flags win).
     lib.originInfo = o.originInfo || pc.originInfo;
     const char* originSource = o.originInfo ? "--origin-info" : "pgconfig.json \"originInfo\"";
@@ -1260,10 +1273,11 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
     if (inputs.size() == 1) { // single input: emit its closure (entry + any imported user modules)
         std::string source;
         if (!readFile(firstInput, source)) { std::cerr << "polyglot: cannot open '" << firstInput.string() << "'\n"; return 66; }
-        FileModuleResolver resolver(root, entryDir);
+        cli::FileModuleResolver resolver(entryDir, libraries);
         for (const auto& t : targets)
             ok &= emitOne(run, newSection(t.first), source, firstInput, defaultSink, t.first, t.second.c_str(),
                           &resolver, lib, pc, flagRouted, o.optionFlags);
+        noteLibraries();
         return ok ? 0 : 1;
     }
 
@@ -1287,7 +1301,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
     auto dirOf = [](const fs::path& p) { return cli::absoluteDir(p.has_parent_path() ? p.parent_path() : fs::path(".")); };
     std::set<std::string> importedCanons;
     for (const auto& e : ins) {
-        FileModuleResolver r(root, dirOf(e.path));
+        cli::FileModuleResolver r(dirOf(e.path), libraries);
         for (const auto& spec : importSpecifiers(e.source))
             if (auto canon = r.locate(spec, e.canon)) importedCanons.insert(*canon);
     }
@@ -1305,7 +1319,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
         if (roots.size() > 1) {
             std::vector<RootSource> rs;
             for (const In* e : roots) rs.push_back({e->canon, e->source});
-            FileModuleResolver r(root, dirOf(roots[0]->path));
+            cli::FileModuleResolver r(dirOf(roots[0]->path), libraries);
             const LibConfig l = closureLib(run, roots[0]->path, defaultSink, t.first, t.second.c_str(), lib, pc,
                                            flagRouted, o.optionFlags);
             shared = compileMany(rs, t.first, &r, l);
@@ -1317,13 +1331,14 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
                                         flagRouted, &prelude);
                 continue;
             }
-            FileModuleResolver r(root, dirOf(e.path));
+            cli::FileModuleResolver r(dirOf(e.path), libraries);
             targetOk &= emitOne(run, sec, e.source, e.path, defaultSink, t.first, t.second.c_str(), &r, lib, pc,
                                 flagRouted, o.optionFlags, &prelude);
         }
         if (targetOk) targetOk = writeSharedPrelude(run, sec, prelude, t.first, lib);
         ok &= targetOk;
     }
+    noteLibraries();
     return ok ? 0 : 1;
 }
 
@@ -1544,10 +1559,10 @@ int runBuildCommand(const std::vector<std::string>& args) {
             }
         } else if (a == "--out" && i + 1 < args.size()) {
             o.outDir = args[++i];
-        } else if (a == "--root" && i + 1 < args.size()) {
-            o.root = args[++i];
         } else if (a == "--lib" && i + 1 < args.size()) {
             o.libArg = args[++i];
+        } else if (a == "--library" && i + 1 < args.size()) {
+            o.libraryDirs.push_back(cli::absoluteDir(args[++i]));
         } else if (a == "--target-option" && i + 1 < args.size()) {
             std::string err;
             if (!cli::parseTargetOptionFlag(args[++i], o.optionFlags, err)) {
@@ -1629,8 +1644,8 @@ int runBuildCommand(const std::vector<std::string>& args) {
         if (inputs.size() > 1) { std::cerr << "polyglot: --watch takes a single input file\n"; return 64; }
         if (!recordArg.empty() || !depfileArg.empty())
             std::cout << "polyglot: --watch keeps no outputs record or depfile and never deletes anything\n";
-        return runWatch(firstInput, o.outDir, o.root, o.target, o.libArg, /*checkOnly=*/false, flagRouted,
-                        o.originInfo, o.only, o.optionFlags, adopt, o.outDirGiven);
+        return runWatch(firstInput, o.outDir, o.target, o.libArg, /*checkOnly=*/false, flagRouted,
+                        o.originInfo, o.only, o.optionFlags, adopt, o.outDirGiven, o.libraryDirs);
     }
 
     std::cout << "polyglot build";
@@ -1836,14 +1851,14 @@ std::string diagnosticsToJson(const std::vector<Diagnostic>& diags, const Source
     return out;
 }
 
-// `polyglot check <input.pg> [--json] [--watch] [--root <dir>] [--lib <a,b>]` — runs the compile pipeline for
+// `polyglot check <input.pg> [--json] [--watch] [--lib <a,b>]` — runs the compile pipeline for
 // every configured target (or the full-coverage reference target when there is no config / none is loaded) and
 // reports diagnostics, without emitting any output. `--watch` uses the same gate per cycle. This is the
 // editor-tooling entry point: `--json` prints a machine-readable array editors turn into squiggles.
 int runCheck(const std::vector<std::string>& args) {
     fs::path input;
-    fs::path root;
     std::string libArg;
+    std::vector<fs::path> libraryDirs;
     bool json = false;
     bool watch = false;
 
@@ -1851,16 +1866,17 @@ int runCheck(const std::vector<std::string>& args) {
         const std::string& a = args[i];
         if (a == "--json") json = true;
         else if (a == "--watch") watch = true;
-        else if (a == "--root" && i + 1 < args.size()) root = args[++i];
         else if (a == "--lib" && i + 1 < args.size()) libArg = args[++i];
+        else if (a == "--library" && i + 1 < args.size()) libraryDirs.push_back(cli::absoluteDir(args[++i]));
         else if (!a.empty() && a[0] == '-') { std::cerr << "polyglot: unknown option '" << a << "'\n"; return 64; }
         else if (input.empty()) input = a;
         else { std::cerr << "polyglot: unexpected argument '" << a << "'\n"; return 64; }
     }
     if (input.empty()) { std::cerr << "polyglot: 'check' needs an input file\n"; return 64; }
     if (watch && json) { std::cerr << "polyglot: --json and --watch cannot be combined\n"; return 64; }
-    if (watch) return runWatch(input, /*outDir=*/{}, root, /*target=*/{}, libArg, /*checkOnly=*/true,
-                               /*flagRouted=*/false);
+    if (watch) return runWatch(input, /*outDir=*/{}, /*target=*/{}, libArg, /*checkOnly=*/true,
+                               /*flagRouted=*/false, /*originInfo=*/false, /*only=*/{}, /*optionFlags=*/{},
+                               /*adopt=*/false, /*outDirGiven=*/false, libraryDirs);
 
     std::string source;
     if (!readFile(input, source)) {
@@ -1869,16 +1885,18 @@ int runCheck(const std::vector<std::string>& args) {
     }
 
     fs::path entryDir = input.has_parent_path() ? input.parent_path() : fs::path(".");
-    PgConfig pc = loadPgConfig(entryDir); // fills root/lib the user didn't pass explicitly
+    PgConfig pc = loadPgConfig(entryDir); // fills the lib the user didn't pass explicitly
     // P40 review (A5): never check with the config ignored. Dry-run: `check` writes nothing (no lockfile).
     // P40 review r3: offline — check never needs a registry plugin.
     if (const int refused = refuseInvalidConfig(pc, /*dryRun=*/true, {}, /*offline=*/true)) return refused;
-    if (root.empty() && pc.found && !pc.root.empty()) root = pc.root;
     if (libArg.empty() && pc.found) libArg = pc.lib;
-    if (root.empty()) root = entryDir;
-    FileModuleResolver resolver(root, entryDir);
+    const auto libraries = librariesOf(pc, entryDir, libraryDirs);
+    cli::FileModuleResolver resolver(entryDir, libraries);
 
     LibConfig lib = parseLibList(libArg);
+    lib.externalModule = cli::externalModules(libraries, pc.library.name.empty());
+    lib.stdPackage = usesLibraries(pc, {input}) ? StdPackage::Use : StdPackage::None; // P47 D20
+    lib.library = !pc.library.name.empty();
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
     lib.targetOptions = cli::targetOptionsFn(pc, {}, fs::absolute(input)); // P40 B1: same refusals as build
     lib.sourceRoot = sourceRootOf(pc);                                     // P43 D18: as build
@@ -1908,6 +1926,211 @@ int runCheck(const std::vector<std::string>& args) {
         if (result.ok) std::cout << "polyglot: no problems in " << input.string() << "\n";
     }
     return result.ok ? 0 : 1;
+}
+
+// `polyglot pack --version <version> [--out <dir>] [--library <dir>]…` (P47 D6, issue #129): writes the `polyglot/` folder that
+// goes into every package of this library. It holds the .pg files the config's `include` rules match (without rules: all of
+// them under the source root) and everything they import. The code must compile for every language in `library.packages`.
+// P47 D15 (issue #129): a TypeScript project imports each module by its path (`@x/solver/geo/part`), and npm lets it do so only
+// for what `exports` in the package.json allows. Returns what is wrong, "" = every module can be imported. A folder without
+// that package's package.json is not judged: the package may be laid out elsewhere.
+std::string missingNpmExports(const fs::path& dir, const std::string& package, const std::map<std::string, std::string>& modules) {
+    std::string text, err;
+    if (!readFile(dir / "package.json", text)) return {};
+    const json::Value v = json::parse(text, err);
+    if (!err.empty() || v.kind != json::Value::Kind::Object) return {}; // npm reports a broken file better
+    if (v["name"].asString() != package) return {};
+    const std::string hint = "; add \"exports\": { \"./*\": { \"types\": \"./dist/*.d.ts\", \"default\": \"./dist/*.js\" } }, with the folder of your compiled files";
+    const json::Value& exports = v["exports"];
+    if (exports.isNull()) return "the package.json has no \"exports\", so nobody can import the library's modules by their path" + hint;
+    const auto exported = [&](const std::string& path) {
+        bool found = false;
+        if (exports.kind != json::Value::Kind::Object) return false;
+        for (const auto& [key, value] : exports.members) {
+            const std::size_t star = key.find('*');
+            const bool hit = star == std::string::npos
+                                 ? key == path
+                                 : path.size() >= key.size() && path.compare(0, star, key, 0, star) == 0 &&
+                                       path.compare(path.size() - (key.size() - star - 1), std::string::npos, key, star + 1, std::string::npos) == 0;
+            if (hit && value.isNull()) return false; // `"./internal/*": null` closes it
+            found = found || hit;
+        }
+        return found;
+    };
+    for (const auto& [rel, _] : modules) {
+        const std::string path = "./" + fs::path(rel).replace_extension().generic_string();
+        if (!exported(path)) return "\"exports\" in the package.json does not cover the module '" + path + "', so nobody can import it" + hint;
+    }
+    return {};
+}
+
+int runPack(const std::vector<std::string>& args) {
+    std::string version;
+    fs::path outArg;
+    std::vector<fs::path> libraryDirs;
+    cli::TargetOptionsByTarget options;
+    std::map<std::string, std::string> expected; // --package: the package this is packed for
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        if (a == "--version" && i + 1 < args.size()) version = args[++i];
+        else if (a == "--out" && i + 1 < args.size()) outArg = args[++i];
+        else if (a == "--library" && i + 1 < args.size()) libraryDirs.push_back(cli::absoluteDir(args[++i]));
+        else if (a == "--target-option" && i + 1 < args.size()) {
+            std::string err;
+            if (!cli::parseTargetOptionFlag(args[++i], options, err)) { std::cerr << "polyglot: pack: " << err << "\n"; return 64; }
+        } else if (a == "--package" && i + 1 < args.size() && args[i + 1].find('=') != std::string::npos) {
+            const std::string& p = args[++i];
+            expected[p.substr(0, p.find('='))] = p.substr(p.find('=') + 1);
+        } else { std::cerr << "polyglot: pack: unknown option '" << a << "'\n"; return 64; }
+    }
+    const auto refuse = [](int rc, const std::string& m) { std::cerr << "polyglot: pack: " << m << "\n"; return rc; };
+    if (version.empty() || version[0] < '0' || version[0] > '9')
+        return refuse(64, "--version <version> is needed, the version of the packages it goes into (e.g. --version 1.2.0)");
+    const PgConfig pc = loadPgConfig(fs::current_path());
+    if (const int refused = refuseInvalidConfig(pc)) return refused;
+    if (!pc.found || pc.library.name.empty())
+        return refuse(64, "this project is no library: its pgconfig.json has no \"library\" block with a name and packages");
+    for (const auto& [target, package] : expected) {
+        const auto at = pc.library.packages.find(target);
+        if (at == pc.library.packages.end() || at->second != package)
+            return refuse(64, "this is the '" + target + "' package '" + package + "', but library.packages in the pgconfig.json " +
+                                  (at == pc.library.packages.end() ? "has no '" + target + "'" : "names it '" + at->second + "'") +
+                                  "; write \"" + target + "\": \"" + package + "\" there");
+    }
+    const fs::path root = sourceRootOf(pc);
+    const fs::path out = cli::absoluteDir(outArg.empty() ? pc.dir / cli::kLibraryFolder : outArg);
+
+    std::vector<BackendHandle> gate;
+    for (const auto& [target, package] : pc.library.packages) {
+        BackendHandle h = findTarget(target);
+        if (!h.ok() || std::find(pc.targets.begin(), pc.targets.end(), target) == pc.targets.end())
+            return refuse(64, "library.packages names '" + target + "', which is not one of the project's \"targets\"");
+        gate.push_back(h);
+    }
+
+    // The sources: the matched files and, transitively, the files they import.
+    const auto libraries = librariesOf(pc, pc.dir, libraryDirs);
+    cli::FileModuleResolver resolver(pc.dir, libraries);
+    std::vector<fs::path> work = pc.include.empty() ? projectSources(root, [](const std::string&) { return true; }) : discoverIncludeInputs(pc);
+    std::map<std::string, std::string> files;     // path inside the library -> text
+    std::map<std::string, std::string> canonOf;   // the same path -> canonical file
+    std::set<std::string> imported, used;
+    while (!work.empty()) {
+        std::error_code ec;
+        const fs::path file = fs::weakly_canonical(work.back(), ec);
+        work.pop_back();
+        const std::string rel = file.lexically_relative(root).generic_string();
+        if (rel.empty() || rel == ".." || rel.rfind("../", 0) == 0)
+            return refuse(1, "'" + file.string() + "' lies outside the source root '" + root.string() +
+                                 "', so its module has no name in the library; set \"sourceRoot\" in the pgconfig.json, or narrow \"include\"");
+        for (fs::path d = file.parent_path(); d != root && d.has_relative_path(); d = d.parent_path())
+            if (fs::exists(d / cli::kLibraryManifest, ec))
+                return refuse(1, "'" + file.string() + "' belongs to another Polyglot library; import it by that library's name instead of its path");
+        if (files.count(rel)) continue;
+        std::string text;
+        if (!readFile(file, text)) return refuse(66, "cannot open '" + file.string() + "'");
+        for (const auto& spec : importSpecifiers(text)) {
+            std::string library, module;
+            if (cli::splitLibraryImport(spec, library, module)) used.insert(library);
+            else if (const auto at = resolver.locate(spec, file.string())) {
+                imported.insert(*at);
+                work.emplace_back(*at);
+            } // an import that finds nothing is reported by the compile below
+        }
+        canonOf[rel] = file.string();
+        files[rel] = std::move(text);
+    }
+    if (files.empty()) return refuse(1, "found no .pg files" + std::string(pc.include.empty() ? " under '" + root.string() + "'" : " that match the \"include\" patterns"));
+
+    cli::PolyglotLibrary l;
+    l.name = pc.library.name;
+    l.version = version;
+    l.polyglot = Compiler::version();
+    l.lib = parseLibList(pc.lib).libs;
+    l.libraries.assign(used.begin(), used.end());
+    for (const auto& [target, package] : pc.library.packages) {
+        const auto o = pc.targetOptions.find(target);
+        cli::LibraryPackage p{package, o == pc.targetOptions.end() ? std::map<std::string, std::string>() : o->second};
+        if (const auto flags = options.find(target); flags != options.end())
+            for (const auto& [name, value] : flags->second) p.options[name] = value;
+        for (const auto& [rel, canon] : canonOf) // one set of options describes the package, whatever module is imported
+            if (cli::fileTargetOptions(pc, options, canon, target) != p.options)
+                return refuse(1, "an \"include\" rule gives '" + rel + "' other '" + target + "' options than the project; a library needs the same for every file");
+        l.packages[target] = std::move(p);
+    }
+
+    for (const BackendHandle& h : gate)
+        if (h.backend()->relativeImports().style == "esm") // its packages are npm packages
+            if (const std::string wrong = missingNpmExports(pc.dir, pc.library.packages.at(h.name()), files); !wrong.empty())
+                return refuse(1, wrong);
+
+    // It compiles for every published language. A file that no other one imports is a root; the rest is checked with it.
+    bool ok = true;
+    std::set<std::string> compiled;
+    for (const auto& [rel, canon] : canonOf) {
+        if (imported.count(canon)) continue;
+        compiled.insert(canon);
+        LibConfig lib = parseLibList(pc.lib);
+        lib.externalModule = cli::externalModules(libraries, false);
+        lib.stdPackage = StdPackage::Use;
+        lib.library = true;
+        lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
+        lib.targetOptions = cli::targetOptionsFn(pc, options, canon);
+        lib.sourceRoot = root.string();
+        cli::FileModuleResolver r(fs::path(canon).parent_path(), libraries);
+        const EmitResult result = checkForTargets(files[rel], gate, &r, lib, canon);
+        reportDiagnostics(canon, result);
+        compiled.insert(result.sources.files.begin(), result.sources.files.end());
+        ok = ok && result.ok;
+    }
+    if (!ok) return 1;
+    for (const auto& [rel, canon] : canonOf) // only an import cycle that no root reaches leaves a file out
+        if (!compiled.count(canon)) return refuse(1, "'" + rel + "' is part of an import cycle");
+
+    for (const auto& [rel, canon] : canonOf)
+        if (const std::string in = fs::path(canon).lexically_relative(out).generic_string(); !in.empty() && in.rfind("..", 0) != 0)
+            return refuse(64, "the output folder '" + out.string() + "' contains the library's own sources; name another one with --out");
+    std::string err;
+    if (!cli::writeLibrary(out, files, std::move(l), err)) return refuse(1, err);
+    std::cout << "polyglot: packed library '" << pc.library.name << "' " << version << " (" << files.size() << " module"
+              << (files.size() == 1 ? "" : "s") << ") into " << out.string() << "\n";
+    return 0;
+}
+
+// `polyglot std-package --target <t> --out <dir> [--target-option <t>.<name>=<value>]…` (P47 D19): writes the sources of the
+// shared std package. Used by the release and by tests; a project never needs it.
+int runStdPackage(const std::vector<std::string>& args) {
+    std::string target;
+    fs::path out;
+    cli::TargetOptionsByTarget options;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        std::string err;
+        if (a == "--target" && i + 1 < args.size()) target = args[++i];
+        else if (a == "--out" && i + 1 < args.size()) out = cli::absoluteDir(args[++i]);
+        else if (a == "--target-option" && i + 1 < args.size()) {
+            if (!cli::parseTargetOptionFlag(args[++i], options, err)) { std::cerr << "polyglot: " << err << "\n"; return 64; }
+        } else { std::cerr << "polyglot: std-package: unknown option '" << a << "'\n"; return 64; }
+    }
+    const BackendHandle h = findTarget(target);
+    if (!h.ok() || out.empty()) { std::cerr << "polyglot: std-package needs --target <a known target> and --out <dir>\n"; return 64; }
+    LibConfig lib;
+    lib.targetOptions = [options](const std::string& t, const std::string&) {
+        const auto o = options.find(t);
+        return o == options.end() ? std::map<std::string, std::string>() : o->second;
+    };
+    const EmitResult r = compileStdPackage(h, lib);
+    reportDiagnostics("std", r);
+    if (!r.ok) return 1;
+    std::map<std::string, std::string> files;
+    for (const auto& m : r.modules) files[m.basename] = m.code;
+    if (const std::string marker = h.backend()->packageMarker(); !marker.empty()) files[marker] = cli::packageMarkerText(*h.backend());
+    for (const auto& [name, code] : files) {
+        const fs::path file = out / (name + h.backend()->fileExtension());
+        if (!writeFile(file, code)) { std::cerr << "polyglot: cannot write '" << file.string() << "'\n"; return 1; }
+    }
+    std::cout << "polyglot: wrote the std package for " << target << " (" << files.size() << " files) into " << out.string() << "\n";
+    return 0;
 }
 
 int runFmt(const std::vector<std::string>& args) {
@@ -2119,7 +2342,7 @@ void lspSend(const std::string& body) {
     std::fflush(stdout);
 }
 
-// The key an open document's file has in the module graph: `FileModuleResolver::locate`'s canonical path
+// The key an open document's file has in the module graph: `cli::FileModuleResolver::locate`'s canonical path
 // (`weakly_canonical`, which also settles uri-encoding and drive-letter case), so a buffer and the module an importer
 // resolves to compare as equal strings.
 std::string lspCanonicalPath(const std::string& uri) {
@@ -2147,6 +2370,8 @@ public:
             if (auto b = buffers_.find(u->second); b != buffers_.end()) return b->second;
         return disk_.read(canonicalPath);
     }
+    std::string explain(const std::string& spec, const std::string& importer) override { return disk_.explain(spec, importer); }
+    std::vector<std::string> implicitImports(const std::string& canon) override { return disk_.implicitImports(canon); }
 private:
     ModuleResolver& disk_;
     const std::map<std::string, std::string>& buffers_;
@@ -2156,8 +2381,8 @@ private:
 struct LspServer {
     std::map<std::string, std::string> text_;    // uri -> current source (Full-sync buffer)
     std::map<std::string, SemanticModel> model_; // uri -> latest analyzed model
+    mutable std::map<std::string, std::shared_ptr<cli::LibraryFinder>> libraries_; // project folder -> its libraries (P47)
     std::map<std::string, SourceMap> sources_;   // uri -> its fileId->origin map (for cross-module locations)
-    std::string root_;
     std::string lib_ = "io,math";
     bool utf16_ = false;  // negotiated position encoding: false = utf-8 (byte columns, no conversion) / true = utf-16.
 
@@ -2177,7 +2402,11 @@ struct LspServer {
     bool pending() const { return !dirty_.empty(); }
     std::chrono::steady_clock::time_point due() const { return due_; }
 
+    // P47: searching node_modules and hashing a library on every keystroke would be slow, so the result is kept until a
+    // document is opened or a watched file (the pgconfig.json) changes. That also picks up a newly installed package.
+    void forgetLibraries() { libraries_.clear(); }
     void open(const std::string& uri, std::string text) {
+        forgetLibraries();
         text_[uri] = std::move(text);
         const std::string canon = lspCanonicalPath(uri);
         canonOf_[uri] = canon;
@@ -2208,6 +2437,7 @@ struct LspServer {
     }
     // A file changed or vanished on disk (or pgconfig.json changed): every open document may read it.
     void watchedFilesChanged(const json::Value& changes) {
+        forgetLibraries();
         for (const auto& ch : changes.items())
             if (ch["type"].asInt() == 3) { // Deleted: its parse can never be served again
                 const std::string u = ch["uri"].asString();
@@ -2277,7 +2507,8 @@ struct LspServer {
     // live preview resolves imports + lib exactly as the squiggles do. Re-read each call, so editing
     // pgconfig.json takes effect on the next analysis.
     struct DocContext {
-        fs::path root, entryDir;
+        fs::path entryDir;
+        std::shared_ptr<cli::LibraryFinder> libraries; // P47 D11: kept between edits, see forgetLibraries
         std::string libStr;
         std::vector<std::string> targets; // the project's target set (reserved-name squiggles run per target)
         std::vector<std::pair<std::string, std::string>> forbidden; // pgconfig forbiddenIdentifiers
@@ -2287,21 +2518,21 @@ struct LspServer {
         fs::path p(uriToPath(uri));
         fs::path entryDir = p.has_parent_path() ? p.parent_path() : fs::path(".");
         PgConfig pc = loadPgConfig(entryDir);
-        fs::path root = pc.found && !pc.root.empty() ? fs::path(pc.root)
-                      : (root_.empty() ? entryDir : fs::path(root_));
         resolveConfiguredTargets(pc); // plugin targets (file: deps / cache / registry) resolve for squiggles too
         // No config: reserved-name squiggles run against EVERY loaded target (a superset squiggle
         // is safe; an invented default pair is not — P30 slice 4).
         std::vector<std::string> targets = pc.targets.empty() ? backendNames() : pc.targets;
         std::string libStr = pc.found ? pc.lib : lib_;
         auto forbidden = pc.forbiddenIdentifiers;
-        return { root, entryDir, std::move(libStr), std::move(targets), std::move(forbidden), std::move(pc) };
+        auto& libraries = libraries_[cli::utf8(pc.found ? pc.dir : cli::absoluteDir(entryDir))];
+        if (!libraries) libraries = librariesOf(pc, entryDir);
+        return { entryDir, libraries, std::move(libStr), std::move(targets), std::move(forbidden), std::move(pc) };
     }
 
     void analyzeDoc(const std::string& uri) {
         dirty_.erase(uri);
         DocContext ctx = contextFor(uri);
-        FileModuleResolver disk(ctx.root, ctx.entryDir);
+        cli::FileModuleResolver disk(ctx.entryDir, ctx.libraries);
         BufferResolver resolver(disk, text_, uriByCanon_); // see unsaved edits in open imported modules
         AnalysisResult a = analyze(text_[uri], &resolver, parseLibList(ctx.libStr), uriToPath(uri));
         // Reserved/forbidden identifiers are per-target, which analyze() has no notion of — run the check
@@ -2317,7 +2548,10 @@ struct LspServer {
             if (resolveTargetOptions(*h.backend(), cli::fileTargetOptions(ctx.pc, {}, uriToPath(uri), t), opts, oerr))
                 for (const auto& d : h.backend()->options())
                     if (d.reserve && !opts[d.name].empty()) optReserved.push_back({d.name, opts[d.name]});
-            checkReservedNames(a.unit, *h.backend(), ctx.forbidden, reserved, &optReserved);
+            std::set<int> libraryFiles; // P47: as in a build
+            for (std::size_t i = 1; i < a.sources.files.size(); ++i)
+                if (ctx.libraries->owner(a.sources.files[i])) libraryFiles.insert(static_cast<int>(i));
+            checkReservedNames(a.unit, *h.backend(), ctx.forbidden, reserved, &optReserved, &libraryFiles);
         }
         for (const auto& d : reserved.items()) a.diagnostics.push_back(d);
         model_[uri] = std::move(a.model);
@@ -2337,7 +2571,7 @@ struct LspServer {
     // parses) to resolve the receiver's type. Does not store/publish anything.
     SemanticModel analyzeText(const std::string& uri, const std::string& text) {
         DocContext ctx = contextFor(uri);
-        FileModuleResolver disk(ctx.root, ctx.entryDir);
+        cli::FileModuleResolver disk(ctx.entryDir, ctx.libraries);
         BufferResolver resolver(disk, text_, uriByCanon_);
         return std::move(analyze(text, &resolver, parseLibList(ctx.libStr), uriToPath(uri)).model);
     }
@@ -2357,11 +2591,14 @@ struct LspServer {
         BackendHandle tgt = findTarget(targetName);
         if (!tgt.ok()) return empty();
         DocContext ctx = contextFor(uri);
-        FileModuleResolver disk(ctx.root, ctx.entryDir);
+        cli::FileModuleResolver disk(ctx.entryDir, ctx.libraries);
         BufferResolver resolver(disk, text_, uriByCanon_); // preview reflects unsaved edits in open imported modules
         // P40 B1: the preview honours the same targetOptions a build would (it ignored `access` before).
         LibConfig lib = parseLibList(ctx.libStr);
         lib.forbiddenIdentifiers = ctx.forbidden;
+        lib.externalModule = cli::externalModules(ctx.libraries, ctx.pc.library.name.empty());
+        lib.stdPackage = usesLibraries(ctx.pc, {fs::path(uriToPath(uri))}) ? StdPackage::Use : StdPackage::None;
+        lib.library = !ctx.pc.library.name.empty();
         lib.targetOptions = cli::targetOptionsFn(ctx.pc, {}, fs::path(uriToPath(uri)));
         lib.sourceRoot = sourceRootOf(ctx.pc); // P43 D18: as build
         EmitResult r = compile(text_[uri], tgt, &resolver, lib,
@@ -2701,12 +2938,8 @@ int runLsp(const std::vector<std::string>&) {
         const json::Value& params = msg["params"];
 
         if (method == "initialize") {
-            std::string root = uriToPath(params["rootUri"].asString());
-            if (root.empty()) root = params["rootPath"].asString();
             const json::Value& opts = params["initializationOptions"];
-            if (opts["root"].kind == json::Value::Kind::String) root = opts["root"].asString();
             if (opts["lib"].kind == json::Value::Kind::String) srv.lib_ = opts["lib"].asString();
-            srv.root_ = root;
             // Only pick "utf-8" if the client offered it (LSP requires choosing from its positionEncodings);
             // otherwise fall back to the utf-16 default. Our columns are byte offsets; under utf-16 the server
             // converts columns per line (inCol/encRange/semanticTokens) so non-ASCII positions are correct too.
@@ -2954,6 +3187,12 @@ static int run(const std::vector<std::string>& args, const char* argv0) {
     }
     if (args[0] == "check") {
         return runCheck(args);
+    }
+    if (args[0] == "std-package") {
+        return runStdPackage(args);
+    }
+    if (args[0] == "pack") {
+        return runPack(args);
     }
     if (args[0] == "lsp") {
         return runLsp(args);

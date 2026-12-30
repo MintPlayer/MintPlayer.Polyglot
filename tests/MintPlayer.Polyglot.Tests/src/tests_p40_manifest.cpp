@@ -233,7 +233,7 @@ void run_p40_manifest() {
                   "P40 s2: a value failing the option's pattern is refused");
             check(!resolveTargetOptions(*findBackend("csharp"), {{"namespace", "My..Lib"}}, res, err),
                   "P40 s2: a malformed namespace is refused");
-            check(!resolveTargetOptions(*findBackend("typescript"), {{"namespace", "X"}}, res, err) &&
+            check(!resolveTargetOptions(*findBackend("python"), {{"namespace", "X"}}, res, err) &&
                       has(err, "declares no options"),
                   "P40 s2: a target declaring no options refuses any");
             EmitResult bad = compile(prog, findTarget("csharp"), nullptr, optsFor("csharp", {{"access", "nope"}}));

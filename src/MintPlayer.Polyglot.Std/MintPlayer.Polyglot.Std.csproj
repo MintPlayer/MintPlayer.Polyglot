@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- P47 D19 (issue #129): the std types that Polyglot libraries share (Option, Set, Queue, Fixed, …). The source is generated
+       by the CLI. .NET 9 is the minimum: Set keeps its items in an OrderedDictionary. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <PackageId>MintPlayer.Polyglot.Std</PackageId>
+    <!-- Dev placeholder; the release packs with -p:Version=<tag>. -->
+    <Version>0.0.0-dev</Version>
+    <Authors>MintPlayer</Authors>
+    <Description>The standard library types that Polyglot (.pg) libraries share in C#. Referenced by a Polyglot library; there is no need to add it yourself.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/MintPlayer/MintPlayer.Polyglot</RepositoryUrl>
+    <PackageTags>polyglot;transpiler</PackageTags>
+    <!-- The CLI that generates the source; the release and CI pass their own. -->
+    <PolyglotTool Condition="'$(PolyglotTool)' == ''">$(MSBuildThisFileDirectory)..\..\x64\Debug\MintPlayer.Polyglot.Cli.exe</PolyglotTool>
+  </PropertyGroup>
+
+  <Target Name="GenerateStd" BeforeTargets="BeforeCompile;CoreCompile">
+    <Exec StdOutEncoding="utf-8" StdErrEncoding="utf-8"
+          Command="&quot;$(PolyglotTool)&quot; std-package --target csharp --out &quot;$(IntermediateOutputPath)std&quot; --target-option csharp.access=public" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)std\*.cs" />
+    </ItemGroup>
+  </Target>
+
+</Project>

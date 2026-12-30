@@ -1719,9 +1719,22 @@ import "std.io"                                       // bare: link only
 ```
 
 `from` and `as` are **contextual identifiers**, not reserved words (so they remain usable as ordinary
-names). The specifier is a quoted string so that a bare name like `"std.io"` reads as a logical module and a
-`"./physics"` reads as importer-relative (Node/TS/Deno convention) — the latter enables cross-`.pg`
-user modules. An interpolated string (`"…${}…"`) is rejected as a specifier.
+names). The specifier is a quoted string with three forms (P47 D25):
+
+- `"std.io"`: a module of the standard library.
+- `"./physics"`, `"../geo/shapes"`: a file, relative to the importing file, without `.pg`.
+- anything else, such as `"circuits/part"` or `"@mintplayer/circuits/part"`: module `part` of the Polyglot library
+  `circuits` or `@mintplayer/circuits`. It never means a file of the project itself.
+
+**Libraries (P47, `docs/libraries.md`).** A library's modules are checked together with the project's, and not generated again:
+references name the library's own package. Its classes can be extended and its unions matched like the project's own. Two rules
+differ from the project's own modules. An error inside a body of a library is not reported, because the project does not generate
+that code; signatures are always checked. And a library emits every `attribute` it declares, queried or not, so that a `Meta`
+query in another project finds it. The std types that a target emits as its own come from one shared package then (`Option` on C#,
+`Set`, `Queue`, `Fixed`, `Rounding`, `Encoding`, the binary reader and writer, and the `Meta` types), and the std functions are
+generated in each project that calls them.
+
+An interpolated string (`"…${}…"`) is rejected as a specifier.
 
 **Target names a user name may collide with.** A user identifier that is a target keyword is respelled on that
 target (C# `@switch`, Python/PHP `global_`) or, on a target with no escape (TS), refused. The generated code
@@ -1755,8 +1768,9 @@ R3; before P43 only the entry was checked). A respelled name is part of that tar
 pick another name for an exported API.
 
 **Resolution** (PRD §4.5, PLAN P12): `std.*` resolves from the compiler's embedded registry; other
-specifiers resolve through a pluggable module loader (the CLI maps a logical `a.b.c` to `<root>/a/b/c.pg`
-and a `./x` relative to the importing file; cross-file user-module loading is the P12 deliverable).
+specifiers resolve through a pluggable module loader. The CLI resolves `./x` and `../x` relative to the importing
+file. Before P47 `"a.b.c"` meant `<root>/a/b/c.pg`; that form is refused, with the relative path to write when the
+file exists.
 
 **Visibility (P40 D16).** An import makes names visible **only to the module that writes it**: a bare
 import (`import "./x"`, `import "std.strings"`) every name of that module, a selective one only the names it

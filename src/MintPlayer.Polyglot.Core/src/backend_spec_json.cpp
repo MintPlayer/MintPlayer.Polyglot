@@ -256,7 +256,14 @@ SpecLoadResult loadBackendSpec(const json::Value& doc) {
             } else if (rs.kind != json::Value::Kind::Null) {
                 r.errors.push_back("backend spec: 'relativeImports.reserved' must be an array");
             }
+            if (const json::Value& li = ri["libraries"]; li.kind == json::Value::Kind::Bool) x.libraries = li.boolean; // P47
+            else if (li.kind != json::Value::Kind::Null)
+                r.errors.push_back("backend spec: 'relativeImports.libraries' must be true or false");
         }
+    }
+    if (const json::Value& sp = doc["stdPackage"]; sp.kind != json::Value::Kind::Null) { // P47 D19
+        r.spec.stdPackage = sp.kind == json::Value::Kind::String ? sp.asString() : std::string();
+        if (r.spec.stdPackage.empty()) r.errors.push_back("backend spec: 'stdPackage' must be a non-empty string");
     }
     if (const json::Value& pm = doc["packageMarker"]; pm.kind != json::Value::Kind::Null) { // P43 D13
         r.spec.packageMarker = pm.kind == json::Value::Kind::String ? pm.asString() : std::string();
@@ -719,8 +726,9 @@ std::string backendSpecToJson(const BackendSpec& spec) {
                for (const auto& w : spec.relativeImports.reserved) s += (s.empty() ? "" : ",") + json::quote(w);
                return s;
            }() +
-           "]}" +
+           "],\"libraries\":" + (spec.relativeImports.libraries ? "true" : "false") + "}" +
            (spec.packageMarker.empty() ? std::string() : ",\"packageMarker\":" + json::quote(spec.packageMarker)) +
+           (spec.stdPackage.empty() ? std::string() : ",\"stdPackage\":" + json::quote(spec.stdPackage)) +
            std::string(",\"expressionOnlyLambdas\":") + (spec.expressionOnlyLambdas ? "true" : "false") +
            std::string(",\"nativeCompoundAssign\":") + (spec.nativeCompoundAssign ? "true" : "false") +
            (spec.operandSnapshot.empty() ? std::string() : ",\"operandSnapshot\":" + json::quote(spec.operandSnapshot)) +

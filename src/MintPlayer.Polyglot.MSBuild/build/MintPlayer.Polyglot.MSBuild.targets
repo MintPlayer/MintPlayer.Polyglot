@@ -22,8 +22,31 @@
          PolyglotOriginInfo  true = #line origin pragmas for coverage attribution             (P38)
          PolyglotWatch       false = don't register the .pg sources as dotnet-watch items
          PolyglotLib         the ambient std prelude list (pgconfig `lib`)
+         IsPolyglotLibrary   true/false; default: whether the pgconfig.json has a "library" block        (P47)
+         @(PolyglotLibrary)  extra folders of installed Polyglot libraries; the NuGet packages and the referenced
+                             projects need none                                                (P47)
        Floors of the emitted C#: C# 11 + a .NET 8 BCL; std.collections Map<K, V> needs .NET 9. -->
 
+
+  <!-- P47 (issue #129): Polyglot libraries.
+         * A library packs its .pg sources into $(_PolyglotLibraryDir) after each transpile: a project that references it
+           reads them there, and `dotnet pack` puts the folder in the package as polyglot/.
+         * Every project gives the CLI the libraries it can use: the packed folder of each referenced project (the SDK adds
+           the indirect references to @(ProjectReference) itself) and the restore's project.assets.json, in which the CLI
+           finds the packages. Nothing is read there until an import names a library. -->
+  <Import Project="$(MSBuildThisFileDirectory)MintPlayer.Polyglot.Library.props" />
+  <PropertyGroup>
+    <_PolyglotLibraryDir>$(IntermediateOutputPath)polyglot-library</_PolyglotLibraryDir>
+    <_PolyglotLibraryCache>$(IntermediateOutputPath)polyglot.library.cache</_PolyglotLibraryCache>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(IsPolyglotLibrary)' == 'true'">
+    <!-- Nobody can use an internal type of another assembly. -->
+    <PolyglotAccess Condition="'$(PolyglotAccess)' == ''">public</PolyglotAccess>
+    <PackageTags>$(PackageTags);polyglot-library</PackageTags>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_PolyglotPackageContent</TargetsForTfmSpecificContentInPackage>
+    <!-- The sources are the same for every framework, so one of them carries the folder. -->
+    <_PolyglotFirstFramework>$(TargetFrameworks.Trim().TrimStart(';').Split(';')[0].Trim())</_PolyglotFirstFramework>
+  </PropertyGroup>
 
   <PropertyGroup>
     <PolyglotOutDir>$(IntermediateOutputPath)polyglot\</PolyglotOutDir>
@@ -37,7 +60,7 @@
              closure — imported ones outside the project included — and file: plugin manifests).
            * the INPUTS CACHE: the .pg set plus every option that changes the emitted bytes, rewritten only
              when different. It replaces the old stamp-NAME tag (P38): flipping PolyglotOriginInfo,
-             PolyglotTargets, PolyglotLib, PolyglotNamespace, PolyglotAccess, PolyglotEntryPoint or PolyglotRoot — or adding/removing a .pg — changes
+             PolyglotTargets, PolyglotLib, PolyglotNamespace, PolyglotAccess or PolyglotEntryPoint — or adding/removing a .pg — changes
              the file, so the target re-runs. Inputs/Outputs alone can never see a REMOVED item. -->
     <_PolyglotRecord>$(IntermediateOutputPath)polyglot.outputs.json</_PolyglotRecord>
     <_PolyglotDepfile>$(IntermediateOutputPath)polyglot.deps</_PolyglotDepfile>
@@ -132,8 +155,16 @@
   <!-- P40 D17: refresh the inputs cache (WriteOnlyWhenDifferent keeps its mtime when nothing changed) and
        read the depfile the previous transpile wrote. A dependency that has since been deleted is a missing
        Input, which MSBuild treats as out of date — exactly right for a removed import. -->
-  <Target Name="_PolyglotPrepareInputs" Condition="'@(PolyglotFile)' != ''">
+  <Target Name="_PolyglotPrepareInputs" DependsOnTargets="_PolyglotFindLibraries" Condition="'@(PolyglotFile)' != ''">
+    <PropertyGroup>
+      <!-- P40 B1: C# target options; PolyglotTranspile explains them. Here because the pack step needs them too. -->
+      <_PolyglotTargetOptionArgs></_PolyglotTargetOptionArgs>
+      <_PolyglotTargetOptionArgs Condition="'$(PolyglotNamespace)' != ''">$(_PolyglotTargetOptionArgs) --target-option &quot;csharp.namespace=$(PolyglotNamespace)&quot;</_PolyglotTargetOptionArgs>
+      <_PolyglotTargetOptionArgs Condition="'$(PolyglotAccess)' != ''">$(_PolyglotTargetOptionArgs) --target-option &quot;csharp.access=$(PolyglotAccess)&quot;</_PolyglotTargetOptionArgs>
+      <_PolyglotTargetOptionArgs Condition="'$(PolyglotEntryPoint)' != ''">$(_PolyglotTargetOptionArgs) --target-option &quot;csharp.entryPoint=$(PolyglotEntryPoint)&quot;</_PolyglotTargetOptionArgs>
+    </PropertyGroup>
     <ItemGroup>
+      <_PolyglotCacheLine Include="@(PolyglotLibrary->'library=%(FullPath)')" />
       <_PolyglotCacheLine Include="@(PolyglotFile->'%(FullPath)')" />
       <_PolyglotCacheLine Include="targets=$(PolyglotTargets)" />
       <_PolyglotCacheLine Include="lib=$(PolyglotLib)" />
@@ -141,7 +172,6 @@
       <_PolyglotCacheLine Include="access=$(PolyglotAccess)" />
       <_PolyglotCacheLine Include="entryPoint=$(PolyglotEntryPoint)" />
       <_PolyglotCacheLine Include="origin=$(PolyglotOriginInfo)" />
-      <_PolyglotCacheLine Include="root=$(PolyglotRoot)" />
       <!-- P40 review r4: a changed PolyglotOutDir (-p:PolyglotOutDir=obj\alt\) skipped the transpile, and
            CoreCompile then failed with CS0103 until a .pg changed. -->
       <_PolyglotCacheLine Include="outDir=$(PolyglotOutDir)" />
@@ -150,6 +180,10 @@
     <ReadLinesFromFile File="$(_PolyglotDepfile)" Condition="Exists('$(_PolyglotDepfile)')">
       <Output TaskParameter="Lines" ItemName="_PolyglotDep" />
     </ReadLinesFromFile>
+    <ItemGroup>
+      <!-- P47: another version of a library's package shows only in the restore's file. -->
+      <_PolyglotDep Include="$(ProjectAssetsFile)" Condition="Exists('$(ProjectAssetsFile)')" />
+    </ItemGroup>
     <!-- P40 review r3: an output the last transpile produced that is gone now (a listed .cs deleted by hand gave
          CS2001 until a .pg changed) re-runs the transpile. Not as Outputs: an unchanged output keeps its old
          mtime (write-if-changed), so it would look out of date after every .pg edit and the target would never
@@ -210,10 +244,6 @@
            plugin defaults (no root namespace, C#'s modifier-less internal). PolyglotEntryPoint=false
            drops the `static void Main()` an entry file (one with `fn main`) otherwise gets: an app with its own
            Main (CS0017) or top-level statements (CS7022) owns the entry point and calls `main()` itself. -->
-      <_PolyglotTargetOptionArgs></_PolyglotTargetOptionArgs>
-      <_PolyglotTargetOptionArgs Condition="'$(PolyglotNamespace)' != ''">$(_PolyglotTargetOptionArgs) --target-option &quot;csharp.namespace=$(PolyglotNamespace)&quot;</_PolyglotTargetOptionArgs>
-      <_PolyglotTargetOptionArgs Condition="'$(PolyglotAccess)' != ''">$(_PolyglotTargetOptionArgs) --target-option &quot;csharp.access=$(PolyglotAccess)&quot;</_PolyglotTargetOptionArgs>
-      <_PolyglotTargetOptionArgs Condition="'$(PolyglotEntryPoint)' != ''">$(_PolyglotTargetOptionArgs) --target-option &quot;csharp.entryPoint=$(PolyglotEntryPoint)&quot;</_PolyglotTargetOptionArgs>
       <!-- PolyglotOriginInfo=true records where each emitted line came from (P38 / issue #69), so a
            coverage run over the generated C# in obj/ reports against the .pg file with .pg line numbers
            instead of being invisible. Roslyn writes the #line pragmas into the PDB, so nothing needs
@@ -247,8 +277,51 @@
          overwritten without Polyglot's header — the upgrade path for 0.10.x outputs in obj/, which carried
          none. Routed outputs elsewhere (TS twins) keep the full overwrite guard. -->
     <Exec StdOutEncoding="utf-8" StdErrEncoding="utf-8"
-          Command="&quot;$(PolyglotTool)&quot; build @(PolyglotFile->'&quot;%(FullPath)&quot;', ' ') --out &quot;$(PolyglotOutDir).&quot; --root &quot;$(PolyglotRoot)&quot;$(_PolyglotLibArg)$(_PolyglotTargetOptionArgs)$(_PolyglotOriginInfoArg)$(_PolyglotOnlyArg) --record &quot;$(_PolyglotRecord)&quot; --depfile &quot;$(_PolyglotDepfile)&quot; --outputs-list &quot;$(_PolyglotOutputsList)&quot; --build-owned &quot;$(PolyglotOutDir).&quot;$(_PolyglotAdoptArg)" />
+          Command="&quot;$(PolyglotTool)&quot; build @(PolyglotFile->'&quot;%(FullPath)&quot;', ' ') --out &quot;$(PolyglotOutDir).&quot;@(PolyglotLibrary->' --library &quot;%(FullPath)&quot;', '')$(_PolyglotLibArg)$(_PolyglotTargetOptionArgs)$(_PolyglotOriginInfoArg)$(_PolyglotOnlyArg) --record &quot;$(_PolyglotRecord)&quot; --depfile &quot;$(_PolyglotDepfile)&quot; --outputs-list &quot;$(_PolyglotOutputsList)&quot; --build-owned &quot;$(PolyglotOutDir).&quot;$(_PolyglotAdoptArg)" />
     <Touch Files="$(_PolyglotStamp)" AlwaysCreate="true" />
+  </Target>
+
+  <!-- P47: the libraries this project can use. The references are called with the properties the SDK's own
+       ResolveProjectReferences uses, so MSBuild sees one build of each. A project without this package is skipped. -->
+  <Target Name="_PolyglotFindLibraries" DependsOnTargets="PrepareProjectReferences" Condition="'@(PolyglotFile)' != ''">
+    <MSBuild Projects="@(_MSBuildProjectReferenceExistent)" Targets="PolyglotGetLibrary" SkipNonexistentTargets="true"
+             BuildInParallel="$(BuildInParallel)"
+             Properties="%(_MSBuildProjectReferenceExistent.SetConfiguration); %(_MSBuildProjectReferenceExistent.SetPlatform); %(_MSBuildProjectReferenceExistent.SetTargetFramework)"
+             RemoveProperties="%(_MSBuildProjectReferenceExistent.GlobalPropertiesToRemove)$(_GlobalPropertiesToRemoveFromProjectReferences)"
+             Condition="'%(_MSBuildProjectReferenceExistent.BuildReference)' == 'true' and '@(_MSBuildProjectReferenceExistent)' != ''">
+      <Output TaskParameter="TargetOutputs" ItemName="PolyglotLibrary" />
+    </MSBuild>
+    <ItemGroup>
+      <PolyglotLibrary Include="$(ProjectAssetsFile)" Condition="Exists('$(ProjectAssetsFile)')" />
+    </ItemGroup>
+  </Target>
+
+  <!-- P47: called by a project that references this one: the folder with this library's sources, packed first. -->
+  <Target Name="PolyglotGetLibrary" DependsOnTargets="_PolyglotPackLibrary" Returns="@(_PolyglotOwnLibrary)">
+    <ItemGroup Condition="'$(IsPolyglotLibrary)' == 'true' and '@(PolyglotFile)' != ''">
+      <_PolyglotOwnLibrary Include="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(_PolyglotLibraryDir)'))" />
+    </ItemGroup>
+  </Target>
+
+  <!-- P47: `polyglot pack`, whenever the transpile ran or the version changed. `package` makes the CLI compare the name
+       with the "library" block. -->
+  <Target Name="_PolyglotPrepareLibrary" Condition="'$(IsPolyglotLibrary)' == 'true' and '@(PolyglotFile)' != ''">
+    <WriteLinesToFile File="$(_PolyglotLibraryCache)" Lines="$(PackageId)|$(PackageVersion)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+  <Target Name="_PolyglotPackLibrary" AfterTargets="PolyglotTranspile"
+          DependsOnTargets="PolyglotTranspile;_PolyglotPrepareLibrary"
+          Condition="'$(IsPolyglotLibrary)' == 'true' and '@(PolyglotFile)' != ''"
+          Inputs="$(_PolyglotStamp);$(_PolyglotLibraryCache)" Outputs="$(_PolyglotLibraryDir)\polyglot-library.json">
+    <Exec StdOutEncoding="utf-8" StdErrEncoding="utf-8" WorkingDirectory="$(MSBuildProjectDirectory)"
+          Command="&quot;$(PolyglotTool)&quot; pack --version &quot;$(PackageVersion)&quot; --package &quot;csharp=$(PackageId)&quot; --out &quot;$(_PolyglotLibraryDir)&quot;@(PolyglotLibrary->' --library &quot;%(FullPath)&quot;', '')$(_PolyglotTargetOptionArgs)" />
+  </Target>
+
+  <!-- P47: `dotnet pack`. -->
+  <Target Name="_PolyglotPackageContent" DependsOnTargets="_PolyglotPackLibrary"
+          Condition="'@(PolyglotFile)' != '' and ('$(_PolyglotFirstFramework)' == '' or '$(_PolyglotFirstFramework)' == '$(TargetFramework)')">
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="$(_PolyglotLibraryDir)\**\*" PackagePath="polyglot/%(RecursiveDir)" />
+    </ItemGroup>
   </Target>
 
   <!-- Always runs (no Inputs/Outputs): when PolyglotTranspile was skipped as up-to-date, the compiler still

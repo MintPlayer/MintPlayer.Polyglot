@@ -814,6 +814,7 @@ struct ModuleImport {
     // Python. (`path` == `package` + separator + `module`; for a slash/esm style `package` is the folder part.)
     std::string package;
     std::string module;
+    bool library = false; // P47: `path` names another library's package, not a file relative to this one
     std::string canon; // P43 D16 (slice 14): the imported module's canonical path (a std module's name) — compiler-side
     std::string names;
     std::string allNames; // P40 B3: a bare `import "./mod"` — every name the module emits, joined (else empty)
@@ -897,6 +898,11 @@ struct Module {
     // (`Root<sep>BinaryReader`), for a target whose unqualified class names never reach an enclosing namespace
     // (PHP: `use Root\BinaryReader;`). A std type is never keyed, so finishEmit cannot qualify it.
     std::vector<std::string> stdTypeImports;
+    // P47 D19: the shared std package's namespace, for a file that takes its std types from there (C#: `using global::…;`);
+    // "" = the std types are in the project's own namespace.
+    std::string stdNamespace;
+    // P47 D19: a library's std functions, and the shared package's helpers, are nobody else's to call.
+    bool stdFunctionsInternal = false;
     // P43 D18: this file is a std module's own file (`std.io`), whose class two separately built projects may both
     // emit into one namespace — so a target guards its declaration like it guards the prelude's functions.
     bool moduleIsStd = false;

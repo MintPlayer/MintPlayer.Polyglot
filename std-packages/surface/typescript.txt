@@ -1,0 +1,140 @@
+binary: BinaryReader: _pg_take(n: number): number
+binary: BinaryReader: constructor(data: Uint8Array)
+binary: BinaryReader: data: Uint8Array
+binary: BinaryReader: get length(): number
+binary: BinaryReader: get remaining(): number
+binary: BinaryReader: position: number
+binary: BinaryReader: readBytes(n: number): Uint8Array
+binary: BinaryReader: readF32(): number
+binary: BinaryReader: readF32BE(): number
+binary: BinaryReader: readF64(): number
+binary: BinaryReader: readF64BE(): number
+binary: BinaryReader: readI16(): number
+binary: BinaryReader: readI16BE(): number
+binary: BinaryReader: readI32(): number
+binary: BinaryReader: readI32BE(): number
+binary: BinaryReader: readI64(): bigint
+binary: BinaryReader: readI64BE(): bigint
+binary: BinaryReader: readI8(): number
+binary: BinaryReader: readU16(): number
+binary: BinaryReader: readU16BE(): number
+binary: BinaryReader: readU32(): number
+binary: BinaryReader: readU32BE(): number
+binary: BinaryReader: readU64(): bigint
+binary: BinaryReader: readU64BE(): bigint
+binary: BinaryReader: readU8(): number
+binary: BinaryWriter: _pg_buf: Uint8Array
+binary: BinaryWriter: _pg_len: number
+binary: BinaryWriter: _pg_room(n: number): number
+binary: BinaryWriter: _pg_store(p: number, v: number, n: number, le: boolean): void
+binary: BinaryWriter: _pg_store64(v: bigint, le: boolean): void
+binary: BinaryWriter: constructor(capacity: number = 256)
+binary: BinaryWriter: get length(): number
+binary: BinaryWriter: position: number
+binary: BinaryWriter: toBytes(): Uint8Array
+binary: BinaryWriter: writeBytes(b: Uint8Array): void
+binary: BinaryWriter: writeF32(v: number): void
+binary: BinaryWriter: writeF32BE(v: number): void
+binary: BinaryWriter: writeF64(v: number): void
+binary: BinaryWriter: writeF64BE(v: number): void
+binary: BinaryWriter: writeI16(v: number): void
+binary: BinaryWriter: writeI16BE(v: number): void
+binary: BinaryWriter: writeI32(v: number): void
+binary: BinaryWriter: writeI32BE(v: number): void
+binary: BinaryWriter: writeI64(v: bigint): void
+binary: BinaryWriter: writeI64BE(v: bigint): void
+binary: BinaryWriter: writeI8(v: number): void
+binary: BinaryWriter: writeU16(v: number): void
+binary: BinaryWriter: writeU16BE(v: number): void
+binary: BinaryWriter: writeU32(v: number): void
+binary: BinaryWriter: writeU32BE(v: number): void
+binary: BinaryWriter: writeU64(v: bigint): void
+binary: BinaryWriter: writeU64BE(v: bigint): void
+binary: BinaryWriter: writeU8(v: number): void
+binary: export class BinaryReader
+binary: export class BinaryWriter
+collections: Queue: clear(): void
+collections: Queue: dequeue(): Option<T>
+collections: Queue: enqueue(item: T): void
+collections: Queue: get count(): number
+collections: Queue: head: number = 0
+collections: Queue: isEmpty(): boolean
+collections: Queue: items: T[] = []
+collections: Queue: peek(): Option<T>
+collections: Queue: toList(): T[]
+collections: Set: add(item: T): boolean
+collections: Set: clear(): void
+collections: Set: get count(): number
+collections: Set: has(item: T): boolean
+collections: Set: items: Map<T, boolean> = new Map<T, boolean>()
+collections: Set: remove(item: T): boolean
+collections: Set: toList(): T[]
+collections: export class Queue<T>
+collections: export class Set<T>
+encoding: Encoding: _pg_bestFit: boolean
+encoding: Encoding: _pg_decode(data: Uint8Array, offset: number, count: number): string
+encoding: Encoding: _pg_encodeTable(units: number[], dst: number[]): void
+encoding: Encoding: _pg_kind: number
+encoding: Encoding: _pg_table: _pg_CodeTable
+encoding: Encoding: canEncode(codePoint: number): boolean
+encoding: Encoding: codePage: number
+encoding: Encoding: constructor(codePage: number, kind: number, bestFit: boolean, table: _pg_CodeTable)
+encoding: Encoding: decode(data: Uint8Array): string
+encoding: Encoding: decodeRange(data: Uint8Array, offset: number, count: number): string
+encoding: Encoding: encode(s: string): Uint8Array
+encoding: Encoding: skipBom(data: Uint8Array): number
+encoding: Encoding: static _pg_decodeUtf16(data: Uint8Array, start: number, stop: number, cps: number[]): void
+encoding: Encoding: static _pg_decodeUtf8(data: Uint8Array, start: number, stop: number, cps: number[]): void
+encoding: Encoding: static _pg_encodeUtf16(units: number[], dst: number[]): void
+encoding: Encoding: static _pg_encodeUtf8(units: number[], dst: number[]): void
+encoding: Encoding: static _pg_fromTable(codePage: number, blob: string): Encoding
+encoding: Encoding: static ascii(): Encoding
+encoding: Encoding: static utf16le(): Encoding
+encoding: Encoding: static utf8(): Encoding
+encoding: Encoding: withReplacementFallback(): Encoding
+encoding: _pg_CodeTable: _pg_byte(): number
+encoding: _pg_CodeTable: _pg_dec: number[] = [] as number[]
+encoding: _pg_CodeTable: _pg_decReady: boolean = false
+encoding: _pg_CodeTable: _pg_enc: number[] = [] as number[]
+encoding: _pg_CodeTable: _pg_encReady: boolean = false
+encoding: _pg_CodeTable: _pg_entry(): number
+encoding: _pg_CodeTable: _pg_flags: number = 0
+encoding: _pg_CodeTable: _pg_leads: number[] = [] as number[]
+encoding: _pg_CodeTable: _pg_loadDecode(): void
+encoding: _pg_CodeTable: _pg_loadEncode(): void
+encoding: _pg_CodeTable: _pg_pos: number = 0
+encoding: _pg_CodeTable: _pg_raw: number[] = [] as number[]
+encoding: _pg_CodeTable: _pg_rowOf: number[] = [] as number[]
+encoding: _pg_CodeTable: _pg_unpack(): void
+encoding: _pg_CodeTable: _pg_varint(): number
+encoding: _pg_CodeTable: blob: string
+encoding: _pg_CodeTable: constructor(blob: string)
+encoding: export class Encoding
+encoding: export class _pg_CodeTable
+meta: MetaGroup: classAttr: Option<C>
+meta: MetaGroup: constructor(typeName: string, classAttr: Option<C>, members: MetaMember<T, A, V>[])
+meta: MetaGroup: members: MetaMember<T, A, V>[]
+meta: MetaGroup: typeName: string
+meta: MetaMember: attr: A
+meta: MetaMember: constructor(name: string, attr: A, get: (arg0: T) => V, set: (((arg0: T, arg1: V) => void) | null))
+meta: MetaMember: get: (arg0: T) => V
+meta: MetaMember: name: string
+meta: MetaMember: set: (((arg0: T, arg1: V) => void) | null)
+meta: export class MetaGroup<T, A, V, C>
+meta: export class MetaMember<T, A, V>
+money: Fixed: compareTo(other: Fixed): number
+money: Fixed: constructor(units: bigint, scale: number)
+money: Fixed: div(other: Fixed, digits: number, mode: Rounding): Fixed
+money: Fixed: hash(): number
+money: Fixed: minus(other: Fixed): Fixed
+money: Fixed: negated(): Fixed
+money: Fixed: plus(other: Fixed): Fixed
+money: Fixed: rescale(digits: number, mode: Rounding): Fixed
+money: Fixed: scale: number
+money: Fixed: split(weights: bigint[]): Fixed[]
+money: Fixed: static eq(lhs: Fixed | null, other: Fixed | null): boolean
+money: Fixed: static parse(text: string, digits: number): Fixed
+money: Fixed: times(other: Fixed, digits: number, mode: Rounding): Fixed
+money: Fixed: toText(): string
+money: Fixed: units: bigint
+money: export class Fixed

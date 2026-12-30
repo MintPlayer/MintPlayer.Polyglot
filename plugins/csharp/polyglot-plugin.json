@@ -150,6 +150,7 @@
     "linksWithoutImports": true,
     "localScoping": "noShadow",
     "namespaceGranularity": "directory",
+    "stdPackage": "MintPlayer.Polyglot.Std",
     "moduleLayout": {
       "classSuffix": "Module",
       "separator": ".",
@@ -3186,6 +3187,16 @@
           "case": {
             "when": [
               [
+                { "not": { "eq": ["module.stdNamespace", ""] } },
+                { "line": { "tmpl": ["using global::", { "get": "module.stdNamespace" }, ";"] } }
+              ]
+            ]
+          }
+        },
+        {
+          "case": {
+            "when": [
+              [
                 {
                   "not": {
                     "eq": [
@@ -3386,7 +3397,7 @@
                 { "or": [{ "not": { "eq": ["module.preludeGlobals.count", "0"] } }, { "not": { "eq": ["module.preludeFunctions.count", "0"] } }, { "not": { "eq": ["module.preludeExtensions.count", "0"] } }] },
                 {
                   "block": {
-                    "head": { "tmpl": [ { "call": "csAccess" }, "static partial class PolyglotStd" ] },
+                    "head": { "tmpl": [ { "case": { "when": [ [ { "eq": ["module.stdFunctionsInternal", "true"] }, "internal " ] ], "else": { "call": "csAccess" } } }, "static partial class PolyglotStd" ] },
                     "body": [
                       {
                         "mapDecl": "module.globals",
@@ -3410,7 +3421,8 @@
     "csGlobalDecl": {
                   "line": {
                     "tmpl": [
-                      "internal static readonly ",
+                      { "case": { "when": [ [ { "eq": ["option.access", "public"] }, "public " ] ], "else": "internal " } },
+                      "static readonly ",
                       {
                         "type": "item.type"
                       },

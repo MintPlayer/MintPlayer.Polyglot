@@ -89,6 +89,9 @@ struct RelativeImports {
     std::string style = "esm";
     std::string identifierCharacters = "ascii";
     std::vector<std::string> reserved;
+    // P47: false = a module of another library is loaded by the target's package manager (Composer's autoloader), so it
+    // gets no import statement; true (the default) = it is imported from the library's package.
+    bool libraries = true;
 };
 
 // P43 D18: manifest `moduleLayout` — a target whose module-level functions and values live in a class per module and
@@ -200,6 +203,9 @@ struct BackendSpec {
     NamespaceGranularity namespaceGranularity = NamespaceGranularity::Closure; // P43 D15
     ModuleLayout moduleLayout;                                                  // P43 D18
     RelativeImports relativeImports;                                            // P43 D13
+    // P47 D19 (issue #129): where the shared std package is on this target: what an import of it starts with, or its
+    // namespace on a target with a `moduleLayout`. "" = there is none, so the target cannot build a library.
+    std::string stdPackage;
     // P43 D13: the stem of the file that makes a folder a package (Python `__init__`, the extension is the target's);
     // "" = none. The host writes one, carrying the header, in every output folder from the shared directory down,
     // and a module with that stem is refused.

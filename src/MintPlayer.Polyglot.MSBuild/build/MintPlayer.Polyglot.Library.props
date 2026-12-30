@@ -1,0 +1,14 @@
+<Project>
+
+  <!-- P47 (issue #129): is this project a Polyglot library, so with a "library" block in its pgconfig.json? Shared by this
+       package's .targets and by MintPlayer.Polyglot.Sdk, which must know it at restore time, before this package is there.
+       Set IsPolyglotLibrary in the project to decide it by hand. The file is read into a conditioned property: MSBuild
+       on Linux expands an item's Include even when its condition is false (see _PolyglotEvalListText). -->
+  <PropertyGroup Condition="'$(IsPolyglotLibrary)' == ''">
+    <_PolyglotConfigFile>$([MSBuild]::GetPathOfFileAbove('pgconfig.json', '$(MSBuildProjectDirectory)'))</_PolyglotConfigFile>
+    <_PolyglotConfigText Condition="'$(_PolyglotConfigFile)' != ''">$([System.IO.File]::ReadAllText('$(_PolyglotConfigFile)'))</_PolyglotConfigText>
+    <IsPolyglotLibrary>false</IsPolyglotLibrary>
+    <IsPolyglotLibrary Condition="$([System.Text.RegularExpressions.Regex]::IsMatch($(_PolyglotConfigText), '&quot;library&quot;\s*:'))">true</IsPolyglotLibrary>
+  </PropertyGroup>
+
+</Project>

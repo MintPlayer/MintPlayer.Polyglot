@@ -171,7 +171,7 @@ void run_p30_download() {
         fs::remove_all(base, ec);
         fs::create_directories(base / "sub" / "inner");
         cli::writeFile(base / "pgconfig.json",
-                       "{ \"root\": \"src\", \"targets\": [\"python\"],"
+                       "{ \"targets\": [\"python\"],"
                        " \"dependencies\": { \"python\": \"^0.3.0\" } }");
         const cli::PgConfig pc = cli::loadPgConfig(base / "sub" / "inner");
         check(pc.found && pc.dir == base, "P30 s0: loadPgConfig walks up to the config");

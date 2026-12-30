@@ -160,7 +160,6 @@ The full resolved schema is **§6.3**; the shape in brief (the `.json` extension
 ```jsonc
 // pgconfig.json — workspace config (see §6.3 for the full field spec)
 {
-  "root": ".",
   "dependencies": {                       // ALL plugin packages this codebase needs (npm name → version)
     "@polyglot/csharp":   "1.4.0",        //   a LANGUAGE plugin (a target you compile TO)
     "@polyglot/python":   "0.3.1",        //   a downloaded language plugin — adds Python, no core change
@@ -262,8 +261,7 @@ plugin-format related; this section stays as the distribution/registry context.
 The project manifest, parsed in the CLI/LSP layer (Core stays IO-free). It evolves from the minimal `{root, lib}`
 shipped at P16 to the full form below at P10/P18 — additively, so today's files keep working.
 
-- **`root`** *(string)* — module-resolution root (shipped, P16). Relative imports (`"./x"`) resolve from the file;
-  bare logical imports (`"a.b"`) from `root`.
+- **`root`**: removed in P47. File imports are relative to the importing file; any other path names a library.
 - **`dependencies`** *(map: npm-package-name → version-range)* — **every plugin package this codebase needs.** The
   umbrella dependency set; the lockfile pins each one's integrity. Two *kinds* of entry (distinguished by the
   installed plugin's `kind`, not by pgconfig syntax — see §6.2):

@@ -284,8 +284,8 @@ import * as coll from "std.collections"
 import "./physics"                        // relative user module
 ```
 
-Exactly TS import syntax — `.pg` copied it. `"std.x"` is a logical std module; `"./x"` is
-importer-relative. One file = one module.
+Exactly TS import syntax — `.pg` copied it. `"std.x"` is a std module; `"./x"` is
+importer-relative; any other path names a library, as in Node. One file = one module.
 
 ## False friends — where your TS intuition misleads
 

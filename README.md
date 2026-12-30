@@ -113,11 +113,12 @@ in a shipped release yet; C# / TypeScript / Python are full targets, PHP is a pa
 ## Using the CLI
 
 ```
-polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>] [--root <dir>] [--lib <a,b>]
+polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>] [--lib <a,b>] [--library <dir>]...
                [--target-option <target>.<name>=<value>] [--origin-info]
                [--check] [--watch] [--record <file>] [--depfile <file>]
 polyglot check <input.pg> [--json] [--watch]   # diagnostics only, no output files
 polyglot fmt   <input.pg>                      # canonical re-print of the source
+polyglot pack  --version <version> [--out <dir>]   # the polyglot/ folder of a library's packages
 polyglot lsp                                   # the language server (spawned by editors, stdio JSON-RPC)
 polyglot install <plugin-dir | npm-name>       # add a target plugin to the user cache
 ```
@@ -149,7 +150,6 @@ A `pgconfig.json` next to (or above) your `.pg` files replaces the flags:
 
 ```json
 {
-  "root": ".",
   "lib": ["io", "math"],
   "targets": ["csharp", "typescript"],
   "originInfo": false,
@@ -157,7 +157,7 @@ A `pgconfig.json` next to (or above) your `.pg` files replaces the flags:
 }
 ```
 
-`root` anchors logical imports (`import { a } from "geometry"` → `<root>/geometry.pg`), `lib` is the
+A file is imported by its path from the importing file (`import { a } from "./geometry"`). `lib` is the
 ambient std prelude (so `print`/`Math` resolve without imports), `targets` is the project's target set —
 a bare `polyglot build foo.pg` then emits **all** of them — and `forbiddenIdentifiers` bans names
 project-wide or per target.
@@ -281,6 +281,7 @@ file name that still is not an identifier on the target (`a+b`, an emoji on C#),
 | `csharp.access` | *(C# default, `internal`)* | `public` exposes the generated types and module classes across assemblies (runtime helpers such as `print` stay `internal`) |
 | `csharp.entryPoint` | `true` | `false` drops the `static void Main()` an entry file (one declaring `fn main`) otherwise gets — for an app that owns its entry point: its own `Main` (CS0017) or top-level statements (CS7022) calls `main()` itself |
 | `php.namespace` | *(none)* | the root namespace: `namespace X[\Folder…];` right after `<?php`, so two libraries may define the same names |
+| `typescript.importExtension` | `none` | the extension in relative imports, std files included: `js` for `tsc` with `nodenext` and for a package that Node loads (bundlers accept it too), `ts` for Node's type stripping and `rewriteRelativeImportExtensions` |
 
 An unknown option, an unknown target, or a value that fails the option's pattern is refused up front. A
 namespace or class must agree across files that import each other (and across the roots of one C# project
@@ -344,6 +345,21 @@ reserved-name checks, a **live generated-output preview** ("Show Generated Outpu
 C#/TS/Python beside your `.pg` as you type), and **watch mode** (a status-bar toggle / `polyglot` task
 type runs `build --watch` in the background with errors in the Problems panel). Highlighting works out
 of the box; the language features need the CLI — set `polyglot.cliPath` or have `polyglot` on `PATH`.
+
+## Libraries
+
+A set of `.pg` modules can be a library that other projects import, published as an ordinary package on NuGet, npm, PyPI and
+Packagist:
+
+```pg
+import { Part } from "@acme/circuits/part"
+```
+
+The package holds the generated code and the `.pg` sources, so a class of the library is the same class in `.pg` code and in
+handwritten code. [docs/libraries.md](docs/libraries.md) shows how to make, publish and use one.
+
+The compiler is on npm as well, so a TypeScript project needs no .NET: `npm install --save-dev @mintplayer/polyglot`, then
+`npx polyglot build`.
 
 ## .NET build integration
 

@@ -155,6 +155,7 @@ public:
     // P43 D13: how a crossDirImports target spells a relative specifier, and the package-marker stem (BackendSpec).
     virtual const RelativeImports& relativeImports() const { static const RelativeImports esm; return esm; }
     virtual std::string packageMarker() const { return {}; }
+    virtual std::string stdPackage() const { return {}; } // P47 D19
     virtual bool expressionOnlyLambdas() const { return false; }
     // A native compound assignment on a built-in scalar slot is faithful to the Binary rule (see
     // BackendSpec::nativeCompoundAssign); otherwise lowering expands it with single evaluation.

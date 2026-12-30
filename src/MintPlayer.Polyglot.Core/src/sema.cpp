@@ -534,6 +534,7 @@ public:
             else if (concreteType(it)) values_[v.name] = it;
         }
 
+        diags_.setInBody(true); // P47 D8: a function always declares its return type, so nothing outside depends on a body
         for (std::size_t i = 0; i < unit.functions.size(); ++i) {
             auto& fn = unit.functions[i];
             recordModel_ = model_ && req_ && i < req_->userFunctions; // index the entry file's own bodies only
@@ -556,6 +557,7 @@ public:
             inAsync_ = false;
             recordModel_ = false;
         }
+        diags_.setInBody(false);
         // P40 review r4 #3: a constructor always runs its base class's constructor — `super()` when none is written.
         // When the base constructor needs arguments, an omitted call (or a missing constructor) is C# CS7036 and a
         // TS error, so the subclass must write `super(…)`.
@@ -600,6 +602,7 @@ public:
                                  (isStatic ? "declare a module-level `let`/`const`, or a `static fn`"
                                            : "make it a positional field (with a default), or a computed property"));
             }
+        diags_.setInBody(true);
         for (std::size_t i = 0; i < unit.records.size(); ++i) {
             recordModel_ = model_ && req_ && i < req_->userRecords; // record refs inside user type bodies too
             checkTypeBody(unit.records[i].name, unit.records[i].generics, unit.records[i].members, &unit.records[i].fields);
@@ -625,11 +628,14 @@ public:
             popGenerics(d.generics);
             currentThis_ = tUnknown();
         }
+        diags_.setInBody(false);
         checkMetaHelpers(unit); // P44 D11 (#103): the `Meta` setters' helpers, after every body that could ask for one
         assignLinkNames(unit);
+        diags_.setInBody(true);
         checkThroughCalls(unit); // review r4 (part 2): what an initializer reads through the calls it makes
         // P40 review (A9/B11): reachability, missing returns, field definite assignment, self-comparison.
         checkFlow(unit, diags_);
+        diags_.setInBody(false);
     }
 
 private:

@@ -316,6 +316,30 @@ void s.peek(); void c.get();
 '@ | Set-Content (Join-Path $dir "_barrel_consumer.ts")
 }
 
+# P47 #130: the barrel library as a package for Node: `importExtension: js`, compiled by plain tsc under `nodenext` (which
+# refuses an import without an extension, TS2835), then loaded by Node. The passes below use `bundler`, which hides both.
+function Test-NodeNext {
+    $src = Join-Path $work "_nodenext_src"
+    Copy-Item -Recurse (Join-Path $PSScriptRoot "barrel") $src
+    Push-Location $src
+    try { & $Cli build --target-option typescript.importExtension=js *> (Join-Path $src "build.log") } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { Fail "nodenext: polyglot build failed (see $src\build.log)"; return }
+    $dir = Join-Path $src "out"
+    '{ "type": "module" }' | Set-Content (Join-Path $dir "package.json")
+    Copy-Item (Join-Path $work "env.d.ts") $dir
+    $mods = @(Get-ChildItem $dir -Filter *.ts | Where-Object { $_.Name -notlike "__polyglot_*" -and $_.Name -ne "env.d.ts" })
+    ($mods | ForEach-Object { "export * from `"./$($_.BaseName).js`";" }) -join "`n" | Set-Content (Join-Path $dir "index.ts")
+    $files = @(Get-ChildItem $dir -Filter *.ts | ForEach-Object FullName)
+    $o = Invoke-Tsc --strict --target es2022 --lib es2022 --module nodenext --moduleResolution nodenext --declaration --outDir (Join-Path $dir "dist") @files 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { Write-Host $o; Fail "nodenext: tsc refuses the output of importExtension=js"; return }
+    '{ "type": "module" }' | Set-Content (Join-Path $dir "dist/package.json")
+    'import { shapes, total } from "./index.js"; if (!(total(shapes()) > 0)) throw new Error("wrong total"); console.log("NODENEXT-OK");' |
+        Set-Content (Join-Path $dir "dist/run.js")
+    $o = & node (Join-Path $dir "dist/run.js") 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -or $o -notmatch "NODENEXT-OK") { Write-Host $o; Fail "nodenext: Node cannot load the compiled package"; return }
+    Write-Host "[PASS] importExtension=js: tsc nodenext accepts the package and Node loads it"
+}
+
 # Self-emit one program's TS into $work, then assert it. $stem is the emitted entry basename.
 function Stage-Program($name, $stem, $cliArgs) {
     $dir = Join-Path $work $name
@@ -400,7 +424,7 @@ if ($Staged) {
     foreach ($d in Get-ChildItem $progDir -Directory | Sort-Object Name) {
         $entry = Join-Path $d.FullName "entry.pg"
         if (-not (Test-Path $entry)) { continue }
-        Stage-Program $d.Name "entry" @("build", $entry, "--root", $d.FullName)
+        Stage-Program $d.Name "entry" @("build", $entry)
     }
 }
 
@@ -409,6 +433,7 @@ if (Test-Path $Cli) {
     Stage-Samples
     Stage-Barrel
     Stage-Std
+    Test-NodeNext
 } else {
     Fail "polyglot CLI not found at $Cli — the samples and the barrel case need it"
 }

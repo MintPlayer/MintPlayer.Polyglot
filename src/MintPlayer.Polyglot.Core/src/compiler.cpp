@@ -4,10 +4,13 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <tuple>
 #include <unordered_set>
 
@@ -2621,6 +2624,11 @@ std::string stdModuleBasename(const std::string& module) {
     return kStdBasenamePrefix + tail;
 }
 
+// P47 D19: a std module's file in the shared std package: `std.text.utf8` -> `text_utf8`.
+std::string stdPackageModule(const std::string& module) {
+    return stdModuleBasename(module).substr(std::string(kStdBasenamePrefix).size());
+}
+
 // The embedded .pg source of a first-party std module, or nullptr: the hand-written registry above, then the
 // GENERATED modules (P42 slice 3: the std.encoding pages and their dispatcher, std_encoding_tables.cpp).
 const char* stdModuleSource(const std::string& name) {
@@ -3050,7 +3058,11 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
             canon = imp.path;
         } else { // user module: ask the resolver where it is (none => unresolvable); it is read below, once
             std::optional<std::string> located = resolver ? resolver->locate(imp.path, selfPath) : std::nullopt;
-            if (!located) { diags.error(imp.pos, "unknown module '" + imp.path + "'"); continue; }
+            if (!located) {
+                const std::string why = resolver ? resolver->explain(imp.path, selfPath) : std::string();
+                diags.error(imp.pos, "unknown module '" + imp.path + "'" + (why.empty() ? "" : ": " + why));
+                continue;
+            }
             canon = std::move(*located);
         }
 
@@ -3086,6 +3098,15 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
         if (scope) scope->fileOf[canon] = fileId;
         CompilationUnit mod; // P42 R8 (D16): parsed once per process, whichever closure reaches it first
         if (!parseCached(canon, source, fileId, diags, mod)) return;
+        if (!isStd) // P47 S6: `mod` is this compile's own copy, so the cached parse keeps the imports as written
+            for (const std::string& path : resolver->implicitImports(canon)) {
+                if (std::any_of(mod.imports.begin(), mod.imports.end(), [&](const ImportDecl& d) { return d.path == path; })) continue;
+                ImportDecl d;
+                d.path = path;
+                d.pos.fileId = fileId;
+                d.pos.line = d.pos.col = 1;
+                mod.imports.push_back(std::move(d));
+            }
 
         {
             std::unordered_set<std::string> exports = exportsOf(mod);
@@ -4187,10 +4208,40 @@ struct ModuleEdges {
     }
 };
 
+// P47 D8: removes every body of a library's files in which the checker ignored an error. That code has no complete types, and
+// it is not generated here, so lowering must not see it.
+static void dropBodies(CompilationUnit& unit, const std::set<int>& files) {
+    if (files.empty()) return;
+    for (auto& f : unit.functions)
+        if (files.count(f.pos.fileId)) f.body.clear();
+    for (auto& e : unit.extensions)
+        if (files.count(e.pos.fileId) && (e.exprBody || !e.body.empty())) { // it keeps a body: without one it has no implementation
+            auto nothing = std::make_unique<Stmt>();
+            nothing->kind = StmtKind::Return;
+            nothing->pos = e.pos;
+            e.exprBody.reset();
+            e.body.clear();
+            e.body.push_back(std::move(nothing));
+        }
+    const auto members = [&](auto& decls) {
+        for (auto& d : decls)
+            if (files.count(d.pos.fileId))
+                for (auto& m : d.members) {
+                    m.body.clear();
+                    m.setterBody.clear();
+                    m.exprBody.reset();
+                    m.exprBodied = false;
+                    m.init.reset();
+                }
+    };
+    members(unit.records);
+    members(unit.classes);
+}
+
 bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfig& lib, DiagnosticBag& diags,
                  SemanticModel* model, const SemanticRequest* req, SourceMap* src, ImportGraph* graph = nullptr,
                  std::set<std::string>* importedStd = nullptr, ModuleEdges* edgesOut = nullptr,
-                 bool syntheticEntry = false) {
+                 bool syntheticEntry = false, const std::string& target = {}) {
     ScopeRec scope;
     scope.userModules.insert(""); // the entry
     std::set<std::string> ambient;
@@ -4288,7 +4339,20 @@ bool runFrontEnd(CompilationUnit& unit, ModuleResolver* resolver, const LibConfi
     }
     {
         PhaseTimer timer("sema"); // P43 S1
+        if (src && lib.externalModule) { // P47 D8
+            auto known = std::make_shared<std::map<int, bool>>();
+            diags.setForeignFiles([src, known, &lib, &target](int fid) {
+                auto [at, isNew] = known->emplace(fid, false);
+                if (isNew && fid > 0 && fid < static_cast<int>(src->files.size())) {
+                    const std::optional<ExternalModule> x = lib.externalModule(target, src->files[fid]);
+                    at->second = x && !x->generate; // code that is generated here must be right
+                }
+                return at->second;
+            });
+        }
         check(unit, diags, model, req, src ? &vis : nullptr);
+        diags.setForeignFiles(nullptr);
+        dropBodies(unit, diags.filesWithIgnoredErrors());
     }
     // D16: names are visible only to the module that imports them. Needs the per-module file ids (src).
     if (src && !diags.hasErrors()) {
@@ -4397,6 +4461,82 @@ static std::string moduleBasename(const std::string& canon) {
     return f;
 }
 
+// ---- P47 D19 (issue #129): the shared std package holds the std TYPES, and nothing else that anyone may use ----
+// Two libraries must agree on a type that passes between them (`Set`, `Option`); a function they can each have a copy of.
+// So everything but the types stays ours to change, and the package's public surface is as small as it can be.
+
+template <class M, class F> void forEachTypeList(M& m, F f) {
+    f(m.enums); f(m.unions); f(m.records); f(m.classes); f(m.interfaces);
+}
+// The std module (std.core included) that declares a still-prelude declaration; "" = none (a third-party `lib`).
+template <class D> std::string stdModuleOf(const D& d, const SourceMap& sources) {
+    if (!ir::isPreludeOrigin(d.originModule)) return {};
+    const std::string& file = sources.canon(d.pos.fileId);
+    return file == kCoreModuleName || isStdModuleName(file) ? file : std::string();
+}
+// The origin of a std module's types in a project that takes them from the package; the module's functions keep its name.
+constexpr const char* kStdTypesSuffix = "#types";
+
+// A project that uses the package: its std types get an origin of their own, which the host maps to the package. Returns
+// each such origin -> its std module. Where every file has its own core prelude, the core types stay in it.
+static std::map<std::string, std::string> moveStdTypesToPackage(ir::Module& m, const SourceMap& sources, bool corePerFile) {
+    std::map<std::string, std::string> moved;
+    forEachTypeList(m, [&](auto& decls) {
+        for (auto& d : decls) {
+            const std::string mod = stdModuleOf(d, sources);
+            if (mod.empty() || (corePerFile && mod == kCoreModuleName)) continue;
+            d.originModule = mod + kStdTypesSuffix;
+            moved.emplace(d.originModule, mod);
+        }
+    });
+    return moved;
+}
+
+// The package itself: every std type, and of the functions and values only what the types' own code reaches. Returns the
+// names it keeps.
+static std::set<std::string> keepStdTypesOnly(ir::Module& m, const SourceMap& sources) {
+    std::set<std::string> types;
+    forEachTypeList(m, [&](const auto& decls) {
+        for (const auto& d : decls) if (!stdModuleOf(d, sources).empty()) types.insert(d.name);
+    });
+    std::set<std::string> kept = preludeReach(m, &types);
+    kept.insert(types.begin(), types.end());
+    auto drop = [&](auto& decls, auto reached) {
+        decls.erase(std::remove_if(decls.begin(), decls.end(), [&](const auto& d) {
+            const std::string mod = stdModuleOf(d, sources);
+            return !mod.empty() && mod != kCoreModuleName && !reached(d);
+        }), decls.end());
+    };
+    const auto fn = [&](const ir::Function& d) {
+        return kept.count(d.name) != 0 || (!d.mangledName.empty() && kept.count(d.mangledName) != 0);
+    };
+    drop(m.functions, fn);
+    drop(m.extensions, fn);
+    drop(m.globals, [&](const ir::Global& d) { return kept.count(d.name) != 0; });
+    return kept;
+}
+
+// A std module and the std modules it imports, directly or not. A std file may name only their types: its text must not
+// depend on what the rest of the build uses (P43 D16, rule R1).
+static std::set<std::string> stdModuleClosure(const std::string& module) {
+    std::set<std::string> seen;
+    std::vector<std::string> todo{module};
+    while (!todo.empty()) {
+        const std::string m = todo.back();
+        todo.pop_back();
+        const char* source = stdModuleSource(m);
+        if (!seen.insert(m).second || !source) continue;
+        std::istringstream lines{std::string(source)};
+        for (std::string line; std::getline(lines, line);) {
+            if (line.rfind("import ", 0) != 0) continue;
+            const std::size_t from = line.find("\"std.");
+            const std::size_t to = from == std::string::npos ? from : line.find('"', from + 1);
+            if (to != std::string::npos) todo.push_back(line.substr(from + 1, to - from - 1));
+        }
+    }
+    return seen;
+}
+
 // P42 D21: on a per-file-prelude target, give every non-core std module's LOWERED declarations their module's
 // logical name as origin instead of the prelude sentinel, so the partitioned emit writes the module once as its
 // own shared file (`__polyglot_std_<module>`) and the files using it import it, instead of each file carrying a
@@ -4411,7 +4551,8 @@ static std::string moduleBasename(const std::string& canon) {
 // reads text files carries no `BinaryReader`. Reach is computed on the whole closure, so a module's existence
 // depends on what the root uses or imports, never its bytes.
 static std::set<std::string> moveStdModulesOutOfPrelude(ir::Module& m, const SourceMap& sources,
-                                                        const std::set<std::string>& imported) {
+                                                        const std::set<std::string>& imported,
+                                                        const std::function<bool(const std::string&)>& emitted) {
     auto moduleOf = [&](const auto& d) -> std::string {
         if (!ir::isPreludeOrigin(d.originModule)) return std::string();
         const std::string& file = sources.canon(d.pos.fileId);
@@ -4443,7 +4584,7 @@ static std::set<std::string> moveStdModulesOutOfPrelude(ir::Module& m, const Sou
             for (const auto& mod : mods)
                 if (filed.count(mod)) forced.insert(name);
         const std::size_t before = filed.size();
-        for (const auto& name : preludeReach(m, &forced))
+        for (const auto& name : preludeReachOf(m, emitted, &forced))
             if (auto it = owners.find(name); it != owners.end()) filed.insert(it->second.begin(), it->second.end());
         if (filed.size() == before) break;
     }
@@ -4526,6 +4667,8 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
                                                   const std::map<std::string, std::map<std::string, std::vector<std::string>>>& fnNamesByCanon,
                                                   const std::map<std::string, std::set<std::string>>& spelledRefs,
                                                   const std::map<std::string, std::map<std::string, char>>& unboundByCanon,
+                                                  const std::map<std::string, std::set<std::string>>& emittedByCanon,
+                                                  const std::map<std::string, ExternalModule>& externals,
                                                   const RelativeImports& rel,
                                                   std::vector<std::pair<std::string, std::string>>& problems) {
     std::vector<ir::ModuleImport> out;
@@ -4533,17 +4676,27 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
     // (Node: "does not provide an export named", Python ImportError) although tsc accepts it. A type-only one
     // (manifest `typeOnlyImports`: a TS union or interface) moves out of `names`/`allNames` into `typeNames`; one
     // with no export under that name at all (`unboundImports`: a union case, a Python union) is dropped.
+    // P47 D1 (#131): so is every name the module does not emit on this target (an extern class, a bound extension, an
+    // `expect fn` with no actual here, an attribute no Meta query reads (#102)).
     auto splitTypeOnly = [&](ir::ModuleImport& mi, const std::string& canon) {
-        auto t = unboundByCanon.find(canon);
-        if (t == unboundByCanon.end() || mi.isNamespace) return;
+        if (mi.isNamespace) return;
+        static const std::map<std::string, char> kAllBound;
+        static const std::set<std::string> kNothing;
+        const auto t = unboundByCanon.find(canon);
+        const std::map<std::string, char>& unbound = t == unboundByCanon.end() ? kAllBound : t->second;
+        const auto e = emittedByCanon.find(canon);
+        const std::set<std::string>& emitted = e == emittedByCanon.end() ? kNothing : e->second;
         auto split = [&](std::string& list) {
             std::string keep;
             for (std::size_t p = 0; p < list.size();) {
                 const std::size_t q = list.find(", ", p);
                 const std::string item = list.substr(p, q == std::string::npos ? std::string::npos : q - p);
-                auto how = t->second.find(item.substr(0, item.find(" as ")));
-                if (how == t->second.end() || how->second == 't') {
-                    std::string& dst = how == t->second.end() ? keep : mi.typeNames;
+                const std::string name = item.substr(0, item.find(" as "));
+                const auto how = unbound.find(name);
+                // the entry (canon "") has no list of its own: only a module that is imported is checked
+                const bool exists = canon.empty() || emitted.count(declkey::strip(name)) != 0;
+                if (exists && (how == unbound.end() || how->second == 't')) {
+                    std::string& dst = how == unbound.end() ? keep : mi.typeNames;
                     if (!dst.empty()) dst += ", ";
                     dst += item;
                 }
@@ -4580,6 +4733,16 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
         }
     };
     auto fill = [&](ir::ModuleImport& mi, const std::string& canon, const std::string& base) {
+        if (const auto x = externals.find(canon); x != externals.end()) { // P47: `<package>/<module path>`, in the target's style
+            const char sep = rel.style == "dotted" ? '.' : '/';
+            std::string full = x->second.importRoot + sep;
+            for (const char c : x->second.module) full += c == '/' ? sep : c;
+            mi.library = true;
+            mi.path = full;
+            mi.package = full.substr(0, full.rfind(sep));
+            mi.module = full.substr(full.rfind(sep) + 1);
+            return;
+        }
         if (!crossDir) { mi.path = mi.module = base; return; }
         const RelSpec r = relativeSpecifier(fromDir, outDirOf ? outDirOf(canon) : std::string(), base, rel.style);
         checkDotted(canon, r, base);
@@ -4630,9 +4793,11 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
                              [&](const ImportName& k) { return k.name == n.name && k.alias == n.alias; }))
                 m->names.push_back(n);
     }
+    const auto autoloaded = [&](const std::string& canon) { return !rel.libraries && externals.count(canon) != 0; }; // P47
     for (const auto& ri : merged) {
         auto b = baseByCanon.find(ri.fromCanon);
         if (b == baseByCanon.end()) continue; // imported module contributed no emitted decls
+        if (autoloaded(ri.fromCanon)) continue;
         ir::ModuleImport mi;
         fill(mi, ri.fromCanon, b->second);
         mi.canon = ri.fromCanon;
@@ -4668,6 +4833,7 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
     // A module the source never imported at all (a transitive dependency's type, through a filled default).
     const auto rest = missing;
     for (const auto& entry : rest) {
+        if (autoloaded(entry.first)) continue;
         ir::ModuleImport mi;
         fill(mi, entry.first, baseByCanon.at(entry.first));
         mi.canon = entry.first;
@@ -4798,6 +4964,7 @@ namespace {
 struct LayoutInfo {
     const ModuleLayout* spec = nullptr; // null = the target has no module layout
     std::string rootNs;                 // the root namespace option ("" = the global namespace)
+    std::string stdNs;                  // the std types' namespace: rootNs, or the shared std package's (P47 D19)
     std::map<int, std::string> nsOf;    // file id -> its namespace, spelled with the target's separator
     std::map<int, std::string> classOf; // file id -> its module class: a declaration key ("" = free functions)
     // Every keyed name a reference may need qualified: the user types, union cases and module classes (a module value
@@ -4811,11 +4978,11 @@ struct LayoutInfo {
     // through what it imports, and the ambient ones — never another root's std imports. Null = every one.
     std::vector<std::string> stdTypeImportsFor(const std::string& here, const std::set<std::string>* closure) const {
         std::vector<std::string> out;
-        if (here == rootNs) return out;
+        if (here == stdNs) return out;
         for (const auto& t : stdTypes) {
             if (closure)
                 if (auto mod = stdTypeModule.find(t); mod != stdTypeModule.end() && !closure->count(mod->second)) continue;
-            out.push_back(rootNs.empty() ? t : rootNs + spec->separator + t);
+            out.push_back(stdNs.empty() ? t : stdNs + spec->separator + t);
         }
         return out;
     }
@@ -4901,15 +5068,18 @@ std::vector<std::string> splitOn(const std::string& s, const std::string& sep) {
 // case), nor may a type share its name with a child namespace where that hides it (C#).
 static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& unit, const SourceMap& sources,
                                 int entryFileId, const std::string& entryPath, const std::string& sourceRoot,
-                                const std::string& rootNs, DiagnosticBag& diags, bool syntheticEntry = false) {
+                                const std::string& rootNs, const std::string& stdNs,
+                                const std::map<std::string, ExternalModule>& externals,
+                                DiagnosticBag& diags, bool syntheticEntry = false) {
     LayoutInfo info;
     const ModuleLayout& ml = backend.moduleLayout();
     if (!ml.present) return info;
     info.spec = &ml;
     info.rootNs = rootNs;
-    const std::vector<std::string> root = pathSegments(sourceRoot.empty() ? dirPart(entryPath) : sourceRoot);
-    auto join = [&](const std::vector<std::string>& segs) {
-        std::string ns = rootNs;
+    info.stdNs = stdNs;
+    const std::vector<std::string> ownRoot = pathSegments(sourceRoot.empty() ? dirPart(entryPath) : sourceRoot);
+    auto join = [&](const std::string& from, const std::vector<std::string>& segs) {
+        std::string ns = from;
         for (const auto& s : segs) ns += (ns.empty() ? "" : ml.separator) + s;
         return ns;
     };
@@ -4925,7 +5095,7 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
         const std::string& path = sources.files[fid];
         const int keyFid = firstFid.emplace(path, fid).first->second;
         if (path.rfind("std.", 0) == 0) { // std (and std.core): the root namespace (D12)
-            info.nsOf[fid] = rootNs;
+            info.nsOf[fid] = rootNs; // its functions; its types are in stdNs, which differs with the shared package (P47 D19)
             if (path == kCoreModuleName || !backend.preludePerFile()) {
                 // kept in the prelude: one class (C#), or free helpers each file defines in its own namespace (PHP)
                 info.classOf[fid] = ml.preludeClass;
@@ -4940,6 +5110,23 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
             continue;
         }
         const bool unnamedEntry = fid == entryFileId && entryPath.empty();
+        // P47: a module of another library has that library's source root and root namespace.
+        const auto ext = externals.find(path);
+        const bool external = ext != externals.end();
+        const std::vector<std::string> root = external ? pathSegments(ext->second.sourceRoot) : ownRoot;
+        std::string moduleRootNs = rootNs;
+        if (external && ext->second.generate) { // P47 D14: `App\Libraries\X\Circuits`, apart from the application's own
+            std::vector<std::string> own{"Libraries"};
+            std::string name = ext->second.library;
+            std::replace(name.begin(), name.end(), '/', '.');
+            for (const auto& word : splitOn(name, "."))
+                if (const std::string piece = leadingDigitSafe(pascalWords(!word.empty() && word[0] == '@' ? word.substr(1) : word)); !piece.empty())
+                    own.push_back(piece);
+            moduleRootNs = join(rootNs, own);
+        } else if (external) {
+            const auto o = ext->second.options.find(ml.rootOption);
+            moduleRootNs = o == ext->second.options.end() ? std::string() : o->second;
+        }
         std::vector<std::string> segs;
         if (!unnamedEntry) {
             const std::vector<std::string> dir =
@@ -4971,7 +5158,7 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
                 }
             }
         }
-        info.nsOf[fid] = join(segs);
+        info.nsOf[fid] = join(moduleRootNs, segs);
         // A dotted stem (`app.helpers`, a logical name an in-memory resolver keeps, or a `my.util.pg` file) joins its
         // parts like a std module's name does: `AppHelpersModule`.
         std::string cls;
@@ -4997,14 +5184,14 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
     auto fold = [&](const std::string& s) { return ml.caseInsensitive ? foldAscii(s) : s; };
     auto add = [&](const std::string& keyed, int fid, SourcePos pos, const std::string& what) {
         if (keyed.empty()) return;
+        const bool stdType = !declkey::isKey(keyed) && fid > 0 && fid < static_cast<int>(sources.files.size()) &&
+                             sources.files[fid].rfind("std.", 0) == 0 && what != "the module class";
         if (declkey::isKey(keyed)) info.qualifiable.insert(keyed);
-        else if (fid > 0 && fid < static_cast<int>(sources.files.size()) &&
-                 sources.files[fid].rfind("std.", 0) == 0 && what != "the module class" &&
-                 std::find(info.stdTypes.begin(), info.stdTypes.end(), keyed) == info.stdTypes.end()) {
+        else if (stdType && std::find(info.stdTypes.begin(), info.stdTypes.end(), keyed) == info.stdTypes.end()) {
             info.stdTypes.push_back(keyed);
             info.stdTypeModule[keyed] = sources.files[fid];
         }
-        const std::string ns = info.nsOfFile(fid);
+        const std::string ns = fid == 0 ? rootNs : stdType ? stdNs : info.nsOfFile(fid); // 0: the std library class
         nsShown[fold(ns)] = ns;
         const std::string name = declkey::strip(keyed);
         byNs[fold(ns)][fold(name)].push_back({name, fid, pos, what});
@@ -5066,11 +5253,12 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
                     if (where(m) == "the std library" && m.what != "the module class" && m.what != "the std library class")
                         stdTypes.insert(n);
         for (const auto& [ns, names] : byNs) {
-            if (ns == fold(rootNs)) continue;
+            if (ns == fold(stdNs)) continue;
             for (const auto& [n, members] : names)
                 if (stdTypes.count(n))
                     for (const auto& m : members)
-                        if (where(m) != "the std library") {
+                        if (const auto x = externals.find(sources.files[m.fid]);
+                            where(m) != "the std library" && (x == externals.end() || x->second.generate)) { // P47: its own build judged it
                             diags.error(m.pos, m.what + " '" + m.name + "' has the name of a std library type this build "
                                                         "uses: on target '" + backend.name() + "' it would hide that type "
                                                         "from the other modules of namespace '" + nsShown[ns] +
@@ -5083,6 +5271,7 @@ static LayoutInfo computeLayout(const Backend& backend, const CompilationUnit& u
         // `Root` + folder `line` = namespace `Root.Line`: inside `Root`, the name `Line` reads as that namespace.
         for (const auto& [fid, ns] : info.nsOf) {
             if (ns.size() <= rootNs.size()) continue;
+            if (!rootNs.empty() && ns.compare(0, rootNs.size() + ml.separator.size(), rootNs + ml.separator) != 0) continue; // P47: another library's
             std::string parent = rootNs;
             for (const auto& child : splitOn(rootNs.empty() ? ns : ns.substr(rootNs.size() + ml.separator.size()),
                                              ml.separator)) {
@@ -5434,6 +5623,12 @@ public:
             if (r.path == canon) return r.source;
         return inner_ ? inner_->read(canon) : std::nullopt;
     }
+    std::string explain(const std::string& spec, const std::string& from) override {
+        return inner_ ? inner_->explain(spec, from) : std::string();
+    }
+    std::vector<std::string> implicitImports(const std::string& canon) override {
+        return inner_ ? inner_->implicitImports(canon) : std::vector<std::string>();
+    }
 
 private:
     ModuleResolver* inner_;
@@ -5487,10 +5682,14 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     std::set<std::string> importedStd; // P42: the std modules a user module or the lib config imports
     ModuleEdges moduleEdges;           // P43 D16 (slice 14): each module's downward closure (ModuleEdges::closureOf)
     if (!runFrontEnd(unit, resolver, lib, diags, nullptr, nullptr, &result.sources, &importGraph, &importedStd,
-                     &moduleEdges, many != nullptr)) {
+                     &moduleEdges, many != nullptr, target.name())) {
         result.diagnostics = diags.items();
         return result;
     }
+    if (lib.library) // P47 D17: another project's `Meta` query may ask for an attribute that no query here does
+        for (const auto& r : unit.records)
+            if (r.isAttribute && std::find(unit.metaMaterialized.begin(), unit.metaMaterialized.end(), r.name) == unit.metaMaterialized.end())
+                unit.metaMaterialized.push_back(r.name);
     // P43 D14(c): each root's closure — what compileMany holds each root's result to. (The core-type check covers
     // every user module, roots included: runFrontEnd, slice 14b.)
     std::vector<std::set<std::string>> rootClosure; // per root: it, its imports' closure, the ambient modules
@@ -5517,6 +5716,29 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     for (const auto& d : unit.functions)  note(d.originModule);
     for (const auto& d : unit.extensions) note(d.originModule);
 
+    // P47 (issue #129): the modules of other libraries. They are checked and lowered with the rest, and never emitted.
+    std::map<std::string, ExternalModule> externals; // canon -> its library
+    std::map<std::string, ExternalModule> generated; // P47 D14: a library's modules that this application generates itself
+    if (lib.stdPackage != StdPackage::None && target.backend()->stdPackage().empty()) {
+        diags.error({}, "target '" + target.name() + "' has no shared std package (its plugin declares no 'stdPackage'), so it "
+                        "cannot build a Polyglot library or a project that uses one");
+        result.diagnostics = diags.items();
+        return result;
+    }
+    if (lib.externalModule) {
+        std::set<std::string> unpublished;
+        for (const auto& o : userOrigins) {
+            std::optional<ExternalModule> x = lib.externalModule(target.name(), o);
+            if (!x) continue;
+            if (x->importRoot.empty() && x->generate) { generated.emplace(o, std::move(*x)); continue; }
+            if (x->importRoot.empty() && unpublished.insert(x->library).second)
+                diags.error({}, "library '" + x->library + "' is not published for target '" + target.name() +
+                                    "': its polyglot-library.json names no package for it");
+            externals.emplace(o, std::move(*x));
+        }
+        if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
+    }
+
     // P40 B1: resolve every emitted file's target options against the plugin's declared `options` (unknown /
     // pattern-mismatch refuse), then hold closure-scoped options to one value across the closure — files that
     // reference each other must agree on, e.g., the namespace their declarations live in, or they cannot link.
@@ -5525,10 +5747,13 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         std::set<std::string> reported;
         auto resolveFor = [&](const std::string& origin) {
             std::map<std::string, std::string> given;
-            if (lib.targetOptions) given = lib.targetOptions(target.name(), origin);
+            const auto x = externals.find(origin); // P47: a library's own options, not this project's
+            if (x != externals.end()) given = x->second.options;
+            else if (lib.targetOptions) given = lib.targetOptions(target.name(), origin);
             std::string err;
-            if (!resolveTargetOptions(*target.backend(), given, fileOptions[origin], err) && reported.insert(err).second)
-                diags.error({}, err);
+            if (resolveTargetOptions(*target.backend(), given, fileOptions[origin], err)) return;
+            if (x != externals.end()) err = "library '" + x->second.library + "': " + err;
+            if (reported.insert(err).second) diags.error({}, err);
         };
         if (many) { // P43 D14(c): each root is its closure's entry; the synthetic entry takes the first root's options
             for (const auto& r : *many) resolveFor(r.path);
@@ -5540,7 +5765,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
                     const std::string& want = fileOptions[(*many)[i].path][d.name];
                     if (want != fileOptions[(*many)[0].path][d.name]) return result; // the roots disagree: no sharing
                     for (const auto& o : userOrigins)
-                        if (rootClosure[i].count(o) && fileOptions[o][d.name] != want) return result; // its own error
+                        if (!externals.count(o) && rootClosure[i].count(o) && fileOptions[o][d.name] != want) return result; // its own error
                 }
             }
             fileOptions[""] = fileOptions[(*many)[0].path];
@@ -5554,6 +5779,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
                 if (!d.closureScope) continue;
                 const std::string& want = fileOptions[""][d.name];
                 for (const auto& o : userOrigins) {
+                    if (externals.count(o)) continue; // P47: another library's namespace is its own
                     const std::string& got = fileOptions[o][d.name];
                     if (got == want) continue;
                     diags.error({}, "target option '" + target.name() + "." + d.name +
@@ -5590,13 +5816,19 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     if (many && moduleLayout.present && lib.sourceRoot.empty())
         for (const auto& r : *many)
             if (dirPart(r.path) != dirPart((*many)[0].path)) return result;
+    std::map<std::string, ExternalModule> libraryModules = externals; // P47: with their own source root and namespace
+    libraryModules.insert(generated.begin(), generated.end());
     const LayoutInfo layout =
         computeLayout(*target.backend(), unit, result.sources, entryFileId, many ? (*many)[0].path : entryPath,
                       lib.sourceRoot,
-                      moduleLayout.rootOption.empty() ? std::string() : optionsOf("").count(moduleLayout.rootOption)
+                      lib.stdPackage == StdPackage::Build ? target.backend()->stdPackage() // the package is all std
+                      : moduleLayout.rootOption.empty() ? std::string() : optionsOf("").count(moduleLayout.rootOption)
                                                                             ? optionsOf("").at(moduleLayout.rootOption)
                                                                             : std::string(),
-                      diags, many != nullptr);
+                      lib.stdPackage != StdPackage::None ? target.backend()->stdPackage()
+                      : moduleLayout.rootOption.empty() || !optionsOf("").count(moduleLayout.rootOption)
+                          ? std::string() : optionsOf("").at(moduleLayout.rootOption),
+                      libraryModules, diags, many != nullptr);
     if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
     {
         std::set<std::string> classes;
@@ -5606,7 +5838,13 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
 
     // P19 §7: user identifiers colliding with the target's generated names/globals (or pgconfig-forbidden
     // names) refuse here — the silent-collision miscompiles, made loud.
-    checkReservedNames(unit, *target.backend(), lib.forbiddenIdentifiers, diags, &optionReserved);
+    std::set<int> libraryFiles; // P47: a library's names were accepted when it was packed, under its own config
+    for (std::size_t i = 1; i < result.sources.files.size(); ++i)
+        if (externals.count(result.sources.files[i])) libraryFiles.insert(static_cast<int>(i));
+    std::set<int> generatedFiles; // P47 D14: the target's own names count for these, this project's `forbiddenIdentifiers` do not
+    for (std::size_t i = 1; i < result.sources.files.size(); ++i)
+        if (generated.count(result.sources.files[i])) generatedFiles.insert(static_cast<int>(i));
+    checkReservedNames(unit, *target.backend(), lib.forbiddenIdentifiers, diags, &optionReserved, &libraryFiles, &generatedFiles);
     if (diags.hasErrors()) { result.diagnostics = diags.items(); return result; }
 
     // §4.5 / issue #14: for a multi-file PROJECT build, a target may hoist the shared prelude
@@ -5618,8 +5856,8 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // an entry in another namespace cannot hold them (one file is one namespace), so they move to their own file.
     const bool entryOffRoot = layout.spec && !moduleLayout.preludeClass.empty() &&
                               layout.nsOfFile(entryFileId) != layout.rootNs;
-    const bool splitPrelude =
-        !sharedOnly && target.backend()->sharedPreludeFile() && (lib.sharedPrelude || entryOffRoot);
+    const bool splitPrelude = !sharedOnly && target.backend()->sharedPreludeFile() &&
+                              (lib.sharedPrelude || entryOffRoot);
 
     // P40 A2 backstop: an expression lowering had no rule for is a compiler bug — report it and write nothing,
     // instead of shipping the `__polyglot_unlowered_expr__` placeholder (a runtime-only failure on TS/Python/PHP).
@@ -5644,12 +5882,30 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     stampModuleClasses(whole, layout); // P43 D18
     // P42 D21: where every file carries its own prelude (manifest `preludePerFile`), each non-core std module with
     // emitted declarations becomes a shared file of its own; C# keeps them in the entry or the shared prelude.
-    const std::set<std::string> stdOrigins = target.backend()->preludePerFile() && !sharedOnly
-                                                 ? moveStdModulesOutOfPrelude(whole, result.sources, importedStd)
-                                                 : std::set<std::string>();
+    // P47 D19: with the shared package, the std types come from it, like another library's module; the functions do not.
+    std::map<std::string, std::string> packagedTypes; // their origin -> their std module
+    std::set<std::string> packageKeeps;               // building the package: the names it holds
+    if (lib.stdPackage == StdPackage::Use) {
+        packagedTypes = moveStdTypesToPackage(whole, result.sources, target.backend()->preludePerFile());
+        // A std module gets a file here when this project's own modules import it or call it, not when a library does. The
+        // ambient modules (`lib`) include the libraries' too, so of those only a called one gets a file.
+        importedStd.clear();
+        for (const auto& [importer, imports] : moduleEdges.edges)
+            if (!externals.count(importer) && !ir::isStdOrigin(importer))
+                for (const auto& canon : imports)
+                    if (ir::isStdOrigin(canon)) importedStd.insert(canon);
+    } else if (lib.stdPackage == StdPackage::Build)
+        packageKeeps = keepStdTypesOnly(whole, result.sources);
+    for (const auto& [origin, mod] : packagedTypes)
+        externals.emplace(origin, ExternalModule{"std", target.backend()->stdPackage(), stdPackageModule(mod), {}, {}});
+    const std::set<std::string> stdOrigins =
+        target.backend()->preludePerFile() && !sharedOnly
+            ? moveStdModulesOutOfPrelude(whole, result.sources, importedStd,
+                                         [&](const std::string& o) { return !externals.count(o); })
+            : std::set<std::string>();
 
     // Empty user and std origins => a single-file program: take the exact historical path (byte-identical output).
-    if (userOrigins.empty() && stdOrigins.empty() && !splitPrelude && !sharedOnly && !many) { // single-file
+    if (userOrigins.empty() && stdOrigins.empty() && !splitPrelude && packagedTypes.empty() && !sharedOnly && !many) { // single-file
         ir::Module& module = whole;
         pruneUnreachablePrelude(module); // P40 §0: only the prelude this program reaches
         deriveAttrImports(module);       // P41 D5: the import lines the kept declarations use
@@ -5657,6 +5913,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         if (layout.spec) { // P43 D18
             module.moduleNamespace = layout.nsOfFile(entryFileId);
             module.moduleClass = layout.classOfFile(entryFileId);
+            module.stdFunctionsInternal = lib.stdPackage != StdPackage::None;
             const std::set<std::string> closure = moduleEdges.closureOf("");
             module.stdTypeImports = layout.stdTypeImportsFor(module.moduleNamespace, &closure);
         }
@@ -5687,7 +5944,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     std::map<std::string, std::string> baseByCanon; // canon -> emitted basename
     std::set<std::string> seenBase;                 // folded
     for (const auto& canon : stdOrigins) {
-        const std::string base = stdModuleBasename(canon);
+        const std::string base = lib.stdPackage == StdPackage::Build ? stdPackageModule(canon) : stdModuleBasename(canon);
         // `std.a_b` and `std.a.b` would both be `__polyglot_std_a_b`: the registry must never name two such modules.
         if (!seenBase.insert(foldBasename(base)).second) {
             diags.error({}, "internal compiler error: two std modules map to the file '" + base +
@@ -5697,6 +5954,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         }
         baseByCanon[canon] = base;
     }
+    for (const auto& [origin, mod] : packagedTypes) baseByCanon[origin] = stdPackageModule(mod); // P47 D19: no file here
     for (const auto& canon : userOrigins) {
         std::string base = moduleBasename(canon);
         if (foldBasename(base) == kPreludeBasename) {
@@ -5710,7 +5968,10 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             result.diagnostics = diags.items();
             return result;
         }
-        if (!seenBase.insert(foldBasename(base)).second) {
+        if (externals.count(canon)) { baseByCanon[canon] = base; continue; } // P47: it gets no file here
+        // P47 D14: a generated library has a folder of its own, so its file may have the name of one of the application's.
+        const std::string folder = generated.count(canon) && lib.moduleOutputDir ? lib.moduleOutputDir(canon) + "/" : std::string();
+        if (!seenBase.insert(folder + foldBasename(base)).second) {
             diags.error({}, "module linking: two imported modules share the basename '" + base +
                                 "' (v1 emits flat output; give them distinct file names)");
             result.diagnostics = diags.items();
@@ -5743,13 +6004,20 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // Review r7: per module, the declarations this target emits with no runtime binding (manifest data):
     // name -> 't' (a type only: `typeNames`) or 'u' (no export under that name: dropped).
     std::map<std::string, std::map<std::string, char>> unboundByCanon;
+    // P47 D1 (#131): the names each module emits on this target, without their module key. The one test of whether an
+    // import may name something; a module that emits nothing has no entry.
+    std::map<std::string, std::set<std::string>> emittedByCanon;
     // Review r7: every interface name of the closure — a file keeps only its own declarations, but a class
     // implementing an IMPORTED interface still needs TS/PHP `implements`.
     std::vector<std::string> allInterfaceNames;
     {
         const ir::Module& m = whole;
+        // An `actual` for another target is in the module, but this target does not emit it (P47 D1).
+        auto emittedHere = [&](const ir::Function& d) {
+            return d.actualTarget.empty() || d.actualTarget == target.backend()->name();
+        };
         for (const auto& d : m.functions)
-            if (d.originModule != kPreludeOrigin && !d.originModule.empty() && !d.mangledName.empty() && d.mangledName != d.name)
+            if (emittedHere(d) && d.originModule != kPreludeOrigin && !d.originModule.empty() && !d.mangledName.empty() && d.mangledName != d.name)
                 fnNamesByCanon[d.originModule][d.name].push_back(d.mangledName);
         for (const auto& d : m.extensions) // r6: an extension emitted under its free-function name (a shared name)
             if (d.originModule != kPreludeOrigin && !d.originModule.empty() && !d.mangledName.empty() && d.mangledName != d.name)
@@ -5767,7 +6035,13 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             for (const auto& d : m.globals) add(d.originModule, d.name);
             for (const auto& d : m.extensions) add(d.originModule, d.mangledName.empty() ? d.name : d.mangledName);
             for (const auto& d : m.functions) // P44 D14 (#103): a module-private helper is no name an importer names
-                if (!d.modulePrivate) add(d.originModule, d.mangledName.empty() ? d.name : d.mangledName);
+                if (!d.modulePrivate && emittedHere(d)) add(d.originModule, d.mangledName.empty() ? d.name : d.mangledName);
+            for (const auto& [origin, names] : byOrigin)
+                for (const auto& n : names) emittedByCanon[origin].insert(declkey::strip(n));
+            // A union's cases are names of its module too; `unboundImports` says where they have no binding.
+            for (const auto& d : m.unions)
+                if (d.originModule != kPreludeOrigin && !d.originModule.empty())
+                    for (const auto& c : d.cases) emittedByCanon[d.originModule].insert(declkey::strip(c.name));
             for (const auto& [origin, names] : byOrigin) {
                 std::string joined;
                 for (const auto& n : names) { if (!joined.empty()) joined += ", "; joined += n; }
@@ -5795,24 +6069,15 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         };
         classify(target.backend()->typeOnlyImports(), 't');
         classify(target.backend()->unboundImports(), 'u');
-        // P44 D7 (issue #102): an attribute record lowering skipped — attached, but no Meta query of the build reads it,
-        // so it emits nothing (SPEC §9) — has no runtime binding on any target. An importer that names it only to
-        // attach it (`[NeverQueried(2)] var b`) used to import a name its module never exports: TS2305, and a Python
-        // ImportError at run time. Whether the record is emitted is the build-level fact lowering read
-        // (unit.metaMaterialized, D16's L3 exception), so the importer now agrees with the attribute's module.
-        {
-            const std::set<std::string> materialized(unit.metaMaterialized.begin(), unit.metaMaterialized.end());
-            for (const auto& r : unit.records)
-                if (r.isAttribute && !materialized.count(r.name) && r.originModule != kPreludeOrigin && !r.originModule.empty())
-                    unboundByCanon[r.originModule][r.name] = 'u';
-        }
         for (const auto& d : m.interfaces) allInterfaceNames.push_back(d.name);
     }
     // P40 §0: what the whole closure reaches of the prelude — the union a file holding the prelude on behalf of
     // OTHER files (the C# entry, or the split prelude file) keeps. Computed at most once, on demand.
     std::optional<std::set<std::string>> closureReach;
     auto wholeReach = [&]() -> const std::set<std::string>& {
-        if (!closureReach) closureReach = preludeReach(whole);
+        if (!closureReach) // P47: what only another library's code reaches is in that library's package
+            closureReach = externals.empty() ? preludeReach(whole)
+                                             : preludeReachOf(whole, [&](const std::string& o) { return !externals.count(o); });
         return *closureReach;
     };
     // P42 R8 (D16): every origin's declaration slots, once — `whole` is final here, and a slice returns what it
@@ -5826,6 +6091,8 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     std::map<std::string, int> fileIdByOrigin;
     for (std::size_t f = 1; f < result.sources.files.size(); ++f)
         fileIdByOrigin.emplace(result.sources.files[f], static_cast<int>(f));
+    for (const auto& [origin, mod] : packagedTypes)
+        if (auto it = fileIdByOrigin.find(mod); it != fileIdByOrigin.end()) fileIdByOrigin.emplace(origin, it->second);
     auto fileIdOfOrigin = [&](const std::string& origin) {
         auto it = fileIdByOrigin.find(origin);
         return it == fileIdByOrigin.end() ? 0 : it->second;
@@ -5875,13 +6142,17 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         if (layout.spec) { // P43 D18: the prelude file is in the root namespace, holding no module's class
             const int fid = importOrigin.empty() ? entryFileId : fileIdOfOrigin(importOrigin);
             m.moduleNamespace = fid ? layout.nsOfFile(fid) : layout.rootNs;
+            m.stdNamespace = !packagedTypes.empty() && m.moduleNamespace != layout.stdNs ? layout.stdNs : std::string();
+            m.stdFunctionsInternal = lib.stdPackage != StdPackage::None;
             m.moduleClass = fid ? layout.classOfFile(fid) : std::string();
             // P43 D16 (slice 14): a module's file names the std types of its own downward closure (a std file and the
             // prelude file are in the root namespace, which names none)
             const bool userFile = importOrigin.empty() || moduleEdges.edges.count(importOrigin) ||
                                   (fid && !ir::isStdOrigin(importOrigin) && importOrigin != kPreludeBasename);
-            const std::set<std::string> closure = userFile ? moduleEdges.closureOf(importOrigin) : std::set<std::string>();
-            m.stdTypeImports = layout.stdTypeImportsFor(m.moduleNamespace, userFile ? &closure : nullptr);
+            const bool stdFile = ir::isStdOrigin(importOrigin); // P47 D19: it names the package's types
+            const std::set<std::string> closure = userFile  ? moduleEdges.closureOf(importOrigin)
+                                                  : stdFile ? stdModuleClosure(importOrigin) : std::set<std::string>();
+            m.stdTypeImports = layout.stdTypeImportsFor(m.moduleNamespace, userFile || stdFile ? &closure : nullptr);
             m.moduleIsStd = ir::isStdOrigin(importOrigin);
         }
         m.originInfo = lib.originInfo;      // P38: off => byte-identical
@@ -5894,7 +6165,8 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         m.imports = buildImports(importGraph, importOrigin, baseByCanon,
                                  target.backend()->linksWithoutImports(),
                                  target.backend()->crossDirImports(), outDirOf, allNamesByCanon,
-                                 fnNamesByCanon, spelledRefs, unboundByCanon, target.backend()->relativeImports(),
+                                 fnNamesByCanon, spelledRefs, unboundByCanon, emittedByCanon, externals,
+                                 target.backend()->relativeImports(),
                                  importProblems);
         for (const auto& [canon, message] : importProblems) // at the file to rename; once (a file may be emitted twice)
             if (importNamesRefused.insert(message).second)
@@ -5929,7 +6201,8 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     };
 
     if (sharedOnly) { // P40 §0 phase 2: the shared prelude alone, pruned to the union across roots
-        const std::set<std::string> unionReach(sharedOnly->names.begin(), sharedOnly->names.end());
+        std::set<std::string> unionReach(sharedOnly->names.begin(), sharedOnly->names.end());
+        unionReach.insert(packageKeeps.begin(), packageKeeps.end()); // P47 D19: building the package
         result.code = emitKeep({kPreludeOrigin}, kPreludeBasename, &unionReach);
         result.origins = lastOrigins;
         result.diagnostics = diags.items(); // warnings reach the host on success too (P40 A1)
@@ -5953,7 +6226,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             r.code = emitFile(root.path);
             r.origins = lastOrigins;
             for (const auto& canon : userOrigins) { // in its own compile's order (userOrigins is sorted)
-                if (canon == root.path || !rootClosure[i].count(canon)) continue;
+                if (canon == root.path || !rootClosure[i].count(canon) || externals.count(canon)) continue;
                 if (done.count(canon) || (lib.moduleProduced && lib.moduleProduced(canon, baseByCanon[canon]))) {
                     ModuleFile mf{baseByCanon[canon], {}, canon, {}};
                     mf.produced = true;
@@ -5965,7 +6238,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
                 done.insert(canon);
             }
             for (const auto& canon : stdOrigins) {
-                if (!rootClosure[i].count(canon)) continue;
+                if (!rootClosure[i].count(canon) || externals.count(canon)) continue;
                 auto it = stdFiles.find(canon);
                 if (it == stdFiles.end()) {
                     std::string code = emitFile(canon);
@@ -5977,7 +6250,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             }
             if (splitPrelude) { // the root's reach and linked std modules, for the host's union (compileSharedPrelude)
                 const std::set<std::string> reach =
-                    preludeReachOf(whole, [&](const std::string& o) { return rootClosure[i].count(o) != 0; });
+                    preludeReachOf(whole, [&](const std::string& o) { return rootClosure[i].count(o) != 0 && !externals.count(o); });
                 r.preludeReach.names.assign(reach.begin(), reach.end());
                 for (const auto& mod : rootClosure[i])
                     if (mod.rfind("std.", 0) == 0 && mod != kCoreModuleName) r.preludeReach.stdModules.push_back(mod);
@@ -6007,6 +6280,7 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     result.code = emitFile(""); // the entry file (the CLI names it after the input)
     result.origins = lastOrigins; // P38
     for (const auto& canon : userOrigins) {
+        if (externals.count(canon)) continue; // P47: another library's module
         if (lib.moduleProduced && lib.moduleProduced(canon, baseByCanon[canon])) { // P42 R8: the host has it
             ModuleFile mf{baseByCanon[canon], {}, canon, {}};
             mf.produced = true;
@@ -6098,6 +6372,25 @@ EmitResult compileSharedPrelude(const BackendHandle& target, const PreludeReach&
     LibConfig l = lib;
     l.sharedPrelude = false;
     return compileImpl(synth, target, nullptr, l, std::string(), &unionReach);
+}
+
+EmitResult compileStdPackage(const BackendHandle& target, const LibConfig& lib) {
+    std::string synth;
+    for (const auto& m : Compiler::stdModules()) synth += "import \"" + m + "\"\n";
+    LibConfig l = lib;
+    l.libs.clear();
+    l.sharedPrelude = false;
+    l.stdPackage = StdPackage::Build;
+    if (target.ok() && !target.backend()->preludePerFile()) { // the std is one prelude: one file
+        const PreludeReach every;
+        EmitResult r = compileImpl(synth, target, nullptr, l, std::string(), &every);
+        if (r.ok) r.modules.push_back({"PolyglotStd", r.code, "", {}});
+        r.code.clear();
+        return r;
+    }
+    EmitResult r = compileImpl(synth, target, nullptr, l, std::string(), nullptr);
+    r.code.clear(); // the importing file itself
+    return r;
 }
 
 std::vector<std::string> importSpecifiers(const std::string& source) {

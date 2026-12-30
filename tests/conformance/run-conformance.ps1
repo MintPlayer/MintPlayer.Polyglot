@@ -248,7 +248,6 @@ function Invoke-ProgramWorker {
 
         # 2. ONE config-sourced multi-target build (no --target; the pgconfig decides).
         $buildArgs = @("build", $entry, "--lib", "io", "--out", $dir)
-        if ($isDir) { $buildArgs += @("--root", $dir) }
         $buildOut = & $Cli @buildArgs 2>&1 | Out-String
         if ($LASTEXITCODE -ne 0) {
             $lines.Add("[FAIL] $name (transpile failed): $($buildOut.Trim())")
@@ -429,7 +428,6 @@ function Invoke-ProgramWorker {
         # refusal; WARN (not fail) if it now transpiles — the pin is stale, narrow it.
         if (($expectedRefusers -contains $name) -and ($tested -contains 'php')) {
             $probeArgs = @("build", $entry, "--target", "php", "--lib", "io", "--out", (Join-Path $dir "_phpprobe"))
-            if ($isDir) { $probeArgs += @("--root", $dir) }
             & $Cli @probeArgs *> $null
             if ($LASTEXITCODE -ne 0) {
                 $lines.Add("[PASS] $name (php refused by design)")

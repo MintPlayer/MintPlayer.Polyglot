@@ -53,6 +53,7 @@ int main() {
     run_p44();
     run_p45();
     run_p46();
+    run_p47();
 
     if (g_failures == 0) {
         std::cout << "\nAll tests passed.\n";

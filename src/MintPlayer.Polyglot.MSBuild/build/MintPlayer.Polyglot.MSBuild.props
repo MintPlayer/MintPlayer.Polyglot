@@ -6,11 +6,10 @@
        @(PolyglotFile) items in the project. -->
 
   <PropertyGroup>
-    <!-- Optional knobs: the ambient std prelude (the CLI lib flag, e.g. io,math) and the module root.
+    <!-- Optional knobs: the ambient std prelude (the CLI lib flag, e.g. io,math).
          PolyglotHostRid / PolyglotTool are also overridable here; their DEFAULTS are computed in the
          .targets file — the SDK hasn't defined NETCoreSdkPortableRuntimeIdentifier yet at props time. -->
     <PolyglotLib Condition="'$(PolyglotLib)' == ''"></PolyglotLib>
-    <PolyglotRoot Condition="'$(PolyglotRoot)' == ''">$(MSBuildProjectDirectory)</PolyglotRoot>
     <!-- P38 / issue #69: opt in to source-origin info so a coverage run over the generated C# attributes
          hits back to the .pg (path AND line numbers) instead of reporting nothing for code in obj/.
          Off by default — the generated code is byte-identical without it. -->
@@ -20,8 +19,15 @@
     <PolyglotTargets Condition="'$(PolyglotTargets)' == ''"></PolyglotTargets>
   </PropertyGroup>
 
+  <!-- P47 (issue #129): the .pg files of installed libraries are not this project's. `polyglot\` is what `polyglot pack`
+       writes by default; a folder of that name with the project's own sources has no manifest and stays in. -->
+  <PropertyGroup>
+    <_PolyglotInstalled>**\node_modules\**;**\vendor\*\*\polyglot\**;**\vendor\mintplayer\polyglot-std\**;**\site-packages\**</_PolyglotInstalled>
+    <_PolyglotInstalled Condition="Exists('$(MSBuildProjectDirectory)\polyglot\polyglot-library.json')">$(_PolyglotInstalled);polyglot\**</_PolyglotInstalled>
+  </PropertyGroup>
+
   <ItemGroup>
-    <PolyglotFile Include="**\*.pg" Exclude="$(DefaultItemExcludes);bin\**;obj\**" />
+    <PolyglotFile Include="**\*.pg" Exclude="$(DefaultItemExcludes);bin\**;obj\**;$(_PolyglotInstalled)" />
     <!-- Make .pg files visible in the IDE's solution explorer. -->
     <None Include="@(PolyglotFile)" Condition="'$(EnableDefaultItems)' != 'false'" />
     <!-- (UpToDateCheckInput is declared in the .targets, after the project body: P40 review r3.) -->

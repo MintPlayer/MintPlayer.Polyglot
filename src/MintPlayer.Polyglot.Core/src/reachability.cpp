@@ -655,8 +655,9 @@ std::set<std::string> preludeReach(const ir::Module& m, const std::set<std::stri
     return reachFrom(m, [](const std::string& o) { return !ir::isPreludeOrigin(o); }, forcedReach);
 }
 
-std::set<std::string> preludeReachOf(const ir::Module& m, const std::function<bool(const std::string&)>& inClosure) {
-    return reachFrom(m, [&](const std::string& o) { return !ir::isPreludeOrigin(o) && inClosure(o); }, nullptr);
+std::set<std::string> preludeReachOf(const ir::Module& m, const std::function<bool(const std::string&)>& inClosure,
+                                     const std::set<std::string>* forcedReach) {
+    return reachFrom(m, [&](const std::string& o) { return !ir::isPreludeOrigin(o) && inClosure(o); }, forcedReach);
 }
 
 std::set<std::string> pruneUnreachablePrelude(ir::Module& m, const std::set<std::string>* forcedReach) {

@@ -49,6 +49,8 @@
 #include "inflate.hpp"  // P30 slice 0: the auto-download primitives (same include path as watch.hpp)
 #include "lockfile.hpp" // P30 slice 2: the pgconfig.lock.json pin + the versioned plugin cache
 #include "outputsink.hpp" // P40 B5 + D17: the one writer, the outputs record, owned scopes
+#include "library.hpp"
+#include "moduleresolver.hpp"
 #include "pgconfig.hpp"
 #include "plugincache.hpp"
 #include "pluginresolve.hpp" // P30 slice 3: the auto-download pipeline
@@ -206,3 +208,4 @@ void run_p43();               // P43 (issues #85, #86, #89–#99): the spikes an
 void run_p44();               // P44 (issues #101–#104, #106–#108): the Mercator batch's pins
 void run_p45();               // P45 (issues #112, #111, #74 F1): the same result on every target
 void run_p46();               // P46 (issues #122-#126): the generated TypeScript type-checks
+void run_p47();               // P47 (issues #129-#131): Polyglot libraries, import extensions, leaked imports

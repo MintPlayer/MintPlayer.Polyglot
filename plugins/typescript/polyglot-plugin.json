@@ -1,6 +1,13 @@
 {
   "schema": 2,
   "name": "typescript",
+  "options": {
+    "importExtension": {
+      "default": "none",
+      "pattern": "^(none|js|ts)$",
+      "scope": "closure"
+    }
+  },
   "crossDirImports": true,
   "preludePerFile": true,
   "originMapping": {
@@ -63,6 +70,7 @@
     "nullLit": "null",
     "localScoping": "lexical",
     "namespaceGranularity": "file",
+    "stdPackage": "@mintplayer/polyglot-std",
     "relativeImports": { "style": "esm" },
     "identifiers": {
       "reserved": [
@@ -3226,7 +3234,7 @@
               "when": [
                 [
                   { "not": { "eq": ["item.typeNames", ""] } },
-                  { "line": { "tmpl": ["import type { ", { "get": "item.typeNames" }, " } from \"", { "get": "item.path" }, "\";"] } }
+                  { "line": { "tmpl": ["import type { ", { "get": "item.typeNames" }, " } from \"", { "call": "tsSpecifier" }, "\";"] } }
                 ]
               ]
             }
@@ -3256,9 +3264,7 @@
                           "get": "item.ns"
                         },
                         " from \"",
-                        {
-                          "get": "item.path"
-                        },
+                        { "call": "tsSpecifier" },
                         "\";"
                       ]
                     }
@@ -3279,24 +3285,20 @@
                           "get": "item.names"
                         },
                         " } from \"",
-                        {
-                          "get": "item.path"
-                        },
+                        { "call": "tsSpecifier" },
                         "\";"
                       ]
                     }
                   ],
                   [
                     { "not": { "eq": ["item.allNames", ""] } },
-                    { "tmpl": ["import { ", { "get": "item.allNames" }, " } from \"", { "get": "item.path" }, "\";"] }
+                    { "tmpl": ["import { ", { "get": "item.allNames" }, " } from \"", { "call": "tsSpecifier" }, "\";"] }
                   ]
                 ],
                 "else": {
                   "tmpl": [
                     "import \"",
-                    {
-                      "get": "item.path"
-                    },
+                    { "call": "tsSpecifier" },
                     "\";"
                   ]
                 }
@@ -3423,6 +3425,11 @@
         }
       ]
     },
+    "tsSpecifier": { "tmpl": [ { "get": "item.path" }, { "case": { "when": [
+      [ { "eq": ["item.isLibrary", "true"] }, "" ],
+      [ { "eq": ["option.importExtension", "js"] }, ".js" ],
+      [ { "eq": ["option.importExtension", "ts"] }, ".ts" ]
+    ], "else": "" } } ] },
     "tsExport": {
       "case": {
         "when": [

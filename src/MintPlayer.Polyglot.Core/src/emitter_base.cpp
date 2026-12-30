@@ -1832,6 +1832,8 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
             if (k < m_.stdTypeImports.size()) return m_.stdTypeImports[k];
         }
     }
+    if (path == "module.stdNamespace")     return m_.stdNamespace; // P47 D19
+    if (path == "module.stdFunctionsInternal") return m_.stdFunctionsInternal ? "true" : "false"; // P47 D19
     if (path == "module.isStd")            return m_.moduleIsStd ? "true" : "false"; // P43 D18
     if (path == "module.namespace")        return m_.moduleNamespace; // P43 D18 ("" = the global namespace)
     if (path == "module.class")            return m_.moduleClass;     // P43 D18: a declaration key
@@ -1865,6 +1867,7 @@ std::string ModuleDeclCtx::get(const std::string& path) const {
         if (f == "allNames")    return m_.imports[i].allNames; // P40 B3: bare import -> every name
         if (f == "typeNames")   return m_.imports[i].typeNames; // review r7: no runtime binding (typeOnlyImports)
         if (f == "isNamespace") return m_.imports[i].isNamespace ? "true" : "false";
+        if (f == "isLibrary")   return m_.imports[i].library ? "true" : "false"; // P47: from another library's package
         if (f == "ns")          return m_.imports[i].ns;
     }
     return "";

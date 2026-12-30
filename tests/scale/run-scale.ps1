@@ -85,7 +85,7 @@ function Invoke-Timed([string]$proj, [string]$log) {
         } else {
             $inputs = @(Get-ChildItem -Path src -Filter *.pg | Sort-Object Name | ForEach-Object { "src/$($_.Name)" })
             # P43 S1: --timings appends the per-phase totals to the log; the cold builds print them below.
-            & $Cli build @inputs --out out --root . --only $Target --timings *> $log
+            & $Cli build @inputs --out out --only $Target --timings *> $log
         }
         $rc = $LASTEXITCODE
     } finally {
@@ -211,7 +211,7 @@ if ($CountInstructions) {
         $inputs = @(Get-ChildItem -Path src -Filter *.pg | Sort-Object Name | ForEach-Object { "src/$($_.Name)" })
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         & valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null `
-            $using:Cli build @inputs --out out --root . --only $using:Target *> $log
+            $using:Cli build @inputs --out out --only $using:Target *> $log
         $rc = $LASTEXITCODE
         $m = Select-String -Path $log -Pattern 'I\s+refs:\s+([\d,]+)' | Select-Object -Last 1
         $count = if ($m) { [long]($m.Matches[0].Groups[1].Value -replace ',', '') } else { [long]0 }

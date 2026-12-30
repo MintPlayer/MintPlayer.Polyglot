@@ -22,9 +22,9 @@ namespace MintPlayer.Polyglot.VisualStudio
     {
         public string Name => "Polyglot Language Server";
 
-        // Mirror the VS Code client's initializationOptions. `root` is left null: the server locates each file's
-        // nearest pgconfig.json itself (its contextFor walk-up), so an explicit workspace root isn't required.
-        public object InitializationOptions => new { root = (string)null, lib = "io,math" };
+        // Mirror the VS Code client's initializationOptions. The server locates each file's
+        // nearest pgconfig.json itself (its contextFor walk-up), so no workspace root is sent.
+        public object InitializationOptions => new { lib = "io,math" };
 
         public IEnumerable<string> ConfigurationSections => null;
         public IEnumerable<string> FilesToWatch => null;

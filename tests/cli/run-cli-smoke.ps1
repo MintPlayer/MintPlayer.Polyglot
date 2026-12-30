@@ -70,7 +70,7 @@ try {
     # the same run. Extended (P35 slice 3) from one program to three representative shapes, because the merged
     # conformance runner now relies on this single-vs-per-target equivalence for its whole corpus:
     #   - counter.pg       : the simple single-file, all four targets
-    #   - modular/         : a multi-file program (co-emitted modules vs per-target runs, --root)
+    #   - modular/         : a multi-file program (co-emitted modules vs per-target runs)
     #   - operators_full.pg: a pinned PHP refuser under its 3-target config (csharp/typescript/python; php
     #                        excluded because it refuses) vs per-target runs of those three
     $extOf = @{ csharp = "cs"; typescript = "ts"; python = "py"; php = "php" }
@@ -93,7 +93,6 @@ try {
 
         $single = Join-Path $case "single"
         $singleArgs = @("build", $entry, "--lib", "io", "--out", $single)
-        if ($isDir) { $singleArgs += @("--root", $case) }
         & $Cli @singleArgs *> $null
         if ($LASTEXITCODE -ne 0) { Write-Host "        ${label}: single config-sourced build failed"; return $false }
 
@@ -102,7 +101,6 @@ try {
             $ext = $extOf[$t]
             $sepDir = Join-Path $case "sep-$t"
             $sepArgs = @("build", $entry, "--target", $t, "--lib", "io", "--out", $sepDir)
-            if ($isDir) { $sepArgs += @("--root", $case) }
             & $Cli @sepArgs *> $null
             if ($LASTEXITCODE -ne 0) { Write-Host "        ${label}/${t}: per-target build failed"; $ok = $false; continue }
             foreach ($f in Get-ChildItem $single -Filter "*.$ext") {
@@ -1220,7 +1218,7 @@ try {
                 $x = New-Proj (Join-Path $parent "Proj") $h4cfg @{ "a.pg" = $fnA }
                 if ($shape -eq "msbuild") {
                     $typed = Join-Path $parent "proj"
-                    $flags = @("build", (Join-Path $typed "a.pg"), "--out", "obj/Debug/net10.0/polyglot/.", "--root", $typed,
+                    $flags = @("build", (Join-Path $typed "a.pg"), "--out", "obj/Debug/net10.0/polyglot/.",
                                "--record", "obj/Debug/net10.0/polyglot.outputs.json", "--build-owned", "obj/Debug/net10.0/polyglot/.")
                     $rc = PgTypedCwd $typed ($flags + @("--check"))
                     $rb = PgTypedCwd $typed $flags
@@ -1423,11 +1421,11 @@ try {
                 Copy-Item -Recurse (Join-Path $prog.FullName "*") $case
                 Set-Content -LiteralPath (Join-Path $case "pgconfig.json") -Value '{ "targets": ["typescript"] }'
                 $whole = Join-Path $case "whole"
-                & $Cli build (Join-Path $case "entry.pg") --lib io --out $whole --root $case *> $null
+                & $Cli build (Join-Path $case "entry.pg") --lib io --out $whole *> $null
                 if ($LASTEXITCODE -ne 0) { $skipped++; Write-Host "        $($prog.Name): whole-program build failed (skipped)"; continue }
                 foreach ($mod in Get-ChildItem $case -Filter "*.pg" -File | Where-Object { $_.Name -ne "entry.pg" }) {
                     $aloneDir = Join-Path $case "alone-$($mod.BaseName)"
-                    & $Cli build $mod.FullName --lib io --out $aloneDir --root $case *> $null
+                    & $Cli build $mod.FullName --lib io --out $aloneDir *> $null
                     $inWhole = Join-Path $whole "$($mod.BaseName).ts"; $inAlone = Join-Path $aloneDir "$($mod.BaseName).ts"
                     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $inWhole) -or -not (Test-Path $inAlone)) { $skipped++; continue }
                     $compared++
@@ -1544,6 +1542,148 @@ try {
             Check ($hostRc -eq 0 -and $hostOut -match 'T95-OK') `
                 "P42 T9.5: a Node host import()s the cp932 page, reader.pg decodes with its Encoding, and the class is the one reader.pg imports (exit $hostRc)"
             if ($hostOut -notmatch 'T95-OK') { Write-Host $hostOut }
+        }
+    }
+
+    # P47 #129 (D25-D27): a relative path is a file, any other path names a library. The old forms are refused, and when the
+    # file exists the message gives the path to write, from the importing file.
+    & {
+        $cfg = '{"targets":["typescript"]}'
+        $shapes = "fn one(): i32 => 1`n"
+        foreach ($form in "geo.shapes", "geo/shapes") {
+            $d = New-Proj (Join-Path $work "p47-imp-$($form -replace '\W', '-')") $cfg @{
+                "geo/shapes.pg" = $shapes; "app/main.pg" = "import { one } from `"$form`"`nfn two(): i32 => one() + one()`n" }
+            foreach ($verb in "check", "build") {
+                $r = Pg $d @($verb, "app/main.pg")
+                Check ($r.Rc -eq 1 -and $r.Out.Contains("unknown module '$form': a file is imported by its relative path: write `"../geo/shapes`"")) `
+                    "P47 #129: $verb refuses the import '$form' and names the relative path (exit $($r.Rc))"
+            }
+        }
+        $d = New-Proj (Join-Path $work "p47-imp-lib") $cfg @{ "main.pg" = "import { Part } from `"@x/circuits/part`"`nfn f(p: Part): i32 => 1`n" }
+        $r = Pg $d @("build", "main.pg")
+        Check ($r.Rc -eq 1 -and $r.Out.Contains("no Polyglot library '@x/circuits' was found")) "P47 #129: an import of an unknown library names it (exit $($r.Rc))"
+        $d = New-Proj (Join-Path $work "p47-imp-root") '{"targets":["typescript"],"root":"."}' @{ "main.pg" = $shapes }
+        $r = Pg $d @("build", "main.pg")
+        Check ($r.Rc -eq 64 -and $r.Out.Contains('"root" was removed')) "P47 #129: the removed pgconfig key 'root' is refused by name (exit $($r.Rc))"
+    }
+
+    # P47 #129: a library, packed and installed as a pip package, used from another project. The app derives from the library's
+    # class; the library's code is not generated again; and Python runs both together. The library relies on its own `lib`
+    # (Math), which the app does not have.
+    & {
+        $cfg = '{"targets":["python","typescript"],"lib":["math"],"sourceRoot":"src","include":[{"pattern":"src/**/*.pg","output":"dist/%(TargetLanguage)/circuits/%(RecursiveDir)%(Filename)"}],"library":{"name":"@x/circuits","packages":{"python":"circuits","typescript":"@x/circuits"}}}'
+        $part = "import { half } from `"../util`"`n`nclass Part {`n  open fn load(): f64 => half(Math.sqrt(9.0))`n}`n`nfn twice(p: Part): f64 => p.load() * 2.0`n"
+        $l = New-Proj (Join-Path $work "p47-lib") $cfg @{ "src/geo/part.pg" = $part; "src/util.pg" = "fn half(x: f64): f64 => x / 2.0`n" }
+        $a = Join-Path $work "p47-app"
+        $site = Join-Path $a ".venv/Lib/site-packages"
+        New-Item -ItemType Directory -Force $site | Out-Null
+        Set-Content -LiteralPath (Join-Path $a ".venv/pyvenv.cfg") -Value "home = none"
+        $main = "import { Part, twice } from `"@x/circuits/geo/part`"`n`nclass Bulb : Part {`n  override fn load(): f64 => 2.25`n}`n`nfn main() {`n  print(Part().load())`n  print(twice(Bulb()))`n}`n"
+        $null = New-Proj $a '{"targets":["python","typescript"],"lib":["io"],"include":[{"pattern":"main.pg","output":"gen/%(TargetLanguage)/%(Filename)"}]}' @{ "main.pg" = $main }
+
+        $r = Pg $l @("pack")
+        Check ($r.Rc -eq 64 -and $r.Out -match '--version') "P47 #129: pack needs a version (exit $($r.Rc))"
+        $r = Pg $l @("pack", "--version", "1.2.0", "--package", "python=other")
+        Check ($r.Rc -eq 64 -and $r.Out -match "names it 'circuits'") "P47 #129: pack refuses another package name than the library block has (exit $($r.Rc))"
+        $b = Pg $l @("build")
+        if ($b.Rc -eq 0) { Copy-Item -Recurse (Join-Path $l "dist/python/circuits") $site }
+        $pack = @("pack", "--version", "1.2.0", "--out", (Join-Path $site "circuits/polyglot"))
+        $r = Pg $l $pack
+        if ($b.Rc -ne 0 -or $r.Rc -ne 0) { Write-Host $b.Out $r.Out }
+        $manifest = Join-Path $site "circuits/polyglot/polyglot-library.json"
+        $m = if (Test-Path $manifest) { Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json } else { $null }
+        Check ($b.Rc -eq 0 -and $r.Rc -eq 0 -and $m.name -eq "@x/circuits" -and $m.version -eq "1.2.0" -and "$($m.lib)" -eq "math" -and
+               (Test-Path (Join-Path $site "circuits/polyglot/geo/part.pg")) -and (Test-Path (Join-Path $site "circuits/polyglot/util.pg"))) `
+            "P47 #129: pack writes the sources and the manifest (exit $($r.Rc))"
+        $before = if ($m) { Get-Content -Raw -LiteralPath $manifest } else { "" }
+        $r = Pg $l $pack
+        Check ($r.Rc -eq 0 -and $before -and (Get-Content -Raw -LiteralPath $manifest) -eq $before) "P47 #129: packing again gives the same folder (exit $($r.Rc))"
+
+        $r = Pg $a @("std-package", "--target", "python", "--out", (Join-Path $site "mintplayer_polyglot_std"))
+        Check ($r.Rc -eq 0) "P47 #129: the std package is written (exit $($r.Rc))"
+        if ($r.Rc -ne 0) { Write-Host $r.Out }
+        $r = Pg $a @("build")
+        if ($r.Rc -ne 0) { Write-Host $r.Out }
+        $ts = Join-Path $a "gen/typescript/main.ts"
+        $stdFiles = @(Get-ChildItem (Join-Path $a "gen") -Recurse -File -Filter "__polyglot_std*" -ErrorAction SilentlyContinue)
+        $stdNames = ($stdFiles | ForEach-Object Name | Sort-Object) -join ","
+        Check ($r.Rc -eq 0 -and $stdNames -eq "__polyglot_std_io.py,__polyglot_std_io.ts") "P47 #129: a project that uses a library generates only the std functions it calls itself ($stdNames; exit $($r.Rc))"
+        $again = @(Get-ChildItem (Join-Path $a "gen") -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -in "part", "util" })
+        Check ($r.Rc -eq 0 -and (Get-Content -Raw -LiteralPath $ts) -match 'from "@x/circuits/geo/part"' -and $again.Count -eq 0) `
+            "P47 #129: a project uses the installed library and generates none of it (exit $($r.Rc))"
+        $pyCmd = (Get-Command python3, python -ErrorAction SilentlyContinue | Select-Object -First 1)?.Source
+        if ($pyCmd) {
+            $old = $env:PYTHONPATH
+            Push-Location $a
+            try { $env:PYTHONPATH = $site; $o = & $pyCmd -X utf8 -m gen.python.main 2>&1 | Out-String; $rc = $LASTEXITCODE } finally { $env:PYTHONPATH = $old; Pop-Location }
+            if ($rc -ne 0) { Write-Host $o }
+            Check ($rc -eq 0 -and $o -match '(?s)^\s*1\.5\s+4\.5\s*$') "P47 #129: Python runs the project with the installed library (exit $rc)"
+        } else { Check $true "P47 #129: Python run skipped (python not installed)" }
+
+        # D14: the same library without its Python and TypeScript packages. The application generates the code itself, apart from
+        # its own files, and Python runs it with only the std package installed.
+        if ($m) {
+            $m.packages = [pscustomobject]@{ csharp = [pscustomobject]@{ package = "Circuits"; options = [pscustomobject]@{} } }
+            Set-Content -LiteralPath $manifest -Value ($m | ConvertTo-Json -Depth 8)
+        }
+        $r = Pg $a @("build")
+        if ($r.Rc -ne 0) { Write-Host $r.Out }
+        Check ($r.Rc -eq 0 -and (Get-Content -Raw -LiteralPath $ts) -match 'from "\./libraries/x/circuits/geo/part"' -and
+               (Test-Path (Join-Path $a "gen/typescript/libraries/x/circuits/geo/part.ts")) -and (Test-Path (Join-Path $a "gen/python/libraries/x/circuits/util.py"))) `
+            "P47 #129: an application generates a library that is not published for its language (exit $($r.Rc))"
+        if ($pyCmd) {
+            Rename-Item -LiteralPath (Join-Path $site "circuits/geo") -NewName "hidden" -ErrorAction SilentlyContinue
+            $old = $env:PYTHONPATH
+            Push-Location $a
+            try { $env:PYTHONPATH = $site; $o = & $pyCmd -X utf8 -m gen.python.main 2>&1 | Out-String; $rc = $LASTEXITCODE } finally { $env:PYTHONPATH = $old; Pop-Location }
+            if ($rc -ne 0) { Write-Host $o }
+            Check ($rc -eq 0 -and $o -match '(?s)^\s*1\.5\s+4\.5\s*$') "P47 #129: Python runs the application with its own copy of the library (exit $rc)"
+        }
+
+        # Refusals: a folder that pack did not write, a module without a name in the library, a language that is not built
+        $mine = Join-Path $l "mine"
+        New-Item -ItemType Directory -Force $mine | Out-Null
+        Set-Content -LiteralPath (Join-Path $mine "own.pg") -Value "fn own(): i32 => 1"
+        $r = Pg $l @("pack", "--version", "1.2.0", "--out", $mine)
+        Check ($r.Rc -eq 1 -and $r.Out -match 'not a packed library' -and (Test-Path (Join-Path $mine "own.pg"))) "P47 #129: pack leaves a folder it did not write alone (exit $($r.Rc))"
+        Set-Content -LiteralPath (Join-Path $l "src/geo/out.pg") -Value "import { own } from `"../../mine/own`"`nfn o(): i32 => own()"
+        $r = Pg $l @("pack", "--version", "1.2.0", "--out", (Join-Path $l "p"))
+        Check ($r.Rc -eq 1 -and $r.Out -match 'outside the source root') "P47 #129: pack refuses a module outside the source root (exit $($r.Rc))"
+        Remove-Item -LiteralPath (Join-Path $l "src/geo/out.pg")
+        Set-Content -LiteralPath (Join-Path $l "pgconfig.json") -Value ($cfg -replace '"python":"circuits"', '"php":"x/circuits"')
+        $r = Pg $l @("pack", "--version", "1.2.0", "--out", (Join-Path $l "p"))
+        Check ($r.Rc -eq 64 -and $r.Out -match "names 'php'") "P47 #129: pack refuses a package for a language the project does not build (exit $($r.Rc))"
+    }
+
+    # P47 #130: `typescript.importExtension`. With `ts`, Node runs the output as it was written, std files included; the
+    # other values are checked on the text (`js` needs a compile first: tests/library runs that one).
+    & {
+        $cfg = '{"targets":["typescript"],"include":[{"pattern":"src/*.pg","output":"gen/%(Filename)"}]}'
+        $part = "import `"std.collections`"`n`nclass Part {`n  open fn load(): f64 => 1.0`n}`n`nfn names(): Set<string> {`n  let s = Set<string>()`n  s.add(`"r1`")`n  return s`n}`n"
+        $main = "import { Part, names } from `"./part`"`nimport `"std.io`"`n`nclass Bulb : Part {`n  override fn load(): f64 => 2.5`n}`n`nfn main() {`n  print(Bulb().load())`n  print(names().has(`"r1`"))`n}`n"
+        $d = New-Proj (Join-Path $work "p47-ext") $cfg @{ "src/part.pg" = $part; "src/main.pg" = $main }
+        $mainTs = Join-Path $d "gen/main.ts"
+        $specifiers = { @([regex]::Matches((Get-Content -Raw -LiteralPath $mainTs), 'from "(\./[^"]+)"') | ForEach-Object { $_.Groups[1].Value }) }
+        foreach ($ext in "none", "js", "ts") {
+            $r = Pg $d @("build", "--target-option", "typescript.importExtension=$ext")
+            if ($r.Rc -ne 0) { Write-Host $r.Out }
+            $suffix = if ($ext -eq "none") { "" } else { ".$ext" }
+            $got = @(& $specifiers)
+            Check ($r.Rc -eq 0 -and $got -contains "./part$suffix" -and $got -contains "./__polyglot_std_io$suffix") `
+                "P47 #130: importExtension=$ext writes '$suffix' on user and std imports (exit $($r.Rc); $($got -join ', '))"
+        }
+        $r = Pg $d @("build", "--target-option", "typescript.importExtension=mjs")
+        Check ($r.Rc -ne 0 -and $r.Out -match 'importExtension') "P47 #130: an unknown importExtension is refused (exit $($r.Rc))"
+        $nodeCmd = (Get-Command node -ErrorAction SilentlyContinue)?.Source
+        $nodeTs = if ($nodeCmd) { (& $nodeCmd -p "process.features.typescript || ''" 2>$null | Out-String).Trim() } else { "" }
+        if (-not $nodeTs) {
+            Check $true "P47 #130: Node run skipped (needs node >= 22 with type stripping)"
+        } else {
+            Set-Content -LiteralPath (Join-Path $d "package.json") -Value '{ "type": "module" }' -NoNewline
+            $r = Pg $d @("build", "--target-option", "typescript.importExtension=ts")
+            $out = (& $nodeCmd $mainTs 2>&1 | Out-String); $rc = $LASTEXITCODE
+            Check ($r.Rc -eq 0 -and $rc -eq 0 -and $out -match '(?s)2\.5\s+true') "P47 #130: Node runs the 'ts' output unchanged (exit $rc)"
+            if ($rc -ne 0) { Write-Host $out }
         }
     }
 

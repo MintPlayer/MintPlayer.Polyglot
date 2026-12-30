@@ -1,0 +1,7 @@
+<Project>
+  <!-- <Project Sdk="MintPlayer.Polyglot.Sdk/x.y.z">: Microsoft.NET.Sdk plus Polyglot (P47 D22, issue #129). -->
+  <PropertyGroup>
+    <UsingMintPlayerPolyglotSdk>true</UsingMintPlayerPolyglotSdk>
+  </PropertyGroup>
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+</Project>

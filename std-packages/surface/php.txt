@@ -1,0 +1,147 @@
+binary: BinaryReader: public $data
+binary: BinaryReader: public $position
+binary: BinaryReader: public function __construct($data)
+binary: BinaryReader: public function _pg_take($n)
+binary: BinaryReader: public function length()
+binary: BinaryReader: public function readBytes($n)
+binary: BinaryReader: public function readF32()
+binary: BinaryReader: public function readF32BE()
+binary: BinaryReader: public function readF64()
+binary: BinaryReader: public function readF64BE()
+binary: BinaryReader: public function readI16()
+binary: BinaryReader: public function readI16BE()
+binary: BinaryReader: public function readI32()
+binary: BinaryReader: public function readI32BE()
+binary: BinaryReader: public function readI64()
+binary: BinaryReader: public function readI64BE()
+binary: BinaryReader: public function readI8()
+binary: BinaryReader: public function readU16()
+binary: BinaryReader: public function readU16BE()
+binary: BinaryReader: public function readU32()
+binary: BinaryReader: public function readU32BE()
+binary: BinaryReader: public function readU64()
+binary: BinaryReader: public function readU64BE()
+binary: BinaryReader: public function readU8()
+binary: BinaryReader: public function remaining()
+binary: BinaryWriter: public $_pg_buf
+binary: BinaryWriter: public $_pg_len
+binary: BinaryWriter: public $position
+binary: BinaryWriter: public function __construct($capacity = 256)
+binary: BinaryWriter: public function _pg_room($n)
+binary: BinaryWriter: public function _pg_store($p, $v, $n, $le)
+binary: BinaryWriter: public function _pg_store64($v, $le)
+binary: BinaryWriter: public function length()
+binary: BinaryWriter: public function toBytes()
+binary: BinaryWriter: public function writeBytes($b)
+binary: BinaryWriter: public function writeF32($v)
+binary: BinaryWriter: public function writeF32BE($v)
+binary: BinaryWriter: public function writeF64($v)
+binary: BinaryWriter: public function writeF64BE($v)
+binary: BinaryWriter: public function writeI16($v)
+binary: BinaryWriter: public function writeI16BE($v)
+binary: BinaryWriter: public function writeI32($v)
+binary: BinaryWriter: public function writeI32BE($v)
+binary: BinaryWriter: public function writeI64($v)
+binary: BinaryWriter: public function writeI64BE($v)
+binary: BinaryWriter: public function writeI8($v)
+binary: BinaryWriter: public function writeU16($v)
+binary: BinaryWriter: public function writeU16BE($v)
+binary: BinaryWriter: public function writeU32($v)
+binary: BinaryWriter: public function writeU32BE($v)
+binary: BinaryWriter: public function writeU64($v)
+binary: BinaryWriter: public function writeU64BE($v)
+binary: BinaryWriter: public function writeU8($v)
+binary: class BinaryReader
+binary: class BinaryWriter
+collections: Queue: public $head
+collections: Queue: public $items
+collections: Queue: public function __construct()
+collections: Queue: public function clear()
+collections: Queue: public function count()
+collections: Queue: public function dequeue()
+collections: Queue: public function enqueue($item)
+collections: Queue: public function isEmpty()
+collections: Queue: public function peek()
+collections: Queue: public function toList()
+collections: Set: public $items
+collections: Set: public function __construct()
+collections: Set: public function add($item)
+collections: Set: public function clear()
+collections: Set: public function count()
+collections: Set: public function has($item)
+collections: Set: public function remove($item)
+collections: Set: public function toList()
+collections: class Queue
+collections: class Set
+encoding: Encoding: public $_pg_bestFit
+encoding: Encoding: public $_pg_kind
+encoding: Encoding: public $_pg_table
+encoding: Encoding: public $codePage
+encoding: Encoding: public function __construct($codePage, $kind, $bestFit, $table)
+encoding: Encoding: public function _pg_decode($data, $offset, $count)
+encoding: Encoding: public function _pg_encodeTable($units, $dst)
+encoding: Encoding: public function canEncode($codePoint)
+encoding: Encoding: public function decode($data)
+encoding: Encoding: public function decodeRange($data, $offset, $count)
+encoding: Encoding: public function encode($s)
+encoding: Encoding: public function skipBom($data)
+encoding: Encoding: public function withReplacementFallback()
+encoding: Encoding: public static function _pg_decodeUtf16($data, $start, $stop, $cps)
+encoding: Encoding: public static function _pg_decodeUtf8($data, $start, $stop, $cps)
+encoding: Encoding: public static function _pg_encodeUtf16($units, $dst)
+encoding: Encoding: public static function _pg_encodeUtf8($units, $dst)
+encoding: Encoding: public static function _pg_fromTable($codePage, $blob)
+encoding: Encoding: public static function ascii()
+encoding: Encoding: public static function utf16le()
+encoding: Encoding: public static function utf8()
+encoding: _pg_CodeTable: public $_pg_dec
+encoding: _pg_CodeTable: public $_pg_decReady
+encoding: _pg_CodeTable: public $_pg_enc
+encoding: _pg_CodeTable: public $_pg_encReady
+encoding: _pg_CodeTable: public $_pg_flags
+encoding: _pg_CodeTable: public $_pg_leads
+encoding: _pg_CodeTable: public $_pg_pos
+encoding: _pg_CodeTable: public $_pg_raw
+encoding: _pg_CodeTable: public $_pg_rowOf
+encoding: _pg_CodeTable: public $blob
+encoding: _pg_CodeTable: public function __construct($blob)
+encoding: _pg_CodeTable: public function _pg_byte()
+encoding: _pg_CodeTable: public function _pg_entry()
+encoding: _pg_CodeTable: public function _pg_loadDecode()
+encoding: _pg_CodeTable: public function _pg_loadEncode()
+encoding: _pg_CodeTable: public function _pg_unpack()
+encoding: _pg_CodeTable: public function _pg_varint()
+encoding: class Encoding
+encoding: class _pg_CodeTable
+meta: MetaGroup: public $classAttr
+meta: MetaGroup: public $members
+meta: MetaGroup: public $typeName
+meta: MetaGroup: public function __construct($typeName, $classAttr, $members)
+meta: MetaMember: public $attr
+meta: MetaMember: public $get
+meta: MetaMember: public $name
+meta: MetaMember: public $set
+meta: MetaMember: public function __construct($name, $attr, $get, $set)
+meta: class MetaGroup
+meta: class MetaMember
+money: Fixed: public $scale
+money: Fixed: public $units
+money: Fixed: public function __construct($units, $scale)
+money: Fixed: public function compareTo($other)
+money: Fixed: public function div($other, $digits, $mode)
+money: Fixed: public function eq($other)
+money: Fixed: public function hash()
+money: Fixed: public function minus($other)
+money: Fixed: public function negated()
+money: Fixed: public function plus($other)
+money: Fixed: public function rescale($digits, $mode)
+money: Fixed: public function split($weights)
+money: Fixed: public function times($other, $digits, $mode)
+money: Fixed: public function toText()
+money: Fixed: public static function parse($text, $digits)
+money: Rounding: const AwayFromZero = 3
+money: Rounding: const HalfAwayFromZero = 1
+money: Rounding: const HalfEven = 0
+money: Rounding: const TowardZero = 2
+money: class Fixed
+money: class Rounding

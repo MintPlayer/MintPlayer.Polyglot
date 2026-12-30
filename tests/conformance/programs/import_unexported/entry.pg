@@ -1,0 +1,11 @@
+// P47 (issue #131): the importer named an extern class, a bound extension and an `expect fn` with no actual for the
+// target. Their module exports none of them, so Node refused to link this file and Python raised an ImportError.
+import { Numbers, after, onlySharp, two } from "./lib"
+
+fn main() {
+  let n = Numbers(3)
+  print(n.size())            // 3
+  print(n.twice())           // 6
+  print("polyglot".after(4)) // glot
+  print(two())               // 2
+}

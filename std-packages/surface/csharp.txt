@@ -1,0 +1,147 @@
+PolyglotStd: BinaryReader: public BinaryReader(byte[] data)
+PolyglotStd: BinaryReader: public byte readU8()
+PolyglotStd: BinaryReader: public byte[] readBytes(int n)
+PolyglotStd: BinaryReader: public double readF64()
+PolyglotStd: BinaryReader: public double readF64BE()
+PolyglotStd: BinaryReader: public float readF32()
+PolyglotStd: BinaryReader: public float readF32BE()
+PolyglotStd: BinaryReader: public int _pg_take(int n)
+PolyglotStd: BinaryReader: public int length
+PolyglotStd: BinaryReader: public int position
+PolyglotStd: BinaryReader: public int readI32()
+PolyglotStd: BinaryReader: public int readI32BE()
+PolyglotStd: BinaryReader: public int remaining
+PolyglotStd: BinaryReader: public long readI64()
+PolyglotStd: BinaryReader: public long readI64BE()
+PolyglotStd: BinaryReader: public readonly byte[] data
+PolyglotStd: BinaryReader: public sbyte readI8()
+PolyglotStd: BinaryReader: public short readI16()
+PolyglotStd: BinaryReader: public short readI16BE()
+PolyglotStd: BinaryReader: public uint readU32()
+PolyglotStd: BinaryReader: public uint readU32BE()
+PolyglotStd: BinaryReader: public ulong readU64()
+PolyglotStd: BinaryReader: public ulong readU64BE()
+PolyglotStd: BinaryReader: public ushort readU16()
+PolyglotStd: BinaryReader: public ushort readU16BE()
+PolyglotStd: BinaryWriter: public BinaryWriter(int capacity = 256)
+PolyglotStd: BinaryWriter: public byte[] _pg_buf
+PolyglotStd: BinaryWriter: public byte[] toBytes()
+PolyglotStd: BinaryWriter: public int _pg_len
+PolyglotStd: BinaryWriter: public int _pg_room(int n)
+PolyglotStd: BinaryWriter: public int length
+PolyglotStd: BinaryWriter: public int position
+PolyglotStd: BinaryWriter: public void _pg_store(int p, uint v, int n, bool le)
+PolyglotStd: BinaryWriter: public void _pg_store64(ulong v, bool le)
+PolyglotStd: BinaryWriter: public void writeBytes(byte[] b)
+PolyglotStd: BinaryWriter: public void writeF32(float v)
+PolyglotStd: BinaryWriter: public void writeF32BE(float v)
+PolyglotStd: BinaryWriter: public void writeF64(double v)
+PolyglotStd: BinaryWriter: public void writeF64BE(double v)
+PolyglotStd: BinaryWriter: public void writeI16(short v)
+PolyglotStd: BinaryWriter: public void writeI16BE(short v)
+PolyglotStd: BinaryWriter: public void writeI32(int v)
+PolyglotStd: BinaryWriter: public void writeI32BE(int v)
+PolyglotStd: BinaryWriter: public void writeI64(long v)
+PolyglotStd: BinaryWriter: public void writeI64BE(long v)
+PolyglotStd: BinaryWriter: public void writeI8(sbyte v)
+PolyglotStd: BinaryWriter: public void writeU16(ushort v)
+PolyglotStd: BinaryWriter: public void writeU16BE(ushort v)
+PolyglotStd: BinaryWriter: public void writeU32(uint v)
+PolyglotStd: BinaryWriter: public void writeU32BE(uint v)
+PolyglotStd: BinaryWriter: public void writeU64(ulong v)
+PolyglotStd: BinaryWriter: public void writeU64BE(ulong v)
+PolyglotStd: BinaryWriter: public void writeU8(byte v)
+PolyglotStd: Encoding: public Encoding withReplacementFallback()
+PolyglotStd: Encoding: public Encoding(int codePage, int kind, bool bestFit, _pg_CodeTable table)
+PolyglotStd: Encoding: public bool canEncode(int codePoint)
+PolyglotStd: Encoding: public byte[] encode(string s)
+PolyglotStd: Encoding: public int skipBom(byte[] data)
+PolyglotStd: Encoding: public readonly _pg_CodeTable _pg_table
+PolyglotStd: Encoding: public readonly bool _pg_bestFit
+PolyglotStd: Encoding: public readonly int _pg_kind
+PolyglotStd: Encoding: public readonly int codePage
+PolyglotStd: Encoding: public static Encoding _pg_fromTable(int codePage, string blob)
+PolyglotStd: Encoding: public static Encoding ascii()
+PolyglotStd: Encoding: public static Encoding utf16le()
+PolyglotStd: Encoding: public static Encoding utf8()
+PolyglotStd: Encoding: public static void _pg_decodeUtf16(byte[] data, int start, int stop, global::System.Collections.Generic.List<int> cps)
+PolyglotStd: Encoding: public static void _pg_decodeUtf8(byte[] data, int start, int stop, global::System.Collections.Generic.List<int> cps)
+PolyglotStd: Encoding: public static void _pg_encodeUtf16(global::System.Collections.Generic.List<int> units, global::System.Collections.Generic.List<byte> dst)
+PolyglotStd: Encoding: public static void _pg_encodeUtf8(global::System.Collections.Generic.List<int> units, global::System.Collections.Generic.List<byte> dst)
+PolyglotStd: Encoding: public string _pg_decode(byte[] data, int offset, int count)
+PolyglotStd: Encoding: public string decode(byte[] data)
+PolyglotStd: Encoding: public string decodeRange(byte[] data, int offset, int count)
+PolyglotStd: Encoding: public void _pg_encodeTable(global::System.Collections.Generic.List<int> units, global::System.Collections.Generic.List<byte> dst)
+PolyglotStd: Fixed: public Fixed div(Fixed other, int digits, Rounding mode)
+PolyglotStd: Fixed: public Fixed minus(Fixed other)
+PolyglotStd: Fixed: public Fixed negated()
+PolyglotStd: Fixed: public Fixed plus(Fixed other)
+PolyglotStd: Fixed: public Fixed rescale(int digits, Rounding mode)
+PolyglotStd: Fixed: public Fixed times(Fixed other, int digits, Rounding mode)
+PolyglotStd: Fixed: public Fixed(long units, int scale)
+PolyglotStd: Fixed: public global::System.Collections.Generic.List<Fixed> split(global::System.Collections.Generic.List<long> weights)
+PolyglotStd: Fixed: public int compareTo(Fixed other)
+PolyglotStd: Fixed: public override bool Equals(object? o)
+PolyglotStd: Fixed: public override int GetHashCode()
+PolyglotStd: Fixed: public readonly int scale
+PolyglotStd: Fixed: public readonly long units
+PolyglotStd: Fixed: public static Fixed parse(string text, int digits)
+PolyglotStd: Fixed: public static bool operator !=(Fixed? a, Fixed? b)
+PolyglotStd: Fixed: public static bool operator ==(Fixed? a, Fixed? b)
+PolyglotStd: Fixed: public string toText()
+PolyglotStd: Fixed: public virtual bool Equals(Fixed? other)
+PolyglotStd: MetaGroup: public MetaGroup(string typeName, Option<C> classAttr, global::System.Collections.Generic.List<MetaMember<T, A, V>> members)
+PolyglotStd: MetaGroup: public readonly Option<C> classAttr
+PolyglotStd: MetaGroup: public readonly global::System.Collections.Generic.List<MetaMember<T, A, V>> members
+PolyglotStd: MetaGroup: public readonly string typeName
+PolyglotStd: MetaMember: public MetaMember(string name, A attr, global::System.Func<T, V> get, global::System.Action<T, V>? set)
+PolyglotStd: MetaMember: public readonly A attr
+PolyglotStd: MetaMember: public readonly global::System.Action<T, V>? set
+PolyglotStd: MetaMember: public readonly global::System.Func<T, V> get
+PolyglotStd: MetaMember: public readonly string name
+PolyglotStd: Queue: public Option<T> dequeue()
+PolyglotStd: Queue: public Option<T> peek()
+PolyglotStd: Queue: public bool isEmpty()
+PolyglotStd: Queue: public global::System.Collections.Generic.List<T> items = new global::System.Collections.Generic.List<T>()
+PolyglotStd: Queue: public global::System.Collections.Generic.List<T> toList()
+PolyglotStd: Queue: public int count
+PolyglotStd: Queue: public int head = 0
+PolyglotStd: Queue: public void clear()
+PolyglotStd: Queue: public void enqueue(T item)
+PolyglotStd: Set: public bool add(T item)
+PolyglotStd: Set: public bool has(T item)
+PolyglotStd: Set: public bool remove(T item)
+PolyglotStd: Set: public global::System.Collections.Generic.List<T> toList()
+PolyglotStd: Set: public global::System.Collections.Generic.OrderedDictionary<T, bool> items = new global::System.Collections.Generic.OrderedDictionary<T, bool>()
+PolyglotStd: Set: public int count
+PolyglotStd: Set: public void clear()
+PolyglotStd: _pg_CodeTable: public _pg_CodeTable(string blob)
+PolyglotStd: _pg_CodeTable: public bool _pg_decReady = false
+PolyglotStd: _pg_CodeTable: public bool _pg_encReady = false
+PolyglotStd: _pg_CodeTable: public global::System.Collections.Generic.List<int> _pg_dec = new global::System.Collections.Generic.List<int>
+PolyglotStd: _pg_CodeTable: public global::System.Collections.Generic.List<int> _pg_enc = new global::System.Collections.Generic.List<int>
+PolyglotStd: _pg_CodeTable: public global::System.Collections.Generic.List<int> _pg_leads = new global::System.Collections.Generic.List<int>
+PolyglotStd: _pg_CodeTable: public global::System.Collections.Generic.List<int> _pg_raw = new global::System.Collections.Generic.List<int>
+PolyglotStd: _pg_CodeTable: public global::System.Collections.Generic.List<int> _pg_rowOf = new global::System.Collections.Generic.List<int>
+PolyglotStd: _pg_CodeTable: public int _pg_byte()
+PolyglotStd: _pg_CodeTable: public int _pg_entry()
+PolyglotStd: _pg_CodeTable: public int _pg_flags = 0
+PolyglotStd: _pg_CodeTable: public int _pg_pos = 0
+PolyglotStd: _pg_CodeTable: public int _pg_varint()
+PolyglotStd: _pg_CodeTable: public readonly string blob
+PolyglotStd: _pg_CodeTable: public void _pg_loadDecode()
+PolyglotStd: _pg_CodeTable: public void _pg_loadEncode()
+PolyglotStd: _pg_CodeTable: public void _pg_unpack()
+PolyglotStd: public abstract record Option<T>
+PolyglotStd: public class BinaryReader
+PolyglotStd: public class BinaryWriter
+PolyglotStd: public class Encoding
+PolyglotStd: public class Fixed
+PolyglotStd: public class MetaGroup<T, A, V, C>
+PolyglotStd: public class MetaMember<T, A, V>
+PolyglotStd: public class Queue<T>
+PolyglotStd: public class Set<T> where T : notnull
+PolyglotStd: public class _pg_CodeTable
+PolyglotStd: public enum Rounding { HalfEven = 0, HalfAwayFromZero = 1, TowardZero = 2, AwayFromZero = 3 }
+PolyglotStd: public sealed record None<T>() : Option<T>
+PolyglotStd: public sealed record Some<T>(T value) : Option<T>

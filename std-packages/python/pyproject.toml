@@ -1,0 +1,20 @@
+# The shared std package for Python (P47 D19, issue #129). scripts/pack-std.mjs puts the generated modules beside this file and
+# fills in the version.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mintplayer-polyglot-std"
+version = "0.0.0-dev"
+description = "The standard library types that Polyglot (.pg) libraries share in Python"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+keywords = ["polyglot", "transpiler"]
+
+[project.urls]
+Repository = "https://github.com/MintPlayer/MintPlayer.Polyglot"
+
+[tool.setuptools]
+packages = ["mintplayer_polyglot_std"]

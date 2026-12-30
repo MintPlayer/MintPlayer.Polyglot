@@ -61,6 +61,18 @@ inline std::string utf8(const std::filesystem::path& p) {
 }
 
 // Read an entire file into a string. Returns false if it could not be opened.
+// An environment variable, "" when it is not set. Never call std::getenv directly: MSVC refuses it (C4996 under SDL checks).
+inline std::string envVar(const char* name) {
+#ifdef _WIN32
+    char buf[8192];
+    const unsigned long n = GetEnvironmentVariableA(name, buf, sizeof(buf));
+    return (n > 0 && n < sizeof(buf)) ? std::string(buf, n) : std::string();
+#else
+    const char* v = std::getenv(name);
+    return v ? std::string(v) : std::string();
+#endif
+}
+
 inline bool readFile(const std::filesystem::path& path, std::string& out) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
@@ -226,13 +238,33 @@ inline bool parseTargetOptionFlag(const std::string& arg, TargetOptionsByTarget&
     return true;
 }
 
-// The minimal project manifest (PRD §4.8): `{ "root": <dir>, "lib": ["io","math"] }`. `root` is resolved
-// against the pgconfig.json that declares it; `lib` is the ambient prelude. Found by walking up from a start
+// The minimal project manifest (PRD §4.8): `{ "targets": ["csharp"], "lib": ["io","math"] }`. `lib` is the
+// ambient prelude. Found by walking up from a start
 // directory to the first pgconfig.json. Parsed with the Core JSON reader — Core stays IO-free; this is
-// CLI/LSP glue that produces the same `root`/`lib` the compiler already accepts.
+// CLI/LSP glue that produces the same `lib` the compiler already accepts.
+// P47 D26 (issue #129): a library's name, as an import spells it: `circuits` or `@mintplayer/circuits`. Letters, digits, `-`
+// and `_`; no dot, so it never reads like a std module (`std.math`), and `std` itself is taken.
+inline bool isLibraryName(const std::string& name) {
+    auto part = [](const std::string& s) {
+        return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+        });
+    };
+    if (name.empty() || name == "std") return false;
+    if (name[0] != '@') return part(name);
+    const std::size_t slash = name.find('/');
+    return slash != std::string::npos && part(name.substr(1, slash - 1)) && part(name.substr(slash + 1));
+}
+
+// P47 D5: `"library": { "name": "circuits", "packages": { "csharp": "MintPlayer.Circuits" } }` says that this project is
+// published as a Polyglot library, and under which package name per target. An empty name = not a library.
+struct LibraryBlock {
+    std::string name;
+    std::map<std::string, std::string> packages; // target -> package name
+};
+
 struct PgConfig {
     bool found = false;
-    std::string root; // absolute, resolved against the config's directory
     std::string lib;  // comma-joined lib names
     TargetOptionsByTarget targetOptions; // P40 B1: project-level `targetOptions` (include rules override per file)
     // P38/issue #69: emit source-origin info (C# `#line` directives, TS v3 source map) so generated code
@@ -251,6 +283,8 @@ struct PgConfig {
     // pgconfig's own folder. A library that keeps its sources in `pg/` next to a csproj names `"sourceRoot": "pg"`, so
     // `pg/io/dwg/reader.pg` is `<root>.Io.Dwg`, not `<root>.Pg.Io.Dwg`.
     std::string sourceRoot;
+    LibraryBlock library; // P47 D5
+    std::vector<std::filesystem::path> libraries; // P47 D11: folders of Polyglot libraries that no package manager installed
     std::vector<std::string> errors;  // malformed-manifest diagnostics (a broken rule must not silently no-op)
     std::filesystem::path dir; // where the config was found (file: deps + the lockfile resolve against it)
 };
@@ -336,7 +370,7 @@ inline std::filesystem::path caseVariantIn(const std::filesystem::path& p, const
 // P40 A5: the walk owns the FORM of its input. A relative start ("." for `a.pg`, "LibA" for `LibA/a.pg`)
 // has no lexical parent to walk to, so it used to stop early and silently ignore the config. Absolute +
 // lexical normalisation (not weakly_canonical: the watch precedent, and symlinked checkouts keep working)
-// makes `pc.dir` and `pc.root` always absolute, whatever the caller passed.
+// makes `pc.dir` always absolute, whatever the caller passed.
 inline std::filesystem::path absoluteDir(const std::filesystem::path& p) {
     std::error_code ec;
     std::filesystem::path d = std::filesystem::absolute(p.empty() ? std::filesystem::path(".") : p, ec).lexically_normal();
@@ -517,20 +551,44 @@ inline void validatePgConfigShape(const json::Value& v, std::vector<std::string>
     };
     static const char* const kKeys[] = {"$schema", "root", "lib", "targets", "targetOptions", "originInfo",
                                         "dependencies", "forbiddenIdentifiers", "include", "sharedOutput", "sourceRoot",
-                                        "access"};
+                                        "library", "libraries", "access"};
     for (const auto& [key, val] : v.members) {
         if (std::find_if(std::begin(kKeys), std::end(kKeys), [&](const char* k) { return key == k; }) == std::end(kKeys)) {
-            errors.push_back("pgconfig.json: unknown key \"" + key + "\" (known keys: root, lib, targets, targetOptions, "
-                             "originInfo, dependencies, forbiddenIdentifiers, include, sharedOutput, sourceRoot)");
+            errors.push_back("pgconfig.json: unknown key \"" + key + "\" (known keys: lib, targets, targetOptions, "
+                             "originInfo, dependencies, forbiddenIdentifiers, include, sharedOutput, sourceRoot, library, libraries)");
             continue;
         }
-        if (key == "root" && val.kind != K::String) errors.push_back("pgconfig.json: \"root\" must be a string");
+        if (key == "root") // P47 D27: refused by name, like `access`, never ignored
+            errors.push_back("pgconfig.json: \"root\" was removed: a file is imported by its relative path "
+                             "(\"./geometry\"), and any other path names a Polyglot library. Delete the key");
         else if (key == "sharedOutput" && (val.kind != K::String || blank(val.asString())))
             errors.push_back("pgconfig.json: \"sharedOutput\" must be a non-empty folder, relative to the pgconfig.json "
                              "(%(TargetLanguage) may appear in it)");
         else if (key == "sourceRoot" && (val.kind != K::String || blank(val.asString())))
             errors.push_back("pgconfig.json: \"sourceRoot\" must be a non-empty folder, relative to the pgconfig.json "
                              "(the folder C#/PHP namespaces are relative to)");
+        else if (key == "libraries") {
+            bool ok = val.kind == K::Array;
+            if (ok) for (const auto& e : val.items()) ok = ok && e.kind == K::String && !blank(e.asString());
+            if (!ok) errors.push_back("pgconfig.json: \"libraries\" must be an array of folders, relative to the pgconfig.json");
+        } else if (key == "library") {
+            if (val.kind != K::Object) {
+                errors.push_back("pgconfig.json: \"library\" must be an object with \"name\" and \"packages\"");
+                continue;
+            }
+            for (const auto& [lk, lv] : val.members)
+                if (lk != "name" && lk != "packages")
+                    errors.push_back("pgconfig.json: \"library\" has an unknown key \"" + lk + "\" (known keys: name, packages)");
+            if (val["name"].kind != K::String || !isLibraryName(val["name"].asString()))
+                errors.push_back("pgconfig.json: library.name must be a name such as \"circuits\" or \"@mintplayer/circuits\" "
+                                 "(letters, digits, '-' and '_'; \"std\" is taken)");
+            if (val["packages"].kind != K::Object || val["packages"].members.empty())
+                errors.push_back("pgconfig.json: library.packages must name the package per target, e.g. "
+                                 "{ \"typescript\": \"@mintplayer/circuits\" }");
+            else for (const auto& [target, pkg] : val["packages"].members)
+                if (pkg.kind != K::String || blank(pkg.asString()))
+                    errors.push_back("pgconfig.json: library.packages." + target + " must be a package name");
+        }
         else if (key == "lib" || key == "targets") {
             stringList(val, "\"" + key + "\"");
             // P40 review r3: `"targets": []` read as ABSENT for `build` (exit 64) but as a valid config for
@@ -598,8 +656,6 @@ inline PgConfig loadPgConfig(const std::filesystem::path& startDir) {
                 return pc;
             }
             validatePgConfigShape(v, pc.errors); // P40 review (A5): a well-formed but invalid config refuses too
-            std::string r = v["root"].asString();
-            pc.root = (r.empty() ? d : (d / r)).lexically_normal().string();
             for (const auto& e : v["lib"].items()) { if (!pc.lib.empty()) pc.lib += ","; pc.lib += e.asString(); }
             parseTargetOptions(v["targetOptions"], pc.targetOptions, pc.errors, "pgconfig.json");
             // P40 B1 (D9): the top-level C# `access` key moved under targetOptions.csharp — a clean
@@ -610,6 +666,10 @@ inline PgConfig loadPgConfig(const std::filesystem::path& startDir) {
             pc.originInfo = v["originInfo"].asBool(false); // P38/issue #69
             pc.sharedOutput = v["sharedOutput"].asString(); // P43 D11
             pc.sourceRoot = v["sourceRoot"].asString();     // P44 D6
+            pc.library.name = v["library"]["name"].asString(); // P47 D5
+            for (const auto& e : v["libraries"].items())
+                if (e.kind == json::Value::Kind::String) pc.libraries.push_back((d / std::filesystem::path(e.asString())).lexically_normal());
+            for (const auto& [target, pkg] : v["library"]["packages"].members) pc.library.packages[target] = pkg.asString();
             for (const auto& e : v["targets"].items())
                 if (e.kind == json::Value::Kind::String) pc.targets.push_back(e.asString());
             for (const auto& kv : v["dependencies"].members)
@@ -782,10 +842,52 @@ inline void validateIncludeTargets(const PgConfig& pc, std::vector<std::string>&
         }
 }
 
+inline std::filesystem::path sharedDirFor(const PgConfig& pc, bool flagRouted, const std::string& targetName,
+                                          const std::filesystem::path& fallbackDir);
+
+// P47 D14 (issue #129): where a module of an installed library goes when this application generates it:
+// `libraries/<library>/<module path>`, without extension; empty = the file is in no library. Each part of the library's name
+// becomes a name that a Python import can spell.
+inline std::filesystem::path generatedLibraryPath(const std::filesystem::path& sourceAbs) {
+    namespace fs = std::filesystem;
+    static std::mutex guard;
+    static std::map<std::string, std::pair<fs::path, std::string>> known; // folder -> (its library's folder, name)
+    const fs::path dir = sourceAbs.parent_path();
+    std::lock_guard<std::mutex> lock(guard);
+    auto [at, isNew] = known.try_emplace(dir.string());
+    if (isNew)
+        for (fs::path d = dir; d.has_relative_path(); d = d.parent_path()) {
+            std::string text;
+            std::error_code ec;
+            if (!fs::exists(d / "polyglot-library.json", ec) || !readFile(d / "polyglot-library.json", text)) continue;
+            at->second = {d, json::parse(text)["name"].asString()};
+            break;
+        }
+    const auto& [root, name] = at->second;
+    if (name.empty()) return {};
+    fs::path out = "libraries";
+    std::string part;
+    const auto add = [&] {
+        if (part.empty()) return;
+        out /= part[0] >= '0' && part[0] <= '9' ? "_" + part : part;
+        part.clear();
+    };
+    for (const char c : name) {
+        if (c == '/') add();
+        else if (c != '@') part += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
+    }
+    add();
+    return out / sourceAbs.lexically_relative(root).replace_extension();
+}
+
 inline std::optional<std::filesystem::path> routeIncludeOutput(const PgConfig& pc,
                                                                const std::filesystem::path& sourceAbs,
                                                                const std::string& targetName,
                                                                std::string& err) {
+    if (!pc.include.empty() || !pc.sharedOutput.empty())
+        if (const std::filesystem::path library = generatedLibraryPath(sourceAbs); !library.empty())
+            if (const std::filesystem::path shared = sharedDirFor(pc, false, targetName, {}); !shared.empty() && shared != ".")
+                return (shared / library).lexically_normal();
     std::filesystem::path rel;
     GlobResult g;
     if (const IncludeRule* r = matchIncludeRule(pc, sourceAbs, targetName, &rel, &g)) {

@@ -86,17 +86,6 @@ inline HttpOutcome httpStatusOutcome(long status, const std::string& url, std::s
 using HttpGet = std::function<HttpOutcome(const std::string& url, const std::vector<std::string>& headers,
                                           std::string& body, std::string& err)>;
 
-inline std::string envVar(const char* name) {
-#ifdef _WIN32
-    char buf[8192];
-    const unsigned long n = GetEnvironmentVariableA(name, buf, sizeof(buf));
-    return (n > 0 && n < sizeof(buf)) ? std::string(buf, n) : std::string();
-#else
-    const char* v = std::getenv(name);
-    return v ? std::string(v) : std::string();
-#endif
-}
-
 // ---- default transport ladder ----------------------------------------------------------------
 
 #ifdef _WIN32
