@@ -281,6 +281,7 @@ file name that still is not an identifier on the target (`a+b`, an emoji on C#),
 | `csharp.access` | *(C# default, `internal`)* | `public` exposes the generated types and module classes across assemblies (runtime helpers such as `print` stay `internal`) |
 | `csharp.entryPoint` | `true` | `false` drops the `static void Main()` an entry file (one declaring `fn main`) otherwise gets — for an app that owns its entry point: its own `Main` (CS0017) or top-level statements (CS7022) calls `main()` itself |
 | `php.namespace` | *(none)* | the root namespace: `namespace X[\Folder…];` right after `<?php`, so two libraries may define the same names |
+| `typescript.importExtension` | `none` | the extension in relative imports, std files included: `js` for `tsc` with `nodenext` and for a package that Node loads (bundlers accept it too), `ts` for Node's type stripping and `rewriteRelativeImportExtensions` |
 
 An unknown option, an unknown target, or a value that fails the option's pattern is refused up front. A
 namespace or class must agree across files that import each other (and across the roots of one C# project

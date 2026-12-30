@@ -1547,6 +1547,38 @@ try {
         }
     }
 
+    # P47 #130: `typescript.importExtension`. With `ts`, Node runs the output as it was written, std files included; the
+    # other values are checked on the text (`js` needs a compile first: tests/library runs that one).
+    & {
+        $cfg = '{"targets":["typescript"],"include":[{"pattern":"src/*.pg","output":"gen/%(Filename)"}]}'
+        $part = "import `"std.collections`"`n`nclass Part {`n  open fn load(): f64 => 1.0`n}`n`nfn names(): Set<string> {`n  let s = Set<string>()`n  s.add(`"r1`")`n  return s`n}`n"
+        $main = "import { Part, names } from `"./part`"`nimport `"std.io`"`n`nclass Bulb : Part {`n  override fn load(): f64 => 2.5`n}`n`nfn main() {`n  print(Bulb().load())`n  print(names().has(`"r1`"))`n}`n"
+        $d = New-Proj (Join-Path $work "p47-ext") $cfg @{ "src/part.pg" = $part; "src/main.pg" = $main }
+        $mainTs = Join-Path $d "gen/main.ts"
+        $specifiers = { @([regex]::Matches((Get-Content -Raw -LiteralPath $mainTs), 'from "(\./[^"]+)"') | ForEach-Object { $_.Groups[1].Value }) }
+        foreach ($ext in "none", "js", "ts") {
+            $r = Pg $d @("build", "--target-option", "typescript.importExtension=$ext")
+            if ($r.Rc -ne 0) { Write-Host $r.Out }
+            $suffix = if ($ext -eq "none") { "" } else { ".$ext" }
+            $got = @(& $specifiers)
+            Check ($r.Rc -eq 0 -and $got -contains "./part$suffix" -and $got -contains "./__polyglot_std_io$suffix") `
+                "P47 #130: importExtension=$ext writes '$suffix' on user and std imports (exit $($r.Rc); $($got -join ', '))"
+        }
+        $r = Pg $d @("build", "--target-option", "typescript.importExtension=mjs")
+        Check ($r.Rc -ne 0 -and $r.Out -match 'importExtension') "P47 #130: an unknown importExtension is refused (exit $($r.Rc))"
+        $nodeCmd = (Get-Command node -ErrorAction SilentlyContinue)?.Source
+        $nodeTs = if ($nodeCmd) { (& $nodeCmd -p "process.features.typescript || ''" 2>$null | Out-String).Trim() } else { "" }
+        if (-not $nodeTs) {
+            Check $true "P47 #130: Node run skipped (needs node >= 22 with type stripping)"
+        } else {
+            Set-Content -LiteralPath (Join-Path $d "package.json") -Value '{ "type": "module" }' -NoNewline
+            $r = Pg $d @("build", "--target-option", "typescript.importExtension=ts")
+            $out = (& $nodeCmd $mainTs 2>&1 | Out-String); $rc = $LASTEXITCODE
+            Check ($r.Rc -eq 0 -and $rc -eq 0 -and $out -match '(?s)2\.5\s+true') "P47 #130: Node runs the 'ts' output unchanged (exit $rc)"
+            if ($rc -ne 0) { Write-Host $out }
+        }
+    }
+
     $g39Ok = (Test-G39 "counter" $false "counter" @("csharp", "typescript", "python", "php"))
     $g39Ok = (Test-G39 "modular" $true "modular" @("csharp", "typescript", "python", "php")) -and $g39Ok
     $g39Ok = (Test-G39 "operators_full" $false "operators_full" @("csharp", "typescript", "python")) -and $g39Ok

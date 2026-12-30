@@ -20,7 +20,7 @@ This plan goes with [PRD.md](./PRD.md). Evidence is in [ANALYSIS.md](./ANALYSIS.
 | S6 | Does a library check without its own config? | ✅ No: its ambient `lib` modules are missing → D6 |
 | S7 | Does D1 change an existing golden? | ⏳ The first CI run. **If one changes for another reason than a removed leak,** look at that kind first |
 | S8 | What does the circuit engine use across its modules? | ✅ `List`, `Map`, its own extern arrays, classes and three constants. No emitted std type → D16 |
-| S9 | Does an extern class with ordinary methods still work when its name is left out of the import? | ⏳ A conformance program, written before A1 → D1 |
+| S9 | Does an extern class with ordinary methods still work when its name is left out of the import? | ✅ Yes: the helper of a method with a body is imported on its own (`_pg_Numbers__twice`) → D1 |
 | S10 | Can an SDK on `Microsoft.NET.Sdk` carry the `.pg` folder to consumers? | ✅ Through project and package references, also indirect ones, with a hand-written `.cs` in the library → D11, D22 |
 | S11 | How does the native CLI find Python packages? | ⏳ `VIRTUAL_ENV`, `.venv`, or asking `python`. **If none is reliable,** the user gives the path in `libraries` → D11 |
 | S12 | Can PyPI and Packagist publish from this repository? | ⏳ Read their current rules. **If Packagist cannot take a subfolder,** use a read-only split repository → PRD question 1 |
@@ -98,7 +98,8 @@ Push, read CI, and the maintainer queues. The first release of the std package f
 |---|---|
 | Investigation (3 agents), PRD v1 | ✅ 2026-12-30 |
 | Question round, PRD v2 | ✅ 2026-12-30 |
-| S1–S6, S8, S10 | ✅ 2026-12-30 |
+| S1–S6, S8–S10 | ✅ 2026-12-30 |
 | The import form (D25–D27) | ✅ 2026-12-30 |
 | PRD §7, the accounts | ⏳ |
-| Slices A1–F1 | ⏳ not started |
+| Slices A1 and B1 | built 2026-12-30; CI verifies them |
+| Slices C1–F1 | ⏳ not started |

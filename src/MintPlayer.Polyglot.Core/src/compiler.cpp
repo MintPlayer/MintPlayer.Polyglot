@@ -4526,6 +4526,7 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
                                                   const std::map<std::string, std::map<std::string, std::vector<std::string>>>& fnNamesByCanon,
                                                   const std::map<std::string, std::set<std::string>>& spelledRefs,
                                                   const std::map<std::string, std::map<std::string, char>>& unboundByCanon,
+                                                  const std::map<std::string, std::set<std::string>>& emittedByCanon,
                                                   const RelativeImports& rel,
                                                   std::vector<std::pair<std::string, std::string>>& problems) {
     std::vector<ir::ModuleImport> out;
@@ -4533,17 +4534,27 @@ static std::vector<ir::ModuleImport> buildImports(const ImportGraph& graph, cons
     // (Node: "does not provide an export named", Python ImportError) although tsc accepts it. A type-only one
     // (manifest `typeOnlyImports`: a TS union or interface) moves out of `names`/`allNames` into `typeNames`; one
     // with no export under that name at all (`unboundImports`: a union case, a Python union) is dropped.
+    // P47 D1 (#131): so is every name the module does not emit on this target (an extern class, a bound extension, an
+    // `expect fn` with no actual here, an attribute no Meta query reads (#102)).
     auto splitTypeOnly = [&](ir::ModuleImport& mi, const std::string& canon) {
-        auto t = unboundByCanon.find(canon);
-        if (t == unboundByCanon.end() || mi.isNamespace) return;
+        if (mi.isNamespace) return;
+        static const std::map<std::string, char> kAllBound;
+        static const std::set<std::string> kNothing;
+        const auto t = unboundByCanon.find(canon);
+        const std::map<std::string, char>& unbound = t == unboundByCanon.end() ? kAllBound : t->second;
+        const auto e = emittedByCanon.find(canon);
+        const std::set<std::string>& emitted = e == emittedByCanon.end() ? kNothing : e->second;
         auto split = [&](std::string& list) {
             std::string keep;
             for (std::size_t p = 0; p < list.size();) {
                 const std::size_t q = list.find(", ", p);
                 const std::string item = list.substr(p, q == std::string::npos ? std::string::npos : q - p);
-                auto how = t->second.find(item.substr(0, item.find(" as ")));
-                if (how == t->second.end() || how->second == 't') {
-                    std::string& dst = how == t->second.end() ? keep : mi.typeNames;
+                const std::string name = item.substr(0, item.find(" as "));
+                const auto how = unbound.find(name);
+                // the entry (canon "") has no list of its own: only a module that is imported is checked
+                const bool exists = canon.empty() || emitted.count(declkey::strip(name)) != 0;
+                if (exists && (how == unbound.end() || how->second == 't')) {
+                    std::string& dst = how == unbound.end() ? keep : mi.typeNames;
                     if (!dst.empty()) dst += ", ";
                     dst += item;
                 }
@@ -5743,13 +5754,20 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
     // Review r7: per module, the declarations this target emits with no runtime binding (manifest data):
     // name -> 't' (a type only: `typeNames`) or 'u' (no export under that name: dropped).
     std::map<std::string, std::map<std::string, char>> unboundByCanon;
+    // P47 D1 (#131): the names each module emits on this target, without their module key. The one test of whether an
+    // import may name something; a module that emits nothing has no entry.
+    std::map<std::string, std::set<std::string>> emittedByCanon;
     // Review r7: every interface name of the closure — a file keeps only its own declarations, but a class
     // implementing an IMPORTED interface still needs TS/PHP `implements`.
     std::vector<std::string> allInterfaceNames;
     {
         const ir::Module& m = whole;
+        // An `actual` for another target is in the module, but this target does not emit it (P47 D1).
+        auto emittedHere = [&](const ir::Function& d) {
+            return d.actualTarget.empty() || d.actualTarget == target.backend()->name();
+        };
         for (const auto& d : m.functions)
-            if (d.originModule != kPreludeOrigin && !d.originModule.empty() && !d.mangledName.empty() && d.mangledName != d.name)
+            if (emittedHere(d) && d.originModule != kPreludeOrigin && !d.originModule.empty() && !d.mangledName.empty() && d.mangledName != d.name)
                 fnNamesByCanon[d.originModule][d.name].push_back(d.mangledName);
         for (const auto& d : m.extensions) // r6: an extension emitted under its free-function name (a shared name)
             if (d.originModule != kPreludeOrigin && !d.originModule.empty() && !d.mangledName.empty() && d.mangledName != d.name)
@@ -5767,7 +5785,13 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
             for (const auto& d : m.globals) add(d.originModule, d.name);
             for (const auto& d : m.extensions) add(d.originModule, d.mangledName.empty() ? d.name : d.mangledName);
             for (const auto& d : m.functions) // P44 D14 (#103): a module-private helper is no name an importer names
-                if (!d.modulePrivate) add(d.originModule, d.mangledName.empty() ? d.name : d.mangledName);
+                if (!d.modulePrivate && emittedHere(d)) add(d.originModule, d.mangledName.empty() ? d.name : d.mangledName);
+            for (const auto& [origin, names] : byOrigin)
+                for (const auto& n : names) emittedByCanon[origin].insert(declkey::strip(n));
+            // A union's cases are names of its module too; `unboundImports` says where they have no binding.
+            for (const auto& d : m.unions)
+                if (d.originModule != kPreludeOrigin && !d.originModule.empty())
+                    for (const auto& c : d.cases) emittedByCanon[d.originModule].insert(declkey::strip(c.name));
             for (const auto& [origin, names] : byOrigin) {
                 std::string joined;
                 for (const auto& n : names) { if (!joined.empty()) joined += ", "; joined += n; }
@@ -5795,17 +5819,6 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         };
         classify(target.backend()->typeOnlyImports(), 't');
         classify(target.backend()->unboundImports(), 'u');
-        // P44 D7 (issue #102): an attribute record lowering skipped — attached, but no Meta query of the build reads it,
-        // so it emits nothing (SPEC §9) — has no runtime binding on any target. An importer that names it only to
-        // attach it (`[NeverQueried(2)] var b`) used to import a name its module never exports: TS2305, and a Python
-        // ImportError at run time. Whether the record is emitted is the build-level fact lowering read
-        // (unit.metaMaterialized, D16's L3 exception), so the importer now agrees with the attribute's module.
-        {
-            const std::set<std::string> materialized(unit.metaMaterialized.begin(), unit.metaMaterialized.end());
-            for (const auto& r : unit.records)
-                if (r.isAttribute && !materialized.count(r.name) && r.originModule != kPreludeOrigin && !r.originModule.empty())
-                    unboundByCanon[r.originModule][r.name] = 'u';
-        }
         for (const auto& d : m.interfaces) allInterfaceNames.push_back(d.name);
     }
     // P40 §0: what the whole closure reaches of the prelude — the union a file holding the prelude on behalf of
@@ -5894,7 +5907,8 @@ static EmitResult compileImpl(const std::string& source, const BackendHandle& ta
         m.imports = buildImports(importGraph, importOrigin, baseByCanon,
                                  target.backend()->linksWithoutImports(),
                                  target.backend()->crossDirImports(), outDirOf, allNamesByCanon,
-                                 fnNamesByCanon, spelledRefs, unboundByCanon, target.backend()->relativeImports(),
+                                 fnNamesByCanon, spelledRefs, unboundByCanon, emittedByCanon,
+                                 target.backend()->relativeImports(),
                                  importProblems);
         for (const auto& [canon, message] : importProblems) // at the file to rename; once (a file may be emitted twice)
             if (importNamesRefused.insert(message).second)

@@ -1,0 +1,35 @@
+// P47 (issue #131): three kinds of declaration that emit nothing under their own name.
+extern class Numbers {
+  type {
+    actual(csharp) extern("double[]")
+    actual(typescript) extern("Float64Array")
+    actual(python) extern("list")
+    actual(php) extern("\\ArrayObject")
+  }
+  constructor(n: i32) {
+    actual(csharp) extern("new double[$0]")
+    actual(typescript) extern("new Float64Array($0)")
+    actual(python) extern("([0.0] * $0)")
+    actual(php) extern("new \\ArrayObject(array_fill(0, $0, 0.0))")
+  }
+  fn size(): i32 {
+    actual(csharp) extern("$this.Length")
+    actual(typescript) extern("$this.length")
+    actual(python) extern("len($this)")
+    actual(php) extern("count($this)")
+  }
+  // A body: this one is emitted, as a function of this module, so an importer of `Numbers` needs it.
+  fn twice(): i32 => this.size() * 2
+}
+
+extension fn string.after(n: i32): string {
+  actual(csharp) extern("$this.Substring($0)")
+  actual(typescript) extern("$this.substring($0)")
+  actual(python) extern("$this[$0:]")
+  actual(php) extern("substr($this, $0)")
+}
+
+expect fn onlySharp(): i32
+actual(csharp) fn onlySharp(): i32 => 1
+
+fn two(): i32 => 2
