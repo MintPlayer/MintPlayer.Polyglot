@@ -116,6 +116,9 @@ rewritten. `tsc` nodenext passes on both, and Node reports:
 
 **Run: which import forms are free on 0.12.0.** `geo.shapes` and `geo/shapes` both load a local file. `@x/geo/shapes` and `x:geo` are unknown modules.
 
+**Run: who uses the root-relative form (D27).** Two conformance programs (`modular/entry.pg`, `modular/scale.pg`), about a dozen unit tests and two README
+examples. No `.pg` file in `MintPlayer.Spark` (`feat/circuit-engine`) or `MintPlayer.AI` does.
+
 **Read:** the Polyglot MSBuild package transpiles a project's own files. Nothing was found that packs `.pg` files or passes them to another project.
 The release workflow publishes to NuGet and npm; no workflow mentions PyPI or Packagist.
 

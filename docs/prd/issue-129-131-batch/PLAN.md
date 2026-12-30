@@ -23,7 +23,7 @@ This plan goes with [PRD.md](./PRD.md). Evidence is in [ANALYSIS.md](./ANALYSIS.
 | S9 | Does an extern class with ordinary methods still work when its name is left out of the import? | ⏳ A conformance program, written before A1 → D1 |
 | S10 | Can an SDK on `Microsoft.NET.Sdk` carry the `.pg` folder to consumers? | ✅ Through project and package references, also indirect ones, with a hand-written `.cs` in the library → D11, D22 |
 | S11 | How does the native CLI find Python packages? | ⏳ `VIRTUAL_ENV`, `.venv`, or asking `python`. **If none is reliable,** the user gives the path in `libraries` → D11 |
-| S12 | Can PyPI and Packagist publish from this repository? | ⏳ Read their current rules. **If Packagist cannot take a subfolder,** use a read-only split repository → PRD question 2 |
+| S12 | Can PyPI and Packagist publish from this repository? | ⏳ Read their current rules. **If Packagist cannot take a subfolder,** use a read-only split repository → PRD question 1 |
 | S13 | Do pip and Composer packages keep a `polyglot/` folder? | ⏳ Build one of each by hand and install it → D6 |
 | S14 | Can the checker skip errors in bodies and still infer return types? | ⏳ Read sema. **If not,** `polyglot pack` writes the inferred types into the packed sources → D8 |
 
@@ -46,7 +46,7 @@ Write these first.
 | Library leg: a `nodenext` pass over the barrel library with `importExtension: js` | #130 | red (S2) |
 | CLI smoke: a multi-module program with `importExtension: ts`, run by Node without the test's own rewrite | #130 | red: unknown option |
 | **Three packages, end to end** (below), one CI job per language | #129 | red |
-| Refusals: a missing package for a library (D14), different source hashes (D9), a library that would contain another one's code (D6), an extern without an actual | #129 | red |
+| Refusals: the old import form, with the relative path as a hint (D27); two libraries with one name (D26); a missing package for a library (D14), different source hashes (D9), a library that would contain another one's code (D6), an extern without an actual | #129 | red |
 | A library whose body no longer checks still builds for its users (D8) | #129 | red |
 | A project without libraries: output byte-identical (D20) | — | green, must stay green |
 
@@ -63,7 +63,7 @@ runs it through project references as well.
 | B1 | **`importExtension` (D3, D4)** as in `manifest_spikes.py` | #130 | typescript manifest :3229–3298 | S |
 | C1 | **The library format (D5, D6, D9, D10).** The `library` block, `polyglot-library.json`, reading and checking it | #129 | pgconfig.hpp :233, :518, :612; a new header beside registry.hpp | M |
 | C2 | **External modules in the Core (D8, D12, D18).** The emit loops skip them and `result.modules` omits them, so routing, watch and the stale-file record follow | #129 | compiler.cpp :5713, :5815, :5955, :6009; sema.cpp | L |
-| C3 | **Import by library name (PRD question 1)** | #129 | main.cpp :295 `FileModuleResolver`; the LSP | S |
+| C3 | **Imports: relative is a file, anything else a library (D25–D27).** Move `modular/entry.pg`, `modular/scale.pg` and the unit tests to relative paths | #129 | main.cpp :295 `FileModuleResolver`; the LSP; the MSBuild `--root` | M |
 | C4 | **References (D13, D15).** One namespace root per library; package specifiers; manifest facts; all four targets | #129 | compiler.cpp :4485, :4520, :4798, :4925; four manifests; backend.cpp | L |
 | C5 | **Finding libraries (D11)** in `node_modules`, `vendor` and the Python environment, with a `--library` flag for MSBuild | #129 | main.cpp; the header of C1 | M |
 | C6 | **Public `let` (D16) and every attribute record (D17)** | #129 | csharp manifest :3410; lower.cpp | S |
@@ -99,5 +99,6 @@ Push, read CI, and the maintainer queues. The first release of the std package f
 | Investigation (3 agents), PRD v1 | ✅ 2026-12-30 |
 | Question round, PRD v2 | ✅ 2026-12-30 |
 | S1–S6, S8, S10 | ✅ 2026-12-30 |
-| PRD §7, two questions | ⏳ |
+| The import form (D25–D27) | ✅ 2026-12-30 |
+| PRD §7, the accounts | ⏳ |
 | Slices A1–F1 | ⏳ not started |

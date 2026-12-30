@@ -6,7 +6,7 @@
 >
 > Evidence is in [ANALYSIS.md](./ANALYSIS.md); slices, spikes and tests are in [PLAN.md](./PLAN.md).
 
-- **Status:** v2, 2026-12-30. Two questions are open (§7). Nothing is built.
+- **Status:** v2.1, 2026-12-30. One question is open (§7), and it does not block the first slices. Nothing is built.
 - **Branch:** `issue-129-131-batch`, from `016ae69`. One pull request.
 - **Changed since v1:** #129 grew from a `root` path in `pgconfig.json` into real libraries: packed `.pg` sources, an SDK, one shared std package,
   and all four languages. "Refuse `Option` between C# libraries" is gone.
@@ -85,6 +85,14 @@ A **Polyglot library** is one set of `.pg` files, published as one package per e
 | D17 | **A library emits every attribute record,** queried or not, so another project's `Meta` query finds it. |
 | D18 | **Rules about output files skip library modules.** Both sides may have a `util.pg`. |
 
+### #129: naming a library in an import
+
+| D | Decision |
+|---|---|
+| D25 | **A path that does not start with `./` or `../` names a library; a file import is always relative.** `import { Part } from "circuits/part"` is module `part` of library `circuits`. This is the maintainer's rule, and the one Node uses. `std.*` stays as it is. |
+| D26 | **A library name is `circuits` or, with a scope, `@mintplayer/circuits`.** Everything after it is the module. So it is always clear where the name ends. If two installed libraries have the same name, the build stops and names both. |
+| D27 | **Breaking:** `"geo.shapes"` and `"geo/shapes"` no longer load a file under the root. If that file exists, the error suggests the relative path. The `root` key and `--root` go too, unless C3 finds another use for them. |
+
 ### One shared std package
 
 | D | Decision |
@@ -103,8 +111,8 @@ A **Polyglot library** is one set of `.pg` files, published as one package per e
 
 ## 4. Specification and documentation changes
 
-- **SPEC:** libraries, importing from one (question 1), what an import brings in (D1).
-- **README:** the `library` block, `polyglot pack`, a publishing recipe per ecosystem, `importExtension`. On npm the library is a `peerDependency`, so
+- **SPEC:** libraries, importing from one (D25–D27), what an import brings in (D1).
+- **README:** relative file imports (two examples change), the `library` block, `polyglot pack`, a publishing recipe per ecosystem, `importExtension`. On npm the library is a `peerDependency`, so
   that an app holds one copy.
 - **docs/plugin-authoring.md:** the manifest facts for D13 and D19.
 
@@ -125,11 +133,9 @@ A **Polyglot library** is one set of `.pg` files, published as one package per e
 | The pull request becomes large, and #130 and #131 wait for it | The maintainer chose this (2026-12-30). A1 and B1 come first, so they can be split off if needed |
 | A library alone and as seen by a consumer gets different names | Rule R1 (P43 D16) says it does not. The end-to-end test checks it with overloads |
 
-## 7. Questions for the maintainer
+## 7. Question for the maintainer
 
-1. **How does a `.pg` file name a library?** Recommended: `import { Part } from "@mintplayer/circuits/part"`: the library's name, then the module.
-   The `@` form is an unknown module today, so it cannot clash; `circuits/part` already means a local folder.
-2. **Accounts.** The std package needs publishing rights on PyPI and Packagist. As far as we know, Packagist reads one package per
+1. **Accounts.** The std package needs publishing rights on PyPI and Packagist. As far as we know, Packagist reads one package per
    repository, so PHP may need a small extra repository (S12).
 
 ## 8. Settled in the question round (2026-12-30)
@@ -142,3 +148,4 @@ A **Polyglot library** is one set of `.pg` files, published as one package per e
 | A language nobody published | Left to the design (D14) |
 | Scope | All four languages in this pull request |
 | Public `let` | The engine's own constants require it (D16) |
+| Naming a library in an import | A path that is not relative is a library (D25), as a breaking change |
