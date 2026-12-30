@@ -424,7 +424,7 @@ if ($Staged) {
     foreach ($d in Get-ChildItem $progDir -Directory | Sort-Object Name) {
         $entry = Join-Path $d.FullName "entry.pg"
         if (-not (Test-Path $entry)) { continue }
-        Stage-Program $d.Name "entry" @("build", $entry, "--root", $d.FullName)
+        Stage-Program $d.Name "entry" @("build", $entry)
     }
 }
 

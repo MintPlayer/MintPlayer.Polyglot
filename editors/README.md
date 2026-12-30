@@ -48,7 +48,7 @@ CLI + install deps + launch + a ready `.pg` workspace.
 The dev host opens `editors/vscode/testbench/` — a `hello.pg` (+ a `geometry.pg` it imports) with a pre-wired
 `polyglot.cliPath` pointing at the Debug CLI (`x64/Debug/…`, resolved relative to the workspace, so it's
 portable across checkouts). The extension starts the language server by spawning that CLI as `polyglot lsp`.
-A **`pgconfig.json`** in the testbench supplies `root` (so the `"geometry"` import resolves) and `lib`
+A **`pgconfig.json`** in the testbench supplies `lib`
 (`io,math`, so `print`/`Math` resolve) — no editor `polyglot.lib` setting needed.
 
 In the dev host:
@@ -60,7 +60,7 @@ In the dev host:
 
 If you open your own workspace instead, run `npm install` in `editors/vscode` once and set **`polyglot.cliPath`**
 (bare `polyglot` uses PATH; a relative path resolves against the workspace root; absolute is used as-is). For
-`root`/`lib`, drop a **`pgconfig.json`** (`{ "root": ".", "lib": ["io","math"] }`) in the project — the server
+`lib`, drop a **`pgconfig.json`** (`{ "lib": ["io","math"] }`) in the project — the server
 finds it by walking up from each file, and it wins over the `polyglot.lib` setting. `polyglot.trace.server`
 toggles JSON-RPC tracing for debugging.
 

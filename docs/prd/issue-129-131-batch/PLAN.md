@@ -104,4 +104,5 @@ Push, read CI, and the maintainer queues. The first release of the std package f
 | Slices A1 and B1 | ✅ built 2026-12-30; their tests pass in CI |
 | Slice C1, the format | ✅ built 2026-12-30: `library.hpp` and the `library` block; its tests pass in CI |
 | Slices C2, C4 and the `let` of C6, in the compiler | built 2026-12-30: `LibConfig::externalModule`. The CLI does not set it yet (C3, C5). Open: errors in a library's bodies (D8), and `forbiddenIdentifiers` must skip library modules |
+| Slice C3, the import rule | built 2026-12-30: `moduleresolver.hpp`; `root`, `--root` and `PolyglotRoot` are gone. The unit tests that use an in-memory resolver keep names like `"lib"`: the rule is the CLI's, and in the Core a specifier is whatever the host's resolver accepts |
 | The rest | ⏳ not started |

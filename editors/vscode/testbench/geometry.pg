@@ -1,6 +1,6 @@
 // import { Math } from "std.math"
 
-// A companion module in the testbench, resolved via pgconfig's `root` as the logical import "geometry".
+// A companion module in the testbench, which hello.pg imports as "./geometry".
 // `length` calls Math.sqrt — exercising the ambient `math` lib that pgconfig.json auto-imports.
 
 record Vec2(x: f64, y: f64)

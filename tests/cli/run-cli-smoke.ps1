@@ -70,7 +70,7 @@ try {
     # the same run. Extended (P35 slice 3) from one program to three representative shapes, because the merged
     # conformance runner now relies on this single-vs-per-target equivalence for its whole corpus:
     #   - counter.pg       : the simple single-file, all four targets
-    #   - modular/         : a multi-file program (co-emitted modules vs per-target runs, --root)
+    #   - modular/         : a multi-file program (co-emitted modules vs per-target runs)
     #   - operators_full.pg: a pinned PHP refuser under its 3-target config (csharp/typescript/python; php
     #                        excluded because it refuses) vs per-target runs of those three
     $extOf = @{ csharp = "cs"; typescript = "ts"; python = "py"; php = "php" }
@@ -93,7 +93,6 @@ try {
 
         $single = Join-Path $case "single"
         $singleArgs = @("build", $entry, "--lib", "io", "--out", $single)
-        if ($isDir) { $singleArgs += @("--root", $case) }
         & $Cli @singleArgs *> $null
         if ($LASTEXITCODE -ne 0) { Write-Host "        ${label}: single config-sourced build failed"; return $false }
 
@@ -102,7 +101,6 @@ try {
             $ext = $extOf[$t]
             $sepDir = Join-Path $case "sep-$t"
             $sepArgs = @("build", $entry, "--target", $t, "--lib", "io", "--out", $sepDir)
-            if ($isDir) { $sepArgs += @("--root", $case) }
             & $Cli @sepArgs *> $null
             if ($LASTEXITCODE -ne 0) { Write-Host "        ${label}/${t}: per-target build failed"; $ok = $false; continue }
             foreach ($f in Get-ChildItem $single -Filter "*.$ext") {
@@ -1220,7 +1218,7 @@ try {
                 $x = New-Proj (Join-Path $parent "Proj") $h4cfg @{ "a.pg" = $fnA }
                 if ($shape -eq "msbuild") {
                     $typed = Join-Path $parent "proj"
-                    $flags = @("build", (Join-Path $typed "a.pg"), "--out", "obj/Debug/net10.0/polyglot/.", "--root", $typed,
+                    $flags = @("build", (Join-Path $typed "a.pg"), "--out", "obj/Debug/net10.0/polyglot/.",
                                "--record", "obj/Debug/net10.0/polyglot.outputs.json", "--build-owned", "obj/Debug/net10.0/polyglot/.")
                     $rc = PgTypedCwd $typed ($flags + @("--check"))
                     $rb = PgTypedCwd $typed $flags
@@ -1423,11 +1421,11 @@ try {
                 Copy-Item -Recurse (Join-Path $prog.FullName "*") $case
                 Set-Content -LiteralPath (Join-Path $case "pgconfig.json") -Value '{ "targets": ["typescript"] }'
                 $whole = Join-Path $case "whole"
-                & $Cli build (Join-Path $case "entry.pg") --lib io --out $whole --root $case *> $null
+                & $Cli build (Join-Path $case "entry.pg") --lib io --out $whole *> $null
                 if ($LASTEXITCODE -ne 0) { $skipped++; Write-Host "        $($prog.Name): whole-program build failed (skipped)"; continue }
                 foreach ($mod in Get-ChildItem $case -Filter "*.pg" -File | Where-Object { $_.Name -ne "entry.pg" }) {
                     $aloneDir = Join-Path $case "alone-$($mod.BaseName)"
-                    & $Cli build $mod.FullName --lib io --out $aloneDir --root $case *> $null
+                    & $Cli build $mod.FullName --lib io --out $aloneDir *> $null
                     $inWhole = Join-Path $whole "$($mod.BaseName).ts"; $inAlone = Join-Path $aloneDir "$($mod.BaseName).ts"
                     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $inWhole) -or -not (Test-Path $inAlone)) { $skipped++; continue }
                     $compared++
@@ -1545,6 +1543,28 @@ try {
                 "P42 T9.5: a Node host import()s the cp932 page, reader.pg decodes with its Encoding, and the class is the one reader.pg imports (exit $hostRc)"
             if ($hostOut -notmatch 'T95-OK') { Write-Host $hostOut }
         }
+    }
+
+    # P47 #129 (D25-D27): a relative path is a file, any other path names a library. The old forms are refused, and when the
+    # file exists the message gives the path to write, from the importing file.
+    & {
+        $cfg = '{"targets":["typescript"]}'
+        $shapes = "fn one(): i32 => 1`n"
+        foreach ($form in "geo.shapes", "geo/shapes") {
+            $d = New-Proj (Join-Path $work "p47-imp-$($form -replace '\W', '-')") $cfg @{
+                "geo/shapes.pg" = $shapes; "app/main.pg" = "import { one } from `"$form`"`nfn two(): i32 => one() + one()`n" }
+            foreach ($verb in "check", "build") {
+                $r = Pg $d @($verb, "app/main.pg")
+                Check ($r.Rc -eq 1 -and $r.Out.Contains("unknown module '$form': a file is imported by its relative path: write `"../geo/shapes`"")) `
+                    "P47 #129: $verb refuses the import '$form' and names the relative path (exit $($r.Rc))"
+            }
+        }
+        $d = New-Proj (Join-Path $work "p47-imp-lib") $cfg @{ "main.pg" = "import { Part } from `"@x/circuits/part`"`nfn f(p: Part): i32 => 1`n" }
+        $r = Pg $d @("build", "main.pg")
+        Check ($r.Rc -eq 1 -and $r.Out.Contains("no Polyglot library '@x/circuits' was found")) "P47 #129: an import of an unknown library names it (exit $($r.Rc))"
+        $d = New-Proj (Join-Path $work "p47-imp-root") '{"targets":["typescript"],"root":"."}' @{ "main.pg" = $shapes }
+        $r = Pg $d @("build", "main.pg")
+        Check ($r.Rc -eq 64 -and $r.Out.Contains('"root" was removed')) "P47 #129: the removed pgconfig key 'root' is refused by name (exit $($r.Rc))"
     }
 
     # P47 #130: `typescript.importExtension`. With `ts`, Node runs the output as it was written, std files included; the

@@ -37,7 +37,7 @@
              closure — imported ones outside the project included — and file: plugin manifests).
            * the INPUTS CACHE: the .pg set plus every option that changes the emitted bytes, rewritten only
              when different. It replaces the old stamp-NAME tag (P38): flipping PolyglotOriginInfo,
-             PolyglotTargets, PolyglotLib, PolyglotNamespace, PolyglotAccess, PolyglotEntryPoint or PolyglotRoot — or adding/removing a .pg — changes
+             PolyglotTargets, PolyglotLib, PolyglotNamespace, PolyglotAccess or PolyglotEntryPoint — or adding/removing a .pg — changes
              the file, so the target re-runs. Inputs/Outputs alone can never see a REMOVED item. -->
     <_PolyglotRecord>$(IntermediateOutputPath)polyglot.outputs.json</_PolyglotRecord>
     <_PolyglotDepfile>$(IntermediateOutputPath)polyglot.deps</_PolyglotDepfile>
@@ -141,7 +141,6 @@
       <_PolyglotCacheLine Include="access=$(PolyglotAccess)" />
       <_PolyglotCacheLine Include="entryPoint=$(PolyglotEntryPoint)" />
       <_PolyglotCacheLine Include="origin=$(PolyglotOriginInfo)" />
-      <_PolyglotCacheLine Include="root=$(PolyglotRoot)" />
       <!-- P40 review r4: a changed PolyglotOutDir (-p:PolyglotOutDir=obj\alt\) skipped the transpile, and
            CoreCompile then failed with CS0103 until a .pg changed. -->
       <_PolyglotCacheLine Include="outDir=$(PolyglotOutDir)" />
@@ -247,7 +246,7 @@
          overwritten without Polyglot's header — the upgrade path for 0.10.x outputs in obj/, which carried
          none. Routed outputs elsewhere (TS twins) keep the full overwrite guard. -->
     <Exec StdOutEncoding="utf-8" StdErrEncoding="utf-8"
-          Command="&quot;$(PolyglotTool)&quot; build @(PolyglotFile->'&quot;%(FullPath)&quot;', ' ') --out &quot;$(PolyglotOutDir).&quot; --root &quot;$(PolyglotRoot)&quot;$(_PolyglotLibArg)$(_PolyglotTargetOptionArgs)$(_PolyglotOriginInfoArg)$(_PolyglotOnlyArg) --record &quot;$(_PolyglotRecord)&quot; --depfile &quot;$(_PolyglotDepfile)&quot; --outputs-list &quot;$(_PolyglotOutputsList)&quot; --build-owned &quot;$(PolyglotOutDir).&quot;$(_PolyglotAdoptArg)" />
+          Command="&quot;$(PolyglotTool)&quot; build @(PolyglotFile->'&quot;%(FullPath)&quot;', ' ') --out &quot;$(PolyglotOutDir).&quot;$(_PolyglotLibArg)$(_PolyglotTargetOptionArgs)$(_PolyglotOriginInfoArg)$(_PolyglotOnlyArg) --record &quot;$(_PolyglotRecord)&quot; --depfile &quot;$(_PolyglotDepfile)&quot; --outputs-list &quot;$(_PolyglotOutputsList)&quot; --build-owned &quot;$(PolyglotOutDir).&quot;$(_PolyglotAdoptArg)" />
     <Touch Files="$(_PolyglotStamp)" AlwaysCreate="true" />
   </Target>
 

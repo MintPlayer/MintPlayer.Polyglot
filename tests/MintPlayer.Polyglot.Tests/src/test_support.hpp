@@ -50,6 +50,7 @@
 #include "lockfile.hpp" // P30 slice 2: the pgconfig.lock.json pin + the versioned plugin cache
 #include "outputsink.hpp" // P40 B5 + D17: the one writer, the outputs record, owned scopes
 #include "library.hpp"
+#include "moduleresolver.hpp"
 #include "pgconfig.hpp"
 #include "plugincache.hpp"
 #include "pluginresolve.hpp" // P30 slice 3: the auto-download pipeline

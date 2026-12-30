@@ -209,9 +209,40 @@ void c2ExternalModules() {
           "P47 D16: a C# module value has the module's access");
 }
 
+// #129 (D25-D27): a relative path is a file next to the importer; any other path names a library.
+void c3ImportRule() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path base = fs::weakly_canonical(fs::temp_directory_path(), ec) / "polyglot-p47-imports";
+    fs::remove_all(base, ec);
+    fs::create_directories(base / "geo", ec);
+    fs::create_directories(base / "app", ec);
+    cli::writeFile(base / "pgconfig.json", "{ \"targets\": [\"csharp\"] }");
+    cli::writeFile(base / "geo" / "shapes.pg", "import { half } from \"./util\"\nfn one(): f64 => half(2.0)\n");
+    cli::writeFile(base / "geo" / "util.pg", "fn half(x: f64): f64 => x / 2.0\n");
+    cli::FileModuleResolver r(base / "app");
+    auto build = [&](const std::string& spec) {
+        return compile("import { one } from \"" + spec + "\"\nfn two(): f64 => one() * 2.0\n", findTarget("csharp"), &r, {},
+                       (base / "app" / "main.pg").string());
+    };
+    EmitResult ok = build("../geo/shapes");
+    check(ok.ok, "P47 #129: a relative import loads the file, and that file's own import is relative to it (" + firstErr(ok) + ")");
+    for (const char* old : {"geo.shapes", "geo/shapes"})
+        check(has(firstErr(build(old)), std::string("unknown module '") + old + "': a file is imported by its relative path: write \"../geo/shapes\""),
+              std::string("P47 #129: the old import form '") + old + "' is refused with the path to write");
+    check(has(firstErr(build("@x/circuits/part")), "no Polyglot library '@x/circuits' was found"), "P47 #129: an unknown library is named");
+    check(has(firstErr(build("circuits")), "names a module of a Polyglot library"), "P47 #129: a library name without a module says what to write");
+    check(has(firstErr(build("./nothing")), "unknown module './nothing'"), "P47 #129: a missing file is an unknown module");
+    check(!r.candidate("circuits/part", "") && r.candidate("./x", "") == (base / "app" / "x.pg").lexically_normal(),
+          "P47 #129: watch mode polls the missing file of a relative import only");
+    fs::remove_all(base, ec);
+}
+
 } // namespace
 
 void run_p47() {
+    std::cout << "\n[P47 #129 the import rule]\n";
+    c3ImportRule();
     std::cout << "\n[P47 #129 modules of another library]\n";
     c2ExternalModules();
     std::cout << "\n[P47 #129 the library format]\n";

@@ -82,9 +82,9 @@ void run_p40_outputs() {
             const cli::PgConfig pc = cli::loadPgConfig(".");
             const cli::PgConfig pcEmpty = cli::loadPgConfig("");
             fs::current_path(old);
-            check(pc.found && pc.dir.is_absolute() && fs::path(pc.root).is_absolute() &&
+            check(pc.found && pc.dir.is_absolute() &&
                       fs::equivalent(pc.dir, tmp / "proj") && pcEmpty.found,
-                  "P40 A5: loadPgConfig walks up from a RELATIVE start ('.') and returns absolute dir/root");
+                  "P40 A5: loadPgConfig walks up from a RELATIVE start ('.') and returns an absolute dir");
             check(pc.include.size() == 1 && pc.include[0].owned, "P40 B5: an include rule's \"owned\": true is parsed");
             cli::writeFile(tmp / "bad" / "pgconfig.json", "{ \"include\": [ { \"pattern\": \"*.pg\", \"output\": \"x\", \"owned\": \"yes\" } ] }");
             check(!cli::loadPgConfig(tmp / "bad").errors.empty(), "P40 B5: a non-boolean \"owned\" is a config error");
@@ -619,7 +619,7 @@ void run_p40_outputs() {
             };
             bool allRefused = true;
             for (const char* bad : {"{", "[]", "{\"target\": [\"csharp\"]}", "{\"targets\": \"csharp\"}", "{\"targets\": [1]}",
-                                    "{\"targets\": [\"\"]}", "{\"lib\": \"io\"}", "{\"root\": 1}", "{\"originInfo\": \"yes\"}",
+                                    "{\"targets\": [\"\"]}", "{\"lib\": \"io\"}", "{\"root\": \".\"}", "{\"originInfo\": \"yes\"}",
                                     "{\"dependencies\": []}", "{\"include\": {}}", "{\"include\": [3]}",
                                     "{\"include\": [{\"pattern\": \"*.pg\", \"output\": \"x\", \"outptu\": 1}]}",
                                     "{\"include\": [{\"pattern\": \"*.pg\", \"output\": \"x\", \"target\": 3}]}",

@@ -113,7 +113,7 @@ in a shipped release yet; C# / TypeScript / Python are full targets, PHP is a pa
 ## Using the CLI
 
 ```
-polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>] [--root <dir>] [--lib <a,b>]
+polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>] [--lib <a,b>]
                [--target-option <target>.<name>=<value>] [--origin-info]
                [--check] [--watch] [--record <file>] [--depfile <file>]
 polyglot check <input.pg> [--json] [--watch]   # diagnostics only, no output files
@@ -149,7 +149,6 @@ A `pgconfig.json` next to (or above) your `.pg` files replaces the flags:
 
 ```json
 {
-  "root": ".",
   "lib": ["io", "math"],
   "targets": ["csharp", "typescript"],
   "originInfo": false,
@@ -157,7 +156,7 @@ A `pgconfig.json` next to (or above) your `.pg` files replaces the flags:
 }
 ```
 
-`root` anchors logical imports (`import { a } from "geometry"` → `<root>/geometry.pg`), `lib` is the
+A file is imported by its path from the importing file (`import { a } from "./geometry"`). `lib` is the
 ambient std prelude (so `print`/`Math` resolve without imports), `targets` is the project's target set —
 a bare `polyglot build foo.pg` then emits **all** of them — and `forbiddenIdentifiers` bans names
 project-wide or per target.

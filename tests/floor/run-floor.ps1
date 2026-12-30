@@ -80,7 +80,6 @@ try {
         New-Item -ItemType Directory -Force $out | Out-Null
         $ns = "Conf_" + ($name -replace '[^A-Za-z0-9_]', '_')
         $bargs = @("build", $p[1], "--target", "csharp", "--lib", "io", "--out", $out, "--target-option", "csharp.namespace=$ns")
-        if ($p[2]) { $bargs += @("--root", $p[2]) }
         $log = & $Cli @bargs 2>&1 | Out-String
         if ($LASTEXITCODE -ne 0) {
             # Only a program LISTED as refused by the C# target may skip the floor, and only with an editor-shaped

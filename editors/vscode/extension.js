@@ -159,7 +159,6 @@ async function startClient(context) {
   if (!command) { await promptCliMissing(context, 'spawn polyglot ENOENT'); return; }
 
   const cfg = vscode.workspace.getConfiguration('polyglot');
-  const ws = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
   const serverOptions = {
     run:   { command, args: ['lsp'], transport: TransportKind.stdio },
     debug: { command, args: ['lsp'], transport: TransportKind.stdio }
@@ -171,12 +170,11 @@ async function startClient(context) {
     documentSelector: [{ scheme: 'file', language: 'polyglot' }, { scheme: 'polyglot', language: 'polyglot' }],
     synchronize: {
       configurationSection: 'polyglot',
-      // Watch pgconfig.json so editing root/lib re-analyzes open .pg files immediately (the server handles
+      // Watch pgconfig.json so editing it re-analyzes open .pg files immediately (the server handles
       // workspace/didChangeWatchedFiles by re-analyzing every open document).
       fileEvents: vscode.workspace.createFileSystemWatcher('**/pgconfig.json')
     },
     initializationOptions: {
-      root: ws ? ws.uri.fsPath : undefined,
       lib: cfg.get('lib', 'io,math')
     }
   };

@@ -50,6 +50,7 @@
 
 #include "coverage_cmd.hpp"
 #include "exe_path.hpp"
+#include "moduleresolver.hpp"
 #include "outputsink.hpp"
 #include "pgconfig.hpp"
 #include "pluginresolve.hpp"
@@ -78,13 +79,13 @@ void printUsage() {
         << "Usage:\n"
         << "  polyglot --version\n"
         << "  polyglot --list-std\n"
-        << "  polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>] [--root <dir>]\n"
+        << "  polyglot build [<input.pg>...] [--target <name> | --only <a,b>] [--out <dir>]\n"
         << "                            [--lib <a,b>] [--target-option <target>.<name>=<value>]\n"
         << "                            [--origin-info] [--check] [--watch] [--timings]\n"
         << "                            [--record <file>] [--depfile <file>]\n"
         << "                            [--outputs-list <file>] [--adopt] [--build-owned <dir>]\n"
         << "  polyglot fmt <input.pg>\n"
-        << "  polyglot check <input.pg> [--json] [--root <dir>] [--lib <a,b>] [--watch]\n"
+        << "  polyglot check <input.pg> [--json] [--lib <a,b>] [--watch]\n"
         << "  polyglot lsp\n"
         << "  polyglot install <plugin-dir | npm-package> [--update]\n"
         << "  polyglot coverage remap <report> --target <name> --out <path>\n"
@@ -288,44 +289,6 @@ int refuseInvalidConfig(const PgConfig& pc, bool dryRun = false, const cli::Targ
     for (const auto& m : optErrors) std::cerr << "polyglot: " << m << "\n";
     return optErrors.empty() ? rc : 64;
 }
-
-// Resolves a cross-`.pg` import to a file. A bare specifier ("a.b.c") is a logical module name resolved
-// under the workspace root (a.b.c -> <root>/a/b/c.pg); a "./x"/"../x" specifier is resolved relative to
-// the importing file. (std.* never reaches here — the Core serves it from its embedded registry first.)
-class FileModuleResolver : public ModuleResolver {
-public:
-    FileModuleResolver(fs::path root, fs::path entryDir)
-        : root_(std::move(root)), entryDir_(std::move(entryDir)) {}
-
-    std::optional<std::string> locate(const std::string& spec, const std::string& importer) override {
-        const fs::path file = candidate(spec, importer);
-        std::error_code ec;
-        if (!fs::is_regular_file(file, ec)) return std::nullopt;
-        const fs::path canon = fs::weakly_canonical(file, ec);
-        return (ec ? file : canon).string();
-    }
-    std::optional<std::string> read(const std::string& canonicalPath) override {
-        std::string src;
-        if (!readFile(fs::path(canonicalPath), src)) return std::nullopt;
-        return src;
-    }
-
-    // The file this resolver WOULD load for a specifier — exposed so watch mode can also poll the paths
-    // of unresolved imports (creating the missing file then triggers the rebuild users expect).
-    fs::path candidate(const std::string& spec, const std::string& importer) const {
-        if (spec.rfind("./", 0) == 0 || spec.rfind("../", 0) == 0) {
-            fs::path base = importer.empty() ? entryDir_ : fs::path(importer).parent_path();
-            return (base / (spec + ".pg")).lexically_normal();
-        }
-        std::string rel = spec;
-        for (char& c : rel) if (c == '.') c = '/';
-        return (root_ / (rel + ".pg")).lexically_normal();
-    }
-
-private:
-    fs::path root_;
-    fs::path entryDir_;
-};
 
 // P38/issue #69: resolve a diagnostic's own file. Before compile() carried a SourceMap every position was
 // fileId 0, so an error inside an IMPORTED module was printed under the entry file's name with the
@@ -847,7 +810,7 @@ struct WatchCycle {
     std::vector<fs::path> watched;
 };
 
-WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg, const fs::path& rootArg,
+WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg,
                           const std::string& targetArg, const std::string& libArgIn, bool checkOnly,
                           bool flagRouted, bool originInfo, const std::vector<std::string>& only,
                           const cli::TargetOptionsByTarget& optionFlags, bool adopt, bool outDirGiven) {
@@ -891,7 +854,7 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg, cons
     PgConfig pc = loadPgConfig(entryDir);
     // Watch every pgconfig.json CANDIDATE between the entry and the config that answered (or the
     // filesystem root when none did): editing the active config re-resolves the whole context next
-    // cycle (targets/lib/root/forbiddenIdentifiers), and creating a NEARER one takes over.
+    // cycle (targets/lib/forbiddenIdentifiers), and creating a NEARER one takes over.
     for (fs::path d = entryDir;; d = d.parent_path()) {
         c.watched.push_back(d / "pgconfig.json");
         if (pc.found && d == pc.dir) break;
@@ -902,12 +865,9 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg, cons
         return c;
     }
 
-    fs::path root = rootArg;
     std::string libArg = libArgIn;
-    if (root.empty() && pc.found && !pc.root.empty()) root = pc.root;
     if (libArg.empty() && pc.found) libArg = pc.lib;
-    if (root.empty()) root = entryDir;
-    FileModuleResolver fileResolver(root, entryDir);
+    cli::FileModuleResolver fileResolver(entryDir);
     cli::RecordingResolver resolver(fileResolver);
 
     LibConfig lib = parseLibList(libArg);
@@ -1052,11 +1012,11 @@ WatchCycle watchBuildOnce(const fs::path& input, const fs::path& outDirArg, cons
     for (const auto& p : resolver.loaded()) c.watched.push_back(p);
     // Unresolved imports: poll the file each one WOULD load, so creating it triggers the rebuild.
     for (const auto& [spec, importer] : resolver.unresolved())
-        c.watched.push_back(fileResolver.candidate(spec, importer));
+        if (const auto file = fileResolver.candidate(spec, importer)) c.watched.push_back(*file);
     return c;
 }
 
-int runWatch(const fs::path& input, const fs::path& outDir, const fs::path& root,
+int runWatch(const fs::path& input, const fs::path& outDir,
              const std::string& target, const std::string& libArg, bool checkOnly, bool flagRouted,
              bool originInfo = false, const std::vector<std::string>& only = {},
              const cli::TargetOptionsByTarget& optionFlags = {}, bool adopt = false, bool outDirGiven = false) {
@@ -1070,7 +1030,7 @@ int runWatch(const fs::path& input, const fs::path& outDir, const fs::path& root
     for (;;) {
         std::cout << clockStamp() << " polyglot watch: " << verb << " " << absInput.string() << "\n";
         // --adopt is one-time: only the first cycle takes over unmarked outputs (they carry the header after it).
-        WatchCycle c = watchBuildOnce(input, outDir, root, target, libArg, checkOnly, flagRouted, originInfo, only,
+        WatchCycle c = watchBuildOnce(input, outDir, target, libArg, checkOnly, flagRouted, originInfo, only,
                                       optionFlags, adopt && std::string(verb) == "building", outDirGiven);
         std::cout << clockStamp() << " polyglot watch: " << c.errors
                   << " error(s) - watching for changes\n";
@@ -1144,7 +1104,6 @@ struct BuildOpts {
     std::vector<std::string> only; // --only (P40 B6): a subset of the config's targets
     fs::path outDir;               // absolute (P40 A5)
     bool outDirGiven = false;
-    fs::path root;
     std::string libArg;
     cli::TargetOptionsByTarget optionFlags; // --target-option <target>.<name>=<value> (P40 B1), repeatable
     bool originInfo = false;
@@ -1156,14 +1115,11 @@ struct BuildOpts {
 // The group's config was validated by runBuild (refuseInvalidConfig) before any group runs.
 int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs, const BuildOpts& o) {
     const fs::path firstInput = inputs.front();
-    // P40 A5: absolute, so the resolver's default root and every relative specifier are cwd-independent.
+    // P40 A5: absolute, so every relative specifier is cwd-independent.
     const fs::path entryDir = cli::absoluteDir(firstInput.has_parent_path() ? firstInput.parent_path() : fs::path("."));
-    fs::path root = o.root;
     std::string libArg = o.libArg;
-    // The pgconfig fills in root/lib the user didn't pass explicitly (flags win).
-    if (root.empty() && pc.found && !pc.root.empty()) root = pc.root;
+    // The pgconfig fills in the lib the user didn't pass explicitly (flags win).
     if (libArg.empty() && pc.found) libArg = pc.lib;
-    if (root.empty()) root = entryDir;
 
     LibConfig lib = parseLibList(libArg);
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
@@ -1260,7 +1216,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
     if (inputs.size() == 1) { // single input: emit its closure (entry + any imported user modules)
         std::string source;
         if (!readFile(firstInput, source)) { std::cerr << "polyglot: cannot open '" << firstInput.string() << "'\n"; return 66; }
-        FileModuleResolver resolver(root, entryDir);
+        cli::FileModuleResolver resolver(entryDir);
         for (const auto& t : targets)
             ok &= emitOne(run, newSection(t.first), source, firstInput, defaultSink, t.first, t.second.c_str(),
                           &resolver, lib, pc, flagRouted, o.optionFlags);
@@ -1287,7 +1243,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
     auto dirOf = [](const fs::path& p) { return cli::absoluteDir(p.has_parent_path() ? p.parent_path() : fs::path(".")); };
     std::set<std::string> importedCanons;
     for (const auto& e : ins) {
-        FileModuleResolver r(root, dirOf(e.path));
+        cli::FileModuleResolver r(dirOf(e.path));
         for (const auto& spec : importSpecifiers(e.source))
             if (auto canon = r.locate(spec, e.canon)) importedCanons.insert(*canon);
     }
@@ -1305,7 +1261,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
         if (roots.size() > 1) {
             std::vector<RootSource> rs;
             for (const In* e : roots) rs.push_back({e->canon, e->source});
-            FileModuleResolver r(root, dirOf(roots[0]->path));
+            cli::FileModuleResolver r(dirOf(roots[0]->path));
             const LibConfig l = closureLib(run, roots[0]->path, defaultSink, t.first, t.second.c_str(), lib, pc,
                                            flagRouted, o.optionFlags);
             shared = compileMany(rs, t.first, &r, l);
@@ -1317,7 +1273,7 @@ int buildGroup(RunState& run, PgConfig& pc, const std::vector<fs::path>& inputs,
                                         flagRouted, &prelude);
                 continue;
             }
-            FileModuleResolver r(root, dirOf(e.path));
+            cli::FileModuleResolver r(dirOf(e.path));
             targetOk &= emitOne(run, sec, e.source, e.path, defaultSink, t.first, t.second.c_str(), &r, lib, pc,
                                 flagRouted, o.optionFlags, &prelude);
         }
@@ -1544,8 +1500,6 @@ int runBuildCommand(const std::vector<std::string>& args) {
             }
         } else if (a == "--out" && i + 1 < args.size()) {
             o.outDir = args[++i];
-        } else if (a == "--root" && i + 1 < args.size()) {
-            o.root = args[++i];
         } else if (a == "--lib" && i + 1 < args.size()) {
             o.libArg = args[++i];
         } else if (a == "--target-option" && i + 1 < args.size()) {
@@ -1629,7 +1583,7 @@ int runBuildCommand(const std::vector<std::string>& args) {
         if (inputs.size() > 1) { std::cerr << "polyglot: --watch takes a single input file\n"; return 64; }
         if (!recordArg.empty() || !depfileArg.empty())
             std::cout << "polyglot: --watch keeps no outputs record or depfile and never deletes anything\n";
-        return runWatch(firstInput, o.outDir, o.root, o.target, o.libArg, /*checkOnly=*/false, flagRouted,
+        return runWatch(firstInput, o.outDir, o.target, o.libArg, /*checkOnly=*/false, flagRouted,
                         o.originInfo, o.only, o.optionFlags, adopt, o.outDirGiven);
     }
 
@@ -1836,13 +1790,12 @@ std::string diagnosticsToJson(const std::vector<Diagnostic>& diags, const Source
     return out;
 }
 
-// `polyglot check <input.pg> [--json] [--watch] [--root <dir>] [--lib <a,b>]` — runs the compile pipeline for
+// `polyglot check <input.pg> [--json] [--watch] [--lib <a,b>]` — runs the compile pipeline for
 // every configured target (or the full-coverage reference target when there is no config / none is loaded) and
 // reports diagnostics, without emitting any output. `--watch` uses the same gate per cycle. This is the
 // editor-tooling entry point: `--json` prints a machine-readable array editors turn into squiggles.
 int runCheck(const std::vector<std::string>& args) {
     fs::path input;
-    fs::path root;
     std::string libArg;
     bool json = false;
     bool watch = false;
@@ -1851,7 +1804,6 @@ int runCheck(const std::vector<std::string>& args) {
         const std::string& a = args[i];
         if (a == "--json") json = true;
         else if (a == "--watch") watch = true;
-        else if (a == "--root" && i + 1 < args.size()) root = args[++i];
         else if (a == "--lib" && i + 1 < args.size()) libArg = args[++i];
         else if (!a.empty() && a[0] == '-') { std::cerr << "polyglot: unknown option '" << a << "'\n"; return 64; }
         else if (input.empty()) input = a;
@@ -1859,7 +1811,7 @@ int runCheck(const std::vector<std::string>& args) {
     }
     if (input.empty()) { std::cerr << "polyglot: 'check' needs an input file\n"; return 64; }
     if (watch && json) { std::cerr << "polyglot: --json and --watch cannot be combined\n"; return 64; }
-    if (watch) return runWatch(input, /*outDir=*/{}, root, /*target=*/{}, libArg, /*checkOnly=*/true,
+    if (watch) return runWatch(input, /*outDir=*/{}, /*target=*/{}, libArg, /*checkOnly=*/true,
                                /*flagRouted=*/false);
 
     std::string source;
@@ -1869,14 +1821,12 @@ int runCheck(const std::vector<std::string>& args) {
     }
 
     fs::path entryDir = input.has_parent_path() ? input.parent_path() : fs::path(".");
-    PgConfig pc = loadPgConfig(entryDir); // fills root/lib the user didn't pass explicitly
+    PgConfig pc = loadPgConfig(entryDir); // fills the lib the user didn't pass explicitly
     // P40 review (A5): never check with the config ignored. Dry-run: `check` writes nothing (no lockfile).
     // P40 review r3: offline — check never needs a registry plugin.
     if (const int refused = refuseInvalidConfig(pc, /*dryRun=*/true, {}, /*offline=*/true)) return refused;
-    if (root.empty() && pc.found && !pc.root.empty()) root = pc.root;
     if (libArg.empty() && pc.found) libArg = pc.lib;
-    if (root.empty()) root = entryDir;
-    FileModuleResolver resolver(root, entryDir);
+    cli::FileModuleResolver resolver(entryDir);
 
     LibConfig lib = parseLibList(libArg);
     lib.forbiddenIdentifiers = pc.forbiddenIdentifiers;
@@ -2119,7 +2069,7 @@ void lspSend(const std::string& body) {
     std::fflush(stdout);
 }
 
-// The key an open document's file has in the module graph: `FileModuleResolver::locate`'s canonical path
+// The key an open document's file has in the module graph: `cli::FileModuleResolver::locate`'s canonical path
 // (`weakly_canonical`, which also settles uri-encoding and drive-letter case), so a buffer and the module an importer
 // resolves to compare as equal strings.
 std::string lspCanonicalPath(const std::string& uri) {
@@ -2147,6 +2097,7 @@ public:
             if (auto b = buffers_.find(u->second); b != buffers_.end()) return b->second;
         return disk_.read(canonicalPath);
     }
+    std::string explain(const std::string& spec, const std::string& importer) override { return disk_.explain(spec, importer); }
 private:
     ModuleResolver& disk_;
     const std::map<std::string, std::string>& buffers_;
@@ -2157,7 +2108,6 @@ struct LspServer {
     std::map<std::string, std::string> text_;    // uri -> current source (Full-sync buffer)
     std::map<std::string, SemanticModel> model_; // uri -> latest analyzed model
     std::map<std::string, SourceMap> sources_;   // uri -> its fileId->origin map (for cross-module locations)
-    std::string root_;
     std::string lib_ = "io,math";
     bool utf16_ = false;  // negotiated position encoding: false = utf-8 (byte columns, no conversion) / true = utf-16.
 
@@ -2277,7 +2227,7 @@ struct LspServer {
     // live preview resolves imports + lib exactly as the squiggles do. Re-read each call, so editing
     // pgconfig.json takes effect on the next analysis.
     struct DocContext {
-        fs::path root, entryDir;
+        fs::path entryDir;
         std::string libStr;
         std::vector<std::string> targets; // the project's target set (reserved-name squiggles run per target)
         std::vector<std::pair<std::string, std::string>> forbidden; // pgconfig forbiddenIdentifiers
@@ -2287,21 +2237,19 @@ struct LspServer {
         fs::path p(uriToPath(uri));
         fs::path entryDir = p.has_parent_path() ? p.parent_path() : fs::path(".");
         PgConfig pc = loadPgConfig(entryDir);
-        fs::path root = pc.found && !pc.root.empty() ? fs::path(pc.root)
-                      : (root_.empty() ? entryDir : fs::path(root_));
         resolveConfiguredTargets(pc); // plugin targets (file: deps / cache / registry) resolve for squiggles too
         // No config: reserved-name squiggles run against EVERY loaded target (a superset squiggle
         // is safe; an invented default pair is not — P30 slice 4).
         std::vector<std::string> targets = pc.targets.empty() ? backendNames() : pc.targets;
         std::string libStr = pc.found ? pc.lib : lib_;
         auto forbidden = pc.forbiddenIdentifiers;
-        return { root, entryDir, std::move(libStr), std::move(targets), std::move(forbidden), std::move(pc) };
+        return { entryDir, std::move(libStr), std::move(targets), std::move(forbidden), std::move(pc) };
     }
 
     void analyzeDoc(const std::string& uri) {
         dirty_.erase(uri);
         DocContext ctx = contextFor(uri);
-        FileModuleResolver disk(ctx.root, ctx.entryDir);
+        cli::FileModuleResolver disk(ctx.entryDir);
         BufferResolver resolver(disk, text_, uriByCanon_); // see unsaved edits in open imported modules
         AnalysisResult a = analyze(text_[uri], &resolver, parseLibList(ctx.libStr), uriToPath(uri));
         // Reserved/forbidden identifiers are per-target, which analyze() has no notion of — run the check
@@ -2337,7 +2285,7 @@ struct LspServer {
     // parses) to resolve the receiver's type. Does not store/publish anything.
     SemanticModel analyzeText(const std::string& uri, const std::string& text) {
         DocContext ctx = contextFor(uri);
-        FileModuleResolver disk(ctx.root, ctx.entryDir);
+        cli::FileModuleResolver disk(ctx.entryDir);
         BufferResolver resolver(disk, text_, uriByCanon_);
         return std::move(analyze(text, &resolver, parseLibList(ctx.libStr), uriToPath(uri)).model);
     }
@@ -2357,7 +2305,7 @@ struct LspServer {
         BackendHandle tgt = findTarget(targetName);
         if (!tgt.ok()) return empty();
         DocContext ctx = contextFor(uri);
-        FileModuleResolver disk(ctx.root, ctx.entryDir);
+        cli::FileModuleResolver disk(ctx.entryDir);
         BufferResolver resolver(disk, text_, uriByCanon_); // preview reflects unsaved edits in open imported modules
         // P40 B1: the preview honours the same targetOptions a build would (it ignored `access` before).
         LibConfig lib = parseLibList(ctx.libStr);
@@ -2701,12 +2649,8 @@ int runLsp(const std::vector<std::string>&) {
         const json::Value& params = msg["params"];
 
         if (method == "initialize") {
-            std::string root = uriToPath(params["rootUri"].asString());
-            if (root.empty()) root = params["rootPath"].asString();
             const json::Value& opts = params["initializationOptions"];
-            if (opts["root"].kind == json::Value::Kind::String) root = opts["root"].asString();
             if (opts["lib"].kind == json::Value::Kind::String) srv.lib_ = opts["lib"].asString();
-            srv.root_ = root;
             // Only pick "utf-8" if the client offered it (LSP requires choosing from its positionEncodings);
             // otherwise fall back to the utf-16 default. Our columns are byte offsets; under utf-16 the server
             // converts columns per line (inCol/encRange/semanticTokens) so non-ASCII positions are correct too.

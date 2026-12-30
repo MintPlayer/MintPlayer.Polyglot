@@ -3050,7 +3050,11 @@ void loadImports(CompilationUnit& root, const CompilationUnit& unit, const std::
             canon = imp.path;
         } else { // user module: ask the resolver where it is (none => unresolvable); it is read below, once
             std::optional<std::string> located = resolver ? resolver->locate(imp.path, selfPath) : std::nullopt;
-            if (!located) { diags.error(imp.pos, "unknown module '" + imp.path + "'"); continue; }
+            if (!located) {
+                const std::string why = resolver ? resolver->explain(imp.path, selfPath) : std::string();
+                diags.error(imp.pos, "unknown module '" + imp.path + "'" + (why.empty() ? "" : ": " + why));
+                continue;
+            }
             canon = std::move(*located);
         }
 
@@ -5468,6 +5472,9 @@ public:
         for (const auto& r : roots_)
             if (r.path == canon) return r.source;
         return inner_ ? inner_->read(canon) : std::nullopt;
+    }
+    std::string explain(const std::string& spec, const std::string& from) override {
+        return inner_ ? inner_->explain(spec, from) : std::string();
     }
 
 private:

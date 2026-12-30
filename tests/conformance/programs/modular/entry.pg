@@ -1,5 +1,5 @@
-// Multi-file program: a logical import + a relative import; scale.pg re-imports geom.vec (deduped).
-import { Vec2, manhattan } from "geom.vec"
+// Multi-file program: scale.pg imports geom/vec as well (loaded once).
+import { Vec2, manhattan } from "./geom/vec"
 import { twice } from "./scale"
 fn main() {
   let a = Vec2(3, 5)

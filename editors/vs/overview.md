@@ -32,7 +32,6 @@ std prelude, and the project's target set:
 
 ```json
 {
-  "root": ".",
   "lib": ["io", "math"],
   "targets": ["csharp", "typescript"]
 }

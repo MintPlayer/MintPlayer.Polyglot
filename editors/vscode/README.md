@@ -41,13 +41,12 @@ target set:
 
 ```json
 {
-  "root": ".",
   "lib": ["io", "math"],
   "targets": ["csharp", "typescript"]
 }
 ```
 
-`root` is the base for logical imports (`import { a } from "geometry"`), `lib` is the ambient std
+A file is imported by its relative path (`import { a } from "./geometry"`). `lib` is the ambient std
 prelude, `targets` is the project's target set (drives `polyglot build` and the per-target
 reserved-name squiggles). `forbiddenIdentifiers` can ban names project-wide or per target.
 

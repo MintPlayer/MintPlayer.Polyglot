@@ -173,6 +173,9 @@ public:
     virtual std::optional<std::string> locate(const std::string& specifier,
                                               const std::string& importerCanonicalPath) = 0;
     virtual std::optional<std::string> read(const std::string& canonicalPath) = 0;
+    // P47 D27: why `locate` found nothing, for the "unknown module" diagnostic. Empty = nothing to add. A resolver
+    // that wraps another one forwards this.
+    virtual std::string explain(const std::string& /*specifier*/, const std::string& /*importerCanonicalPath*/) { return {}; }
 };
 
 // P47 (issue #129): a module of ANOTHER Polyglot library, for the target being compiled. It is parsed and checked like any

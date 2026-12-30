@@ -226,10 +226,10 @@ inline bool parseTargetOptionFlag(const std::string& arg, TargetOptionsByTarget&
     return true;
 }
 
-// The minimal project manifest (PRD §4.8): `{ "root": <dir>, "lib": ["io","math"] }`. `root` is resolved
-// against the pgconfig.json that declares it; `lib` is the ambient prelude. Found by walking up from a start
+// The minimal project manifest (PRD §4.8): `{ "targets": ["csharp"], "lib": ["io","math"] }`. `lib` is the
+// ambient prelude. Found by walking up from a start
 // directory to the first pgconfig.json. Parsed with the Core JSON reader — Core stays IO-free; this is
-// CLI/LSP glue that produces the same `root`/`lib` the compiler already accepts.
+// CLI/LSP glue that produces the same `lib` the compiler already accepts.
 // P47 D26 (issue #129): a library's name, as an import spells it: `circuits` or `@mintplayer/circuits`. Letters, digits, `-`
 // and `_`; no dot, so it never reads like a std module (`std.math`), and `std` itself is taken.
 inline bool isLibraryName(const std::string& name) {
@@ -253,7 +253,6 @@ struct LibraryBlock {
 
 struct PgConfig {
     bool found = false;
-    std::string root; // absolute, resolved against the config's directory
     std::string lib;  // comma-joined lib names
     TargetOptionsByTarget targetOptions; // P40 B1: project-level `targetOptions` (include rules override per file)
     // P38/issue #69: emit source-origin info (C# `#line` directives, TS v3 source map) so generated code
@@ -358,7 +357,7 @@ inline std::filesystem::path caseVariantIn(const std::filesystem::path& p, const
 // P40 A5: the walk owns the FORM of its input. A relative start ("." for `a.pg`, "LibA" for `LibA/a.pg`)
 // has no lexical parent to walk to, so it used to stop early and silently ignore the config. Absolute +
 // lexical normalisation (not weakly_canonical: the watch precedent, and symlinked checkouts keep working)
-// makes `pc.dir` and `pc.root` always absolute, whatever the caller passed.
+// makes `pc.dir` always absolute, whatever the caller passed.
 inline std::filesystem::path absoluteDir(const std::filesystem::path& p) {
     std::error_code ec;
     std::filesystem::path d = std::filesystem::absolute(p.empty() ? std::filesystem::path(".") : p, ec).lexically_normal();
@@ -542,11 +541,13 @@ inline void validatePgConfigShape(const json::Value& v, std::vector<std::string>
                                         "library", "access"};
     for (const auto& [key, val] : v.members) {
         if (std::find_if(std::begin(kKeys), std::end(kKeys), [&](const char* k) { return key == k; }) == std::end(kKeys)) {
-            errors.push_back("pgconfig.json: unknown key \"" + key + "\" (known keys: root, lib, targets, targetOptions, "
+            errors.push_back("pgconfig.json: unknown key \"" + key + "\" (known keys: lib, targets, targetOptions, "
                              "originInfo, dependencies, forbiddenIdentifiers, include, sharedOutput, sourceRoot, library)");
             continue;
         }
-        if (key == "root" && val.kind != K::String) errors.push_back("pgconfig.json: \"root\" must be a string");
+        if (key == "root") // P47 D27: refused by name, like `access`, never ignored
+            errors.push_back("pgconfig.json: \"root\" was removed: a file is imported by its relative path "
+                             "(\"./geometry\"), and any other path names a Polyglot library. Delete the key");
         else if (key == "sharedOutput" && (val.kind != K::String || blank(val.asString())))
             errors.push_back("pgconfig.json: \"sharedOutput\" must be a non-empty folder, relative to the pgconfig.json "
                              "(%(TargetLanguage) may appear in it)");
@@ -638,8 +639,6 @@ inline PgConfig loadPgConfig(const std::filesystem::path& startDir) {
                 return pc;
             }
             validatePgConfigShape(v, pc.errors); // P40 review (A5): a well-formed but invalid config refuses too
-            std::string r = v["root"].asString();
-            pc.root = (r.empty() ? d : (d / r)).lexically_normal().string();
             for (const auto& e : v["lib"].items()) { if (!pc.lib.empty()) pc.lib += ","; pc.lib += e.asString(); }
             parseTargetOptions(v["targetOptions"], pc.targetOptions, pc.errors, "pgconfig.json");
             // P40 B1 (D9): the top-level C# `access` key moved under targetOptions.csharp — a clean
