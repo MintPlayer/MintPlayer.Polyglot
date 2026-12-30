@@ -376,6 +376,72 @@ jobs:
       - name: Push to GitHub Packages
         run: dotnet nuget push artifacts/*.nupkg --source https://nuget.pkg.github.com/MintPlayer/index.json --api-key "${{ github.token }}" --skip-duplicate
 
+  npm:
+    # P47 (issue #129) and P22's npm sibling: the CLI (a launcher and one package per platform) and the std types that
+    # TypeScript libraries share. Same version as the CLI. Trusted publishing, as for the plugins below; npm can only add a
+    # trusted publisher to a package that exists, so each NEW package needs one publish by hand first.
+    needs: [version, build-windows, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: polyglot-*
+
+      - name: Lay out the packages
+        run: |
+          set -euo pipefail
+          mkdir -p staging/win-x64
+          unzip -o dist/polyglot-win-x64/polyglot-win-x64.zip -d staging/win-x64
+          for rid in linux-x64 linux-arm64 osx-x64 osx-arm64; do
+            mkdir -p "staging/$rid"
+            tar xzf "dist/polyglot-$rid/polyglot-$rid.tar.gz" -C "staging/$rid"
+          done
+          npm ci --no-audit --no-fund --ignore-scripts
+          node scripts/pack-npm.mjs --staging staging --version "${{ needs.version.outputs.ver }}" --out npm-out --platforms 5
+
+      # The launcher goes last: it must never name a version of a platform package that is not there yet.
+      - name: Publish to npmjs (trusted publishing)
+        run: |
+          fail=0
+          for d in npm-out/polyglot-*/ npm-out/polyglot/; do
+            name=$(node -p "require('./$d/package.json').name")
+            ver=$(node -p "require('./$d/package.json').version")
+            if npm view "$name@$ver" version --registry=https://registry.npmjs.org >/dev/null 2>&1; then
+              echo "skip: $name@$ver already on npmjs"
+              continue
+            fi
+            if [ "$name" = "@mintplayer/polyglot" ] && [ "$fail" -ne 0 ]; then
+              echo "::error::$name@$ver is not published, because a package it needs failed"
+              continue
+            fi
+            (cd "$d" && npm publish --access public --registry=https://registry.npmjs.org) \
+              || { echo "::error::npm publish failed for $name@$ver (an ENEEDAUTH or 404 means the package does not exist yet, or its trusted publisher on npmjs.com is missing or names another repository/workflow)"; fail=1; }
+          done
+          exit $fail
+
+      - name: Publish to GitHub Packages
+        uses: MintPlayer/github-actions/publish-npm-packages@b08fbddf0b285a8633ac138b89d79ceb8cc8c888
+        with:
+          folder: npm-out
+          registries: |
+            [
+              { "url": "https://npm.pkg.github.com", "token": "${{ github.token }}" }
+            ]
+
   plugins:
     # The npm target plugins ship at the SAME version as the CLI that bundles them (lockstep, PRD §4.16) —
     # so `polyglot install <target>` resolves a plugin byte-equal to the one inside the CLI release archive.

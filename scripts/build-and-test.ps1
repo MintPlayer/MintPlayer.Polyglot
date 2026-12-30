@@ -144,5 +144,10 @@ if (Get-Command dotnet -ErrorAction SilentlyContinue) {
     Write-Host "   (skipped: dotnet not found on PATH)"
 }
 
+# P47 (#129): the CLI and Polyglot libraries through npm.
+Write-Host "`n==> npm gate (the CLI, the std package and two libraries through npm)"
+& node (Join-Path $repo "tests\npm\run-npm.mjs") --cli (Join-Path $repo "x64\$Configuration\MintPlayer.Polyglot.Cli.exe")
+if ($LASTEXITCODE -ne 0) { Write-Host "`nNPM GATE FAILED."; exit 1 }
+
 Write-Host "`nAll green: the full tier (build + unit tests + all gates + conformance)."
 exit 0

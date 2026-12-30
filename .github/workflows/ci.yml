@@ -152,6 +152,14 @@ jobs:
             node: 22
             run: pwsh -NoProfile -File tests/library/run-library.ps1 -Cli "$GITHUB_WORKSPACE/build/polyglot" -InstallTypeScript
 
+          # P47 (#129): the CLI and libraries through npm, as a TypeScript user has them: two libraries and an app, without
+          # .NET. `npm ci` brings the pinned TypeScript.
+          - leg: npm
+            node: 22
+            run: |
+              npm ci --no-audit --no-fund --ignore-scripts
+              node tests/npm/run-npm.mjs --cli "$GITHUB_WORKSPACE/build/polyglot"
+
           # P46: the legs that used to run only in the local full tier. Nobody ran that tier, and the library leg had gone
           # stale there unnoticed. The parser round-trip, the samples, the nullable annotations, the number texts and the
           # hostile-culture smoke are short, so they share a job; the floor gate compiles the whole corpus.
