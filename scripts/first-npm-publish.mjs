@@ -8,7 +8,7 @@
 // npm accepts a trusted publisher only for a package that exists. So each missing package gets an empty 0.0.0-dev version, and
 // then release.yml of this repository as its trusted publisher. The release publishes the real version, which becomes `latest`.
 // Running it again skips what is done. npm asks for your second factor in the browser; choose
-// "skip for 5 minutes" there, and it asks once.
+// "skip for 5 minutes" there, and it asks once. A new trusted publisher must be used within 2 days, so release soon after.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,11 +23,12 @@ const publish = process.argv.includes("--publish");
 if (process.argv.slice(2).some((a) => a !== "--publish")) { console.error("usage: node scripts/first-npm-publish.mjs [--publish]"); process.exit(64); }
 
 // npm is npm.cmd on Windows, which needs a shell; every argument here is a constant of this file
-const npm = (args, { cwd, quiet } = {}) => spawnSync(["npm", ...args, `--registry=${registry}`].join(" "), { cwd, shell: true, encoding: "utf8", stdio: quiet ? "pipe" : "inherit" });
+const npm = (args, { cwd, quiet, exe = "npm" } = {}) => spawnSync([exe, ...args, `--registry=${registry}`].join(" "), { cwd, shell: true, encoding: "utf8", stdio: quiet ? "pipe" : "inherit" });
 const fail = (m) => { console.error(`first-npm-publish: ${m}`); process.exit(1); };
 
-const [major, minor] = (npm(["--version"], { quiet: true }).stdout ?? "").trim().split(".").map(Number);
-if (!(major > 11 || (major === 11 && minor >= 10))) fail("npm 11.10 or newer is needed (npm install -g npm@latest)");
+// The registry refuses a trusted publisher without --allow-publish (E400), which npm knows from 11.15 on. npx fetches such an npm
+// for this script only, so the installed one does not matter.
+const trust = "npx --yes npm@^11.15.0 trust";
 
 const exists = async (name) => {
     const r = await fetch(registry + name.replace("/", "%2f"));
@@ -60,10 +61,10 @@ for (const name of missing) {
 }
 const untrusted = [];
 for (const name of packages) {
-    const listed = npm(["trust", "list", name, "--json"], { quiet: true });
+    const listed = npm(["list", name, "--json"], { quiet: true, exe: trust });
     if (listed.status === 0 && listed.stdout.includes(workflow) && listed.stdout.includes(repository)) { console.log(`trusted  ${name}`); continue; }
     console.log(`\ntrusting ${workflow} for ${name}`);
-    if (npm(["trust", "github", name, `--file=${workflow}`, `--repo=${repository}`, "--yes"]).status !== 0) untrusted.push(name);
+    if (npm(["github", name, `--file=${workflow}`, `--repo=${repository}`, "--allow-publish", "--yes"], { exe: trust }).status !== 0) untrusted.push(name);
     await new Promise((done) => setTimeout(done, 2000)); // npm's own advice, against its rate limit
 }
 if (untrusted.length) fail(`no trusted publisher for ${untrusted.join(", ")}; run this script again, or add it on npmjs.com (package > Settings > Trusted publisher)`);
