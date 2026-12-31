@@ -2,10 +2,12 @@ name: Publish Visual Studio extension
 
 # Builds editors/vs (the VSIX LSP client) and publishes it to the Visual Studio Marketplace with
 # VsixPublisher. Needs a Windows runner: the VSIX build is VSSDK MSBuild (windows-latest carries
-# VS 2026 since June 2026). Uses the same org marketplace PAT as the VS Code extension
-# (PUBLISH_SNIPPETS - an Azure DevOps PAT with Marketplace publish scope for the `mintplayer`
-# publisher). release.yml dispatches it with the release's tag, whose version the extension gets, as for
+# VS 2026 since June 2026). release.yml dispatches it with the release's tag, whose version the extension gets, as for
 # the VS Code extension. VsixPublisher has no skip-duplicate: publishing the same version again fails.
+#
+# Credentials: none stored. Trusted publishing: the marketplace checks the job's GitHub OIDC token against the
+# policy of the `mintplayer` publisher that names this repository and THIS FILE NAME, so renaming the file breaks
+# publishing until the policy is changed (https://marketplace.visualstudio.com/manage).
 
 on:
   workflow_dispatch:
@@ -17,6 +19,9 @@ on:
 jobs:
   publish:
     runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write      # trusted publishing to the marketplace
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -45,14 +50,16 @@ jobs:
           if (-not $msbuild) { Write-Error "No VS 2026 MSBuild on this runner."; exit 1 }
           "msbuild=$msbuild" >> $env:GITHUB_OUTPUT
 
-      # Not the runner's own VsixPublisher: version 18.13 there refuses every upload with "VS30063: You are not authorized",
-      # also with a valid token (December 2026). Before raising this version, check that the new one publishes.
-      - name: Get VsixPublisher 18.12
+      # Not the runner's own VsixPublisher, and not the newest one (December 2026). 18.13.1091 refuses every upload with
+      # "VS30063: You are not authorized", also with a valid token. 18.12.1606 fails before it signs in (VsixPub0031): its
+      # config lacks the binding redirects for the Microsoft.Identity.Client it ships. Before raising this version, check
+      # that the new one publishes.
+      - name: Get VsixPublisher 18.11
         id: publisher
         shell: pwsh
         env:
-          VERSION: 18.12.1606
-          SHA256: e0e10656ae1c838d82e1ed68b71c880fb7b9f314698607e581e355a0772eaa6e
+          VERSION: 18.11.1098
+          SHA256: d2cbcf50eaf10443279f2092654357d3a3a51f22ff8916bde61a7a18150a5bd1
         run: |
           $zip = "$env:RUNNER_TEMP/vssdk.zip"; $dir = "$env:RUNNER_TEMP/vssdk"
           Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.vssdk.buildtools/$env:VERSION/microsoft.vssdk.buildtools.$env:VERSION.nupkg" -OutFile $zip
@@ -69,11 +76,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if (-not (Test-Path "editors/vs/bin/Release/MintPlayer.Polyglot.VisualStudio.vsix")) { Write-Error "VSIX not produced."; exit 1 }
 
+      # The exchange that `VsixPublisher publish -oidc` should do by itself: it leaves out the api-version and fails with
+      # VsixPub0047 (microsoft/vsmarketplace#2310). This is the request `vsce publish --oidc` makes. The credential is
+      # valid for 15 minutes, so this belongs right before the upload.
       - name: Publish to the Visual Studio Marketplace
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $publisher = (Get-Content editors/vs/publishManifest.json -Raw | ConvertFrom-Json).publisher
+          $oidc = (Invoke-RestMethod "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=marketplace.visualstudio.com" `
+            -Headers @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" }).value
+          if (-not $oidc) { Write-Error 'GitHub returned no OIDC token'; exit 1 }
+          Write-Host "::add-mask::$oidc"
+          $credential = (Invoke-RestMethod 'https://marketplace.visualstudio.com/_apis/gallery/token?api-version=7.2-preview.1' `
+            -Method Post -ContentType 'application/json' -Body (@{ publisherName = $publisher } | ConvertTo-Json) `
+            -Headers @{ Authorization = "FederatedToken $oidc"; Accept = 'application/json'; 'X-Market-CI-Provider' = 'github-actions' }).credential
+          if (-not $credential) { Write-Error 'the marketplace returned no credential'; exit 1 }
+          Write-Host "::add-mask::$credential"
           & "${{ steps.publisher.outputs.path }}" publish `
             -payload "editors/vs/bin/Release/MintPlayer.Polyglot.VisualStudio.vsix" `
             -publishManifest "editors/vs/publishManifest.json" `
-            -personalAccessToken "${{ secrets.PUBLISH_SNIPPETS }}"
+            -personalAccessToken $credential
           if ($LASTEXITCODE -ne 0) { exit 1 }
