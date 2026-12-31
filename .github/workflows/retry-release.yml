@@ -1,0 +1,39 @@
+name: Retry a starved release
+
+# macOS runners are scarce: GitHub drops a job that got no runner within about 15 minutes, and the release then
+# publishes nothing. release.yml's `retry-starved` job dispatches this workflow, which re-runs the failed jobs
+# (the finished builds are kept), up to 10 attempts in total. scripts/retry-starved-release.sh decides, and
+# refuses when any job failed for another reason.
+#
+# A separate workflow, because a run cannot re-run itself while it is still going. It is dispatched, because
+# workflow_dispatch is the documented exception to GitHub's GITHUB_TOKEN no-recursion rule (see auto-tag.yml).
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'The release run to retry'
+        required: true
+      attempt:
+        description: 'The attempt of that run that failed'
+        required: true
+
+permissions:
+  contents: read
+  actions: write   # re-run the failed jobs
+  checks: read     # read why a job failed
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Re-run the jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
+          ATTEMPT: ${{ inputs.attempt }}
+          MAX_ATTEMPTS: '10'
+        run: bash scripts/retry-starved-release.sh
