@@ -10,10 +10,13 @@ name: Publish VS Code extension
 # Platform-specific extensions: one vsix per supported RID (each embedding that RID's CLI + plugins under
 # editors/vscode/bin/) plus a universal no-binary fallback; the marketplace serves the most-specific per user.
 # Each leg stages the tag's CLI (stage-cli.ps1 -Tag), stamps package.json to the tag version (lockstep with the
-# CLI — PRD §4.16), PACKAGES with `vsce package --target <t>` (empty on the universal leg), then hands the
-# pre-built file to the publish action (HaaLeo rejects packagePath+target together, so the platform is baked at
-# package time). PUBLISH_SNIPPETS is the org-wide marketplace PAT for the `mintplayer` publisher; skipDuplicate
-# makes a re-run idempotent per (version, platform).
+# CLI — PRD §4.16), PACKAGES with `vsce package --target <t>` (empty on the universal leg), then
+# publishes the pre-built file (vsce rejects packagePath+target together, so the platform is baked at
+# package time); --skip-duplicate makes a re-run idempotent per (version, platform).
+#
+# Credentials: none stored. Trusted publishing: the marketplace checks the job's GitHub OIDC token against the
+# policy of the `mintplayer` publisher that names this repository and THIS FILE NAME, so renaming the file breaks
+# publishing until the policy is changed (https://marketplace.visualstudio.com/manage).
 
 on:
   release:
@@ -27,6 +30,7 @@ on:
 env:
   # The release tag drives everything: which CLI to stage (by tag) and the extension version (tag minus v).
   RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  VSCE: '@vscode/vsce@4.1.1'   # --oidc needs 4.0.0 or later
 
 jobs:
   publish:
@@ -36,6 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read       # gh release download (stage-cli.ps1) reads this repo's releases
+      id-token: write      # trusted publishing to the marketplace
     strategy:
       fail-fast: false     # one platform's marketplace hiccup shouldn't block the others
       matrix:
@@ -51,7 +56,7 @@ jobs:
           - stage: darwin-arm64        # macOS Apple Silicon — stages the CLI's osx-arm64 archive
             vscodeTarget: darwin-arm64
           - stage: universal          # no-binary fallback (win-arm64 / alpine / everything else)
-            vscodeTarget: ''           # empty → the action omits --target → platform-independent vsix
+            vscodeTarget: ''           # empty → no --target → platform-independent vsix
     name: publish (${{ matrix.stage }})
     steps:
       - name: Checkout
@@ -80,8 +85,8 @@ jobs:
         run: pwsh editors/vscode/scripts/stage-cli.ps1 -Target ${{ matrix.stage }} -Tag ${{ env.RELEASE_TAG }}
 
       # vsce bakes the platform into the vsix at PACKAGE time (`--target`), and the marketplace serves it as
-      # the platform-specific package. HaaLeo rejects packagePath+target together, so we package here and hand
-      # it the pre-built file. The universal leg (empty target) packages with no --target = a platform-agnostic
+      # the platform-specific package. vsce rejects packagePath+target together, so we package here and publish
+      # the pre-built file. The universal leg (empty target) packages with no --target = a platform-agnostic
       # fallback vsix. `vsce package` respects .vscodeignore (keeps bin/, drops scripts/dist).
       - name: Package the VSIX (${{ matrix.stage }})
         shell: pwsh
@@ -89,15 +94,11 @@ jobs:
           $t = '${{ matrix.vscodeTarget }}'
           Push-Location editors/vscode
           try {
-            if ($t) { npx --yes @vscode/vsce package --target $t --out ext.vsix }
-            else    { npx --yes @vscode/vsce package --out ext.vsix }
+            if ($t) { npx --yes $env:VSCE package --target $t --out ext.vsix }
+            else    { npx --yes $env:VSCE package --out ext.vsix }
             if ($LASTEXITCODE -ne 0) { throw "vsce package failed for '$t'" }
           } finally { Pop-Location }
 
       - name: Publish to Visual Studio Marketplace
-        uses: HaaLeo/publish-vscode-extension@v2
-        with:
-          extensionFile: editors/vscode/ext.vsix   # pre-packaged; the platform is already baked in
-          pat: ${{ secrets.PUBLISH_SNIPPETS }}
-          skipDuplicate: true
-          registryUrl: https://marketplace.visualstudio.com
+        working-directory: editors/vscode
+        run: npx --yes "$VSCE" publish --oidc --packagePath ext.vsix --skip-duplicate
