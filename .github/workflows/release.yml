@@ -11,6 +11,7 @@ name: Release the CLI
 #   build-windows          MSBuild v145 (VS 2026), /p:PolyglotVersion → polyglot-win-x64.zip + provenance
 #   build-linux (matrix)   CMake/g++, -DPOLYGLOT_VERSION → polyglot-<rid>.tar.gz + provenance
 #   build-macos (matrix)   CMake/clang, -DPOLYGLOT_VERSION → polyglot-osx-<arch>.tar.gz (ad-hoc signed) + provenance
+#   retry-starved           only when a macOS build failed: dispatches retry-release.yml (no runner → next attempt)
 #   github-release (fan-in) attaches every archive to a GitHub Release at the tag
 #   nuget          (fan-in) lays out tools/<rid>/, packs with -p:Version, pushes
 #   plugins                 stamps each @mintplayer/polyglot-target-* to the tag version + publishes to npm
@@ -285,6 +286,24 @@ jobs:
           name: polyglot-${{ matrix.rid }}
           path: polyglot-${{ matrix.rid }}.tar.gz
           if-no-files-found: error
+
+  # GitHub drops a macOS job that got no runner within about 15 minutes. retry-release.yml then re-runs it, up
+  # to 10 attempts in total. This waits for every build, so the dispatched workflow sees all that failed.
+  # `!cancelled()` and not `failure()`: a dropped job concludes `cancelled`, while cancelling the run by hand
+  # must stop the retries.
+  retry-starved:
+    needs: [version, build-windows, build-linux, build-macos]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.build-macos.result != 'success' && github.run_attempt < 10 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write      # dispatch retry-release.yml
+    steps:
+      - name: Dispatch the retry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run retry-release.yml -f run_id=${{ github.run_id }} -f attempt=${{ github.run_attempt }}
 
   github-release:
     needs: [version, build-windows, build-linux, build-macos]
